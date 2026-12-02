@@ -15,7 +15,7 @@ keyboard as player 1 (an XInput pad also works). Reliability boot -> race
 briefing ~8/9 runs (an intermittent race-load stall at 43% remains). Open:
 speed (no GPU path), an intermittent black shadow wedge in races, the
 pink-lit start area. Details under "Known open items" below; the toolkit
-changes are all in `patches/xboxrecomp-local.patch` (base 193e299).
+changes are all in `patches/xboxrecomp-local.patch` (base v0.18.0 since 2026-12-03, was 193e299).
 
 **Vulkan renderer (2026-10-14, the default; `RECOMP_GPU=sw` = software):** replaces the software
 rasteriser with `src/vk/` (from the `linux` branch, docs/VULKAN.html, Linux
@@ -33,6 +33,16 @@ shapes over the race backdrop were the executor dropping ARRAY_ELEMENT32
 
 **Modernising (2026-10-19):** [docs/MODERNIZE.md](docs/MODERNIZE.md) is the work queue for the PC upgrades (anisotropic filtering, draw distance, HUD at the edges, shadows, loading, >60 FPS, reverb): one step per commit, first unticked box next.
 
+**Toolkit v0.18.0 (2026-12-03):** rebased from v0.13.1; decisions, tests and
+what was dropped are in [docs/TOOLKIT-V018.md](docs/TOOLKIT-V018.md). Read it
+before trusting older notes below about the guest-CPU lock, loop yields,
+critical sections, timers and the APU: those are upstream's code now
+(#192 scheduler with `--back-edge-yield`, `RECOMP_VBLANK=paced`, upstream's
+audio core). Regen passes `--entry-stubs --back-edge-yield`. Our NV2A
+back-end API is `nv2a_exec_backend.h` (`Nv2aExecBackend`); upstream's own is
+`nv2a_backend.h`. The web build was not carried over. A copy of the old base
++ patch is on the toolkit branch `backup/v0.13.1-ssx3-patch`.
+
 **Roadmap:** [docs/ROADMAP.md](docs/ROADMAP.md) is the plan and tracker (phases,
 gates, checkboxes, progress log). Work from it: pick the next unchecked item of
 the earliest open phase, tick it in the commit that lands it, and add a dated
@@ -42,7 +52,7 @@ line to its progress log.
 
 ```
 <parent>/                      ~/Code/Xbox on the original machine
-  xboxrecomp/                  toolkit clone: v0.13.1 (193e299) + patches/xboxrecomp-local.patch
+  xboxrecomp/                  toolkit clone: v0.18.0 + patches/xboxrecomp-local.patch
   ssx3-recomp/                 this repo
   SSX3/                        the rip: default.xbe + data/ (NOT in git; default_analysis.json is written here)
 C:\Code\Xbox\{xboxrecomp,ssx3-recomp}   Windows build copy; game data in ssx3-recomp\game\

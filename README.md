@@ -252,7 +252,7 @@ build-linux/launcher
 [docs/LINUX.md](docs/LINUX.md) has the details: what the port does,
 its status per platform and what is not ported yet.
 
-The toolkit is pinned at v0.13.1 (`193e299`), with this project's fixes in
+The toolkit is pinned at v0.18.0, with this project's fixes in
 `patches/xboxrecomp-local.patch`.
 
 ## Testing

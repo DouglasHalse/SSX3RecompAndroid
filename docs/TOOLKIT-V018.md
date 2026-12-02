@@ -56,11 +56,12 @@ Windows copy C:\Code\Xbox\v18 (WIN_DEST=/mnt/c/Code/Xbox/v18 scripts/sync-window
   #384 xbox_FramebufferKeyPresses in keyboard.c (both used by this port).
   Fractional timer due times left out of #209 (not needed on the current loop).
 
+- 2026-12-03: merged into main (fast-forward). ../xboxrecomp is v0.18.0 with
+  the patch applied (the old base + patch is on its branch
+  backup/v0.13.1-ssx3-patch); regenerated, rebuilt, boot -> Snow Jam race at
+  60.0 FPS. README and CLAUDE.md point at v0.18.0.
+
 ## Not done / next
-- Merging toolkit-v0.18 into main: switch ../xboxrecomp to v0.18.0 + this
-  patch (scripts/setup.sh), rebuild, then CLAUDE.md's toolkit notes need a
-  pass (guest lock / CS keep-CPU / loop yield now upstream's scheduler;
-  RECOMP_VBLANK=paced; web build gone).
 - Linux build of the rebase not built or run (SDL window kept ours, upstream's
   macOS main-thread window not used).
 - Web (wasm) build dropped.
