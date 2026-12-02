@@ -159,6 +159,8 @@ controller button / trigger / stick direction to use; any input works for
 any control, sticks included). It writes `keys.ini` next to the game, which
 can also be edited by hand (`keys.example.ini` lists the names).
 
+<img src="docs/screenshots/53-launcher-controls.png" width="700" alt="The launcher's Controls window: every Xbox control with its keyboard key and controller input, each a box to click and rebind">
+
 | Key | Pad | Key | Pad |
 |---|---|---|---|
 | Enter | Start | Backspace | Back |
