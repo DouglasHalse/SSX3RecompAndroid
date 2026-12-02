@@ -12,24 +12,6 @@ index 7e96f14..d040a0c 100644
  else()
      # POSIX (macOS, Linux): platform layer (Win32 primitives on POSIX),
      # SDL2 for the audio device (apu_sdl2.c) and libm
-diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
-index 8ae9b20..083dc7c 100644
---- a/src/apu/apu_core.c
-+++ b/src/apu/apu_core.c
-@@ -1542,6 +1542,13 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
-         warn_reportf_err(local_err, "mcpx_apu_monitor_init failed: ");
-     }
- 
-+    /* RECOMP_MUTE=1: play silence (scripted test runs make no noise);
-+     * everything else runs as usual, timing included. */
-+    {
-+        const char *m = getenv("RECOMP_MUTE");
-+        if (m && *m && *m != '0')
-+            g_audio_muted = 1;
-+    }
-     {
-         const char *pf = getenv("RECOMP_APU_PACE_FRAMES");
-         d->pace_frames = !pf || !*pf || *pf != '0';
 diff --git a/src/apu/apu_dsp.c b/src/apu/apu_dsp.c
 index bd36f2a..3e0194a 100644
 --- a/src/apu/apu_dsp.c
@@ -129,7 +111,7 @@ index bd36f2a..3e0194a 100644
                      else       left  += mixbins[b][i];
                  }
 diff --git a/src/apu/apu_xaudio2.c b/src/apu/apu_xaudio2.c
-index e725646..1b77419 100644
+index e725646..7f2a6ec 100644
 --- a/src/apu/apu_xaudio2.c
 +++ b/src/apu/apu_xaudio2.c
 @@ -24,7 +24,9 @@
@@ -143,7 +125,7 @@ index e725646..1b77419 100644
  /* Device buffer size and count. Defaults 512 x 4 (10.7 ms each, 43 ms
   * worst case queued); RECOMP_AUDIO_BUF_SAMPLES and RECOMP_AUDIO_BUF_COUNT
   * override them at xa2_init, clamped to the static storage below. */
-@@ -59,7 +61,46 @@ static IXAudio2SourceVoice    *g_xa2_source = NULL;
+@@ -59,7 +61,59 @@ static IXAudio2SourceVoice    *g_xa2_source = NULL;
   * XA2_NUM_BUFS slots the staging buffer was the oldest queued one, and
   * filling it overwrote audio the device had not played yet. */
  #define XA2_RING (XA2_NUM_BUFS + 1)
@@ -178,6 +160,19 @@ index e725646..1b77419 100644
 +    }
 +}
 +
++/* RECOMP_MUTE=1 (scripted test runs): silence goes to the device, at the
++ * very end -- the mix, its timing and the RECOMP_AUDIO_WAV tap are as
++ * usual, so a muted run can still be checked for sound. */
++static int xa2_muted(void)
++{
++    static int m = -1;
++    if (m < 0) {
++        const char *e = getenv("RECOMP_MUTE");
++        m = e && *e && *e != '0';
++    }
++    return m;
++}
++
 +static void sur_pop(int16_t out[4])
 +{
 +    if (g_sur_r != g_sur_w) {
@@ -191,7 +186,7 @@ index e725646..1b77419 100644
  static int                     g_xa2_next_buf = 0;
  static int                     g_xa2_fill = 0;  /* samples staged in bufs[next_buf] */
  static unsigned  g_xa2_underruns;
-@@ -75,6 +116,7 @@ int xa2_init(void)
+@@ -75,6 +129,7 @@ int xa2_init(void)
      WAVEFORMATEX wfx = { 0 };
  
      if (g_xa2_initialized) return 1;
@@ -199,7 +194,7 @@ index e725646..1b77419 100644
  
      g_xa2_buf_samples = xa2_env_int("RECOMP_AUDIO_BUF_SAMPLES",
                                      XA2_BUF_SAMPLES_DEFAULT,
-@@ -128,9 +170,19 @@ int xa2_init(void)
+@@ -128,9 +183,19 @@ int xa2_init(void)
      g_xa2_initialized = 1;
      g_xa2_frames_written = 0;
  
@@ -221,7 +216,7 @@ index e725646..1b77419 100644
      return 1;
  
  fail:
-@@ -186,10 +238,25 @@ int xa2_submit_samples(const int16_t *samples, int num_samples)
+@@ -186,10 +251,27 @@ int xa2_submit_samples(const int16_t *samples, int num_samples)
          idx = g_xa2_next_buf;
          n = XA2_BUF_SAMPLES - g_xa2_fill;
          if (n > num_samples) n = num_samples;
@@ -229,7 +224,9 @@ index e725646..1b77419 100644
 -               n * XA2_CHANNELS * sizeof(int16_t));
 +        /* samples are always the stereo front pair; 5.1 adds the pushed
 +         * centre/LFE/rears beside each. */
-+        if (g_xa2_ch == 6) {
++        if (xa2_muted()) {
++            memset(g_xa2_bufs[idx][g_xa2_fill], 0, (size_t)n * XA2_MAX_CHANNELS * sizeof(int16_t));
++        } else if (g_xa2_ch == 6) {
 +            int k;
 +            for (k = 0; k < n; k++) {
 +                int16_t *o = g_xa2_bufs[idx][g_xa2_fill + k];
@@ -250,7 +247,7 @@ index e725646..1b77419 100644
          num_samples -= n;
          if (g_xa2_fill < XA2_BUF_SAMPLES)
              break;
-@@ -199,6 +266,14 @@ int xa2_submit_samples(const int16_t *samples, int num_samples)
+@@ -199,6 +281,14 @@ int xa2_submit_samples(const int16_t *samples, int num_samples)
                                       XAUDIO2_VOICE_NOSAMPLESPLAYED);
          if ((int)state.BuffersQueued >= XA2_NUM_BUFS) { ok = 0; continue; }
  
@@ -265,7 +262,7 @@ index e725646..1b77419 100644
          memset(&xbuf, 0, sizeof(xbuf));
          xbuf.AudioBytes = XA2_BUF_SAMPLES * XA2_CHANNELS * sizeof(int16_t);
          xbuf.pAudioData = (const BYTE *)g_xa2_bufs[idx];
-@@ -272,7 +347,7 @@ uint64_t xa2_samples_played(void)
+@@ -272,7 +362,7 @@ uint64_t xa2_samples_played(void)
  
  #else /* !_WIN32: apu_sdl2.c implements the same contract over SDL2 */
  
@@ -1803,7 +1800,7 @@ index 0000000..b3253b3
 +
 +#endif
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 57e8f8e..0c35130 100644
+index 57e8f8e..f2c3ad8 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -25,6 +25,7 @@
@@ -2436,7 +2433,7 @@ index 57e8f8e..0c35130 100644
      memset(&T, 0, sizeof T);
      T.mem = (uint8_t *)xbox_GetMemoryOffset();
      T.bpp = surface_bpp();
-@@ -3335,15 +3707,416 @@ static void xf_set_viewport(void)
+@@ -3335,15 +3707,418 @@ static void xf_set_viewport(void)
      s_xf_o[2] = of[2];
  }
  
@@ -2775,14 +2772,15 @@ index 57e8f8e..0c35130 100644
 +    double tv = s_phase_on > 0 ? phase_now() : 0;
 +    int cache;
  
--    if (!s_xf && !(s_xf = (Nv2aVshOutput *)calloc(NV_MAX_INDICES, sizeof *s_xf)))
 +    if (try_backend_vsh(n)) {
 +        note_drawn();
 +        s_gpu.batches_program++;
++        return;
++    }
+     if (!s_xf && !(s_xf = (Nv2aVshOutput *)calloc(NV_MAX_INDICES, sizeof *s_xf)))
          return;
 -    for (i = 0; i < n; i++)
 -        if (!transform_vertex(s_gpu.idx[i], &s_xf[i]))
-+    }
 +
 +    if (s_vc_on < 0) {
 +        const char *e = getenv("RECOMP_VSH_CACHE");
@@ -2856,7 +2854,7 @@ index 57e8f8e..0c35130 100644
      xf_set_viewport();
      {
          const VertexAttr *tc = texcoord_attr();
-@@ -3400,8 +4173,11 @@ static void raster_batch_program(void)
+@@ -3400,8 +4175,11 @@ static void raster_batch_program(void)
              left = t ? atoi(t) : 0;
          }
          /* Spread out: one every 20000 program batches, so a run that spends
@@ -2870,7 +2868,7 @@ index 57e8f8e..0c35130 100644
              float in[4];
              left--;
              fprintf(stderr, "[VTRACE] prim %u n %u idx %u %u %u\n", s_gpu.prim,
-@@ -3493,6 +4269,14 @@ static void raster_batch(void)
+@@ -3493,6 +4271,14 @@ static void raster_batch(void)
          raster_batch_program();
          return;
      }
@@ -2885,7 +2883,7 @@ index 57e8f8e..0c35130 100644
      if (!batch_is_screen_space()) {
          s_gpu.batches_untransformed++;
          return;
-@@ -3621,7 +4405,52 @@ static void frame_trace_flip(void)
+@@ -3621,7 +4407,52 @@ static void frame_trace_flip(void)
      }
  }
  
@@ -2938,7 +2936,7 @@ index 57e8f8e..0c35130 100644
  {
      float v[4];
      uint32_t i;
-@@ -3629,7 +4458,7 @@ static void draw_primitive(void)
+@@ -3629,7 +4460,7 @@ static void draw_primitive(void)
      if (!s_gpu.prim || !s_gpu.idx_count)
          return;
      s_gpu.draws++;
@@ -2947,7 +2945,7 @@ index 57e8f8e..0c35130 100644
          fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
      s_gpu.verts += s_gpu.idx_count;
  
-@@ -3758,7 +4587,7 @@ static void draw_primitive(void)
+@@ -3758,7 +4589,7 @@ static void draw_primitive(void)
                      if (!at->offset || !at->size)
                          continue;
                      for (k = 0; k < 64; k++)
@@ -2956,7 +2954,7 @@ index 57e8f8e..0c35130 100644
                      fprintf(stderr, "  [GPU]   attr%-2u off 0x%08X type %u"
                                      " size %u stride %-3u  %u/64 bytes set\n",
                              a, at->offset, at->type, at->size, at->stride, nz);
-@@ -3772,7 +4601,7 @@ static void draw_primitive(void)
+@@ -3772,7 +4603,7 @@ static void draw_primitive(void)
                  uint32_t k;
                  fprintf(stderr, "  [GPU]   bytes @0x%08X:", s_gpu.attr[0].offset);
                  for (k = 0; k < 32; k++)
@@ -2965,7 +2963,7 @@ index 57e8f8e..0c35130 100644
                  fprintf(stderr, "\n");
                  fprintf(stderr, "  [GPU]   indices:");
                  for (k = 0; k < s_gpu.idx_count && k < 8; k++)
-@@ -4026,9 +4855,11 @@ static void tex_stage_method(uint32_t method, uint32_t param)
+@@ -4026,9 +4857,11 @@ static void tex_stage_method(uint32_t method, uint32_t param)
          /* A DMA-object offset like a surface's: physical, reached through
           * the contiguous window when it names contiguous memory. */
          t->offset = dma_resolve(param);
@@ -2977,7 +2975,7 @@ index 57e8f8e..0c35130 100644
          t->cube = (param >> 2) & 1;
          t->border_color = (param >> 3) & 1;    /* BORDER_SOURCE: colour */
          t->levels = (param >> 16) & 0xF;
-@@ -4298,10 +5129,24 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4298,10 +5131,24 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          return;
      }
      if (subch != 0) {                      /* 3D class lives on subchannel 0 */
@@ -3003,7 +3001,7 @@ index 57e8f8e..0c35130 100644
      case NV097_SET_SURFACE_CLIP_HORIZONTAL:
          s_gpu.clip_raw_h = param;
          surface_apply_clip();
-@@ -4357,6 +5202,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4357,6 +5204,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
  
      /* Alpha test and fog. */
      case 0x0300: s_gpu.alpha_test = param; break;
@@ -3015,7 +3013,7 @@ index 57e8f8e..0c35130 100644
      case 0x033C: s_gpu.alpha_func = param; break;
      case 0x0340: s_gpu.alpha_ref = param; break;
      case 0x02A4: s_gpu.fog_enable = param; break;
-@@ -4381,9 +5231,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4381,9 +5233,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
          uint32_t at = dma_resolve(param & 0x00FFFFFFu);
          uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
@@ -3028,7 +3026,7 @@ index 57e8f8e..0c35130 100644
          break;
      }
      case NV097_SET_BLEND_COLOR:
-@@ -4449,6 +5299,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4449,6 +5301,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
  
          if (!s_gpu.prim)
              break;
@@ -3047,7 +3045,7 @@ index 57e8f8e..0c35130 100644
          for (i = 0; i < count && s_gpu.idx_count < NV_MAX_INDICES; i++)
              s_gpu.idx[s_gpu.idx_count++] = start + i;
          break;
-@@ -4466,18 +5328,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4466,18 +5330,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          if (s_gpu.prim && s_gpu.idx_count < NV_MAX_INDICES)
              s_gpu.idx[s_gpu.idx_count++] = param;
          break;
@@ -3066,7 +3064,7 @@ index 57e8f8e..0c35130 100644
  
      case NV097_SET_FLIP_READ:
          if (s_ftrace == 2)
-@@ -4545,6 +5395,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4545,6 +5397,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                                                 : s_gpu.color_offset;
              uint32_t pitch = s_gpu.drawn_offset ? s_gpu.drawn_pitch
                                                  : s_gpu.pitch;
@@ -3080,7 +3078,7 @@ index 57e8f8e..0c35130 100644
              if (done) {
                  xbox_FramebufferWindowSet(dma_resolve(done), pitch);
                  xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);
-@@ -4630,9 +5487,20 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4630,9 +5489,20 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      /* Depth. */
      case 0x030C: s_gpu.depth_test = param; break; /* DEPTH_TEST_ENABLE */
      case 0x0354: s_gpu.depth_func = param; break; /* DEPTH_FUNC */
@@ -3101,7 +3099,7 @@ index 57e8f8e..0c35130 100644
  
      default:
          if (method >= 0x0260 && method < 0x0280) {         /* ALPHA_ICW(i) */
-@@ -4821,7 +5689,7 @@ static void peek_addresses(void)
+@@ -4821,7 +5691,7 @@ static void peek_addresses(void)
          float f;
          if (va < 0x1000u || va >= 0x04000000u)
              continue;
@@ -3110,7 +3108,7 @@ index 57e8f8e..0c35130 100644
          memcpy(&f, &v, 4);
          fprintf(stderr, "  [PEEK] 0x%08X = %08X  (%g)\n", va, v, f);
      }
-@@ -4859,7 +5727,7 @@ static void peek_chain(void)
+@@ -4859,7 +5729,7 @@ static void peek_chain(void)
                                  " pointer -- chain ends\n", step, cur);
                  return;
              }
@@ -3119,7 +3117,7 @@ index 57e8f8e..0c35130 100644
              fprintf(stderr, "  [CHAIN] step %d: deref +0x%X -> 0x%08X\n",
                      step, off, cur);
          }
-@@ -4867,12 +5735,13 @@ static void peek_chain(void)
+@@ -4867,12 +5737,13 @@ static void peek_chain(void)
      }
      if (cur >= 0x1000u && cur + 4 < 0x04000000u)
          fprintf(stderr, "  [CHAIN] final value at 0x%08X = 0x%08X\n",
@@ -3134,7 +3132,7 @@ index 57e8f8e..0c35130 100644
      peek_addresses();
      peek_chain();
      if (getenv("RECOMP_FIND_NAN")) {
-@@ -5005,7 +5874,7 @@ void nv2a_pb_exec_report(void)
+@@ -5005,7 +5876,7 @@ void nv2a_pb_exec_report(void)
               * is using. */
              union { uint32_t u; float f; } v;
              v.u = s_unhandled[i].last_param;
@@ -3143,7 +3141,7 @@ index 57e8f8e..0c35130 100644
                      s_unhandled[i].method, s_unhandled[i].count,
                      v.u, v.f);
          }
-@@ -5015,3 +5884,150 @@ void nv2a_pb_exec_report(void)
+@@ -5015,3 +5886,150 @@ void nv2a_pb_exec_report(void)
          s_unhandled_slot[(s_unhandled[i].method & 0x1FFC) / 4] = (uint16_t)(i + 1);
      fflush(stderr);
  }

@@ -7,7 +7,7 @@ v18/xboxrecomp, from tag v0.18.0). Plan (2026-12-02):
       conflict blocks with `git apply --3way`). Take upstream for our merged
       PRs (#207, #210-#216); keep our behaviour only where SSX 3 needs it.
 - [x] 2. Regenerate with the new lifter; compare functions / stubs / [ABI].
-- [ ] 3. Regression: race_par boot->race, saves, audio, 60 FPS on all peaks,
+- [x] 3. Regression: race_par boot->race, saves, audio, 60 FPS on all peaks,
       autopilot Snow Jam + Metro City, menus / lodge / debug menu.
 - [ ] 4. Upstream: refresh #209, new PRs where useful.
 
@@ -39,3 +39,13 @@ Windows copy C:\Code\Xbox\v18 (WIN_DEST=/mnt/c/Code/Xbox/v18 scripts/sync-window
   warnings, no underruns; RECOMP_AUDIO_WAV tap of a muted race: RMS 3-4.5k,
   peaks ~25k (sound is there). Mute now zeroes at the XAudio2 submit, after the
   WAV tap.
+- 2026-12-03: regression on the v0.18 build, all OK:
+  * race_par 8 instances x 2: 16/16 reached the race briefing (no load stall,
+    no crash) -- upstream's guest-CPU scheduler (#192) holds where ours did.
+  * Autopilot + boost cheat, whole races to the finish line: Snow Jam (Peak 1),
+    Ruthless Ridge (Peak 2), Gravitude (Peak 3) -- 60.0 FPS average on all
+    three, 1% low 53-54.
+  * Debug menu -> Green Base Station lodge prompt -> lodge (screen 39);
+    Save Game -> overwrite -> "Save complete" ([SAVE] game saved, local time).
+  * keys.ini remap (A = Space) applied; live keys F5/F6/F8/F12 work.
+  * Sound: muted race WAV tap RMS 3-4.5k (see above).
