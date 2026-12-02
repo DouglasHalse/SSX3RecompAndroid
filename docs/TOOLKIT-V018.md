@@ -9,7 +9,7 @@ v18/xboxrecomp, from tag v0.18.0). Plan (2026-12-02):
 - [x] 2. Regenerate with the new lifter; compare functions / stubs / [ABI].
 - [x] 3. Regression: race_par boot->race, saves, audio, 60 FPS on all peaks,
       autopilot Snow Jam + Metro City, menus / lodge / debug menu.
-- [ ] 4. Upstream: refresh #209, new PRs where useful.
+- [x] 4. Upstream: refresh #209, new PRs where useful.
 
 Workspace: /home/koen/Code/Xbox/v18/{xboxrecomp,ssx3-recomp,SSX3 -> ../SSX3};
 Windows copy C:\Code\Xbox\v18 (WIN_DEST=/mnt/c/Code/Xbox/v18 scripts/sync-windows.sh).
@@ -49,3 +49,18 @@ Windows copy C:\Code\Xbox\v18 (WIN_DEST=/mnt/c/Code/Xbox/v18 scripts/sync-window
     Save Game -> overwrite -> "Save complete" ([SAVE] game saved, local time).
   * keys.ini remap (A = Space) applied; live keys F5/F6/F8/F12 work.
   * Sound: muted race WAV tap RMS 3-4.5k (see above).
+- 2026-12-03: upstream. #209 rebased down to the delta v0.18 lacks (KeTickCount
+  at 1 ms from one tick thread, joined at shutdown; periodic timers on their
+  grid; new tests/kernel_tick_count) and marked ready. New: #383 RECOMP_MUTE
+  silences only the device (after the WAV tap; mcpx_apu_set_device_muted),
+  #384 xbox_FramebufferKeyPresses in keyboard.c (both used by this port).
+  Fractional timer due times left out of #209 (not needed on the current loop).
+
+## Not done / next
+- Merging toolkit-v0.18 into main: switch ../xboxrecomp to v0.18.0 + this
+  patch (scripts/setup.sh), rebuild, then CLAUDE.md's toolkit notes need a
+  pass (guest lock / CS keep-CPU / loop yield now upstream's scheduler;
+  RECOMP_VBLANK=paced; web build gone).
+- Linux build of the rebase not built or run (SDL window kept ours, upstream's
+  macOS main-thread window not used).
+- Web (wasm) build dropped.
