@@ -41,7 +41,8 @@ if [ "${1:-all}" = all ]; then
 fi
 "$PY" -m tools.recomp "$XBE" --all --split 250 --game-name "SSX 3" \
     --gen-dir "$HERE/src/recomp/gen" \
-    --exclude-manual "$HERE/src/ssx3_overrides.c"
+    --exclude-manual "$HERE/src/ssx3_overrides.c" \
+    --entry-stubs --back-edge-yield
 # Stores through MEMn become explicit STn(addr, value): the wasm build checks
 # device addresses on every access and needs MEMn to be an rvalue (see the
 # script). Same meaning natively.

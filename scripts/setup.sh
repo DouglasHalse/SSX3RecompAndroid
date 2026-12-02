@@ -8,7 +8,7 @@
 # Also creates xboxrecomp/.venv with capstone. Safe to re-run.
 set -euo pipefail
 
-XBOXRECOMP_BASE=193e299               # v0.13.1 "Cut Short"
+XBOXRECOMP_BASE=v0.18.0             # "Wrong Grain"
 XBOXRECOMP_URL=${XBOXRECOMP_URL:-https://github.com/sp00nznet/xboxrecomp.git}
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -1,4 +1,4 @@
-/* Glue: the executor's Nv2aBackend on top of the Vulkan renderer.
+/* Glue: the executor's Nv2aExecBackend on top of the Vulkan renderer.
  *
  * Milestone-2 scope: one "main" colour target (the largest non-swizzled
  * 32-bit surface drawn to). Draws and clears on any other target are declined
@@ -54,7 +54,7 @@ static void stats_tick(void)
     last = t;
 }
 
-#include "nv2a_backend.h"
+#include "nv2a_exec_backend.h"
 #include "nv2a_vsh_interp.h"
 #include "vkr.h"
 #include "vkr_backend.h"
@@ -2396,7 +2396,7 @@ static void be_flip(const Nv2aTarget *t)
     follow_window();
 }
 
-static const Nv2aBackend s_backend = {be_draw, be_clear, be_flip, be_draw_vsh};
+static const Nv2aExecBackend s_backend = {be_draw, be_clear, be_flip, be_draw_vsh};
 
 int vkr_backend_install(void)
 {

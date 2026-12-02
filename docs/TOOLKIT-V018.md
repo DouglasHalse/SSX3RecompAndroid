@@ -1,0 +1,32 @@
+# Toolkit rebase: v0.13.1 -> v0.18.0
+
+Branch `toolkit-v0.18` (this repo) and `ssx3-v0.18` (toolkit worktree at
+v18/xboxrecomp, from tag v0.18.0). Plan (2026-12-02):
+
+- [ ] 1. Rebase patches/xboxrecomp-local.patch onto v0.18.0 (23 files / ~165
+      conflict blocks with `git apply --3way`). Take upstream for our merged
+      PRs (#207, #210-#216); keep our behaviour only where SSX 3 needs it.
+- [ ] 2. Regenerate with the new lifter; compare functions / stubs / [ABI].
+- [ ] 3. Regression: race_par boot->race, saves, audio, 60 FPS on all peaks,
+      autopilot Snow Jam + Metro City, menus / lodge / debug menu.
+- [ ] 4. Upstream: refresh #209, new PRs where useful.
+
+Workspace: /home/koen/Code/Xbox/v18/{xboxrecomp,ssx3-recomp,SSX3 -> ../SSX3};
+Windows copy C:\Code\Xbox\v18 (WIN_DEST=/mnt/c/Code/Xbox/v18 scripts/sync-windows.sh).
+
+## Decisions
+
+- nv2a_backend.h: upstream added its own back-end API (Nv2aSurface/Nv2aBatch,
+  nv2a_backend_register) under the same type name as ours. Upstream's stays;
+  ours moves to nv2a_exec_backend.h as Nv2aExecBackend (nv2a_exec_set_backend
+  keeps its name), used by src/vk.
+
+## Progress log
+- kernel_xbox.c: upstream's EEPROM (our #216 as merged). XC_VIDEO flags are now opt-in upstream (RECOMP_VIDEO_WIDESCREEN / RECOMP_VIDEO_480P); we set WIDESCREEN|HDTV before -> main.c must default both to 1.
+- src/vk/vkr_backend.c: include nv2a_exec_backend.h, type Nv2aExecBackend (TODO when building).
+- nv2a_vsh_interp.c: ours whole (upstream: own decoder bc4ccb5, our #210, a trace; header unchanged).
+- kernel_bridge.c: upstream whole + our software-method trap path (in both timer loops), xbox_TimerLastFire, xbox_KeSetEventFromHost, xbox_io_log, xbox_GuestCpuInfo; NoPreempt/loop-yield as names over upstream's scheduler. Dropped: our guest lock, CS keep-CPU, fair yield, priority trace, KEVENT_WATCH, DPC trace.
+- xbox_memory_layout.c: merged; our async executor (nv2a_pb_run walk, idle wake, semaphore release, reg-ack thread, 1 ms KeTickCount thread, power-throttling opt-out) kept beside upstream's DMA walk / flip hold. Web build (__EMSCRIPTEN__) paths removed here and in ohci/xinput where they conflicted: the web build is NOT carried over (it was experimental; redo later if wanted).
+- input: upstream's keyboard.c key table + input_map; our keys.ini bindings + any-input pad map on top in xinput_device.c (kb_poll resolves through xbox_InputMap_KeysResolve); xbox_FramebufferKeyPresses moved into keyboard.c (all hosts).
+- apu: upstream's apu_core/apu_xaudio2 (per-voice locks, 32-sample VP frames, WAV taps, apu_sdl2.c); ours re-added: 5.1 (RECOMP_AUDIO_CHANNELS=6, surround FIFO), RECOMP_MUTE, [XA2] output device line. Dropped: our queue pacing / refill / 10 s stats line (upstream paces by queue depth now).
+- translator.py: upstream (#207 entry stubs now opt-in: regen needs --entry-stubs; #192 --back-edge-yield replaces our RECOMP_LOOP_YIELD); ours kept: stable recomp_funcs.h.
