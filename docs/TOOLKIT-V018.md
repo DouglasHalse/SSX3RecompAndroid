@@ -3,10 +3,10 @@
 Branch `toolkit-v0.18` (this repo) and `ssx3-v0.18` (toolkit worktree at
 v18/xboxrecomp, from tag v0.18.0). Plan (2026-12-02):
 
-- [ ] 1. Rebase patches/xboxrecomp-local.patch onto v0.18.0 (23 files / ~165
+- [x] 1. Rebase patches/xboxrecomp-local.patch onto v0.18.0 (23 files / ~165
       conflict blocks with `git apply --3way`). Take upstream for our merged
       PRs (#207, #210-#216); keep our behaviour only where SSX 3 needs it.
-- [ ] 2. Regenerate with the new lifter; compare functions / stubs / [ABI].
+- [x] 2. Regenerate with the new lifter; compare functions / stubs / [ABI].
 - [ ] 3. Regression: race_par boot->race, saves, audio, 60 FPS on all peaks,
       autopilot Snow Jam + Metro City, menus / lodge / debug menu.
 - [ ] 4. Upstream: refresh #209, new PRs where useful.
@@ -30,3 +30,12 @@ Windows copy C:\Code\Xbox\v18 (WIN_DEST=/mnt/c/Code/Xbox/v18 scripts/sync-window
 - input: upstream's keyboard.c key table + input_map; our keys.ini bindings + any-input pad map on top in xinput_device.c (kb_poll resolves through xbox_InputMap_KeysResolve); xbox_FramebufferKeyPresses moved into keyboard.c (all hosts).
 - apu: upstream's apu_core/apu_xaudio2 (per-voice locks, 32-sample VP frames, WAV taps, apu_sdl2.c); ours re-added: 5.1 (RECOMP_AUDIO_CHANNELS=6, surround FIFO), RECOMP_MUTE, [XA2] output device line. Dropped: our queue pacing / refill / 10 s stats line (upstream paces by queue depth now).
 - translator.py: upstream (#207 entry stubs now opt-in: regen needs --entry-stubs; #192 --back-edge-yield replaces our RECOMP_LOOP_YIELD); ours kept: stable recomp_funcs.h.
+- 2026-12-02: all conflicts resolved (toolkit branch ssx3-v0.18, commits on top of
+  v0.18.0); builds with MSVC. Regen (--entry-stubs --back-edge-yield): 18,761
+  functions, 0 failed, 0 unresolved stubs (was 19,134 / 80); all 63 overridden
+  or wrapped functions still start where they did. First run crashed in
+  nv2a_vsh_run (merge dropped the s_xf allocation) -> fixed. Then: boot ->
+  Snow Jam briefing in 15 s, race 60.0 FPS avg (1% low 54, worst 19 ms), no
+  warnings, no underruns; RECOMP_AUDIO_WAV tap of a muted race: RMS 3-4.5k,
+  peaks ~25k (sound is there). Mute now zeroes at the XAudio2 submit, after the
+  WAV tap.
