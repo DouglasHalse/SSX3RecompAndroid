@@ -21,8 +21,10 @@ Controls
   An Xbox / XInput controller works without setup (rumble included);
   plug in two or more before pressing Play for Multi Play.
   Keyboard (player 1): Enter = Start, Z X A S = A B X Y, arrows = d-pad,
-  numpad 8/4/2/6 = left stick, 1 / 3 = triggers. Copy keys.example.ini to
-  keys.ini to change the keys.
+  numpad 8/4/2/6 = left stick, 1 / 3 = triggers. To change the keys or the
+  controller layout, press Controls... in the launcher: click a box, then
+  press the key or controller button, trigger or stick direction to use.
+  Any input can be used for any control (saved as keys.ini).
   F11 or Alt+Enter: fullscreen.  F3: FPS counter.
   F12 (or both thumbsticks clicked together): mark a problem, see below.
   While playing, to try a setting on a problem as it happens (shown on

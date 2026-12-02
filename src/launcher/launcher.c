@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' " \
                         "version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -42,7 +43,7 @@ enum {
     ID_MBLUR, ID_CAM, ID_FPS, ID_HDTEX,
     ID_SKIPINTRO, ID_FASTBOOT, ID_DEBUGMENU, ID_MONEY, ID_UPDATES, ID_LOGLEVEL,
     ID_PAD0, ID_PAD1, ID_PAD2, ID_PAD3, ID_KEYS,
-    ID_LOGS, ID_RESET, ID_PLAY, ID_UPDATE,
+    ID_LOGS, ID_RESET, ID_PLAY, ID_UPDATE, ID_CONTROLS,
     ID_TIMER = 1
 };
 
@@ -534,6 +535,417 @@ static void open_logs(void)
     ShellExecuteA(s_wnd, "open", logs, NULL, NULL, SW_SHOWNORMAL);
 }
 
+/* ---- controls (keys.ini) ------------------------------------------------- */
+
+/* The Controls window: every Xbox control gets a keyboard key and a
+ * controller input. Click a box, then press the key or the controller
+ * button / trigger / stick direction to use; click it again while it waits
+ * to leave it unbound. Saved as keys.ini next to the game, which reads it at
+ * start (the toolkit's src/input/xinput_device.c -- same names, same
+ * defaults as here). */
+#define NCTL 24
+static const char *const k_ctl_name[NCTL] = {
+    "up", "down", "left", "right", "start", "back", "ls", "rs",
+    "a", "b", "x", "y", "black", "white", "lt", "rt",
+    "lstick_left", "lstick_right", "lstick_down", "lstick_up",
+    "rstick_left", "rstick_right", "rstick_down", "rstick_up" };
+static const char *const k_ctl_label[NCTL] = {
+    "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Start", "Back",
+    "Left stick click", "Right stick click", "A", "B", "X", "Y", "Black", "White",
+    "Left trigger", "Right trigger", "Left stick left", "Left stick right",
+    "Left stick down", "Left stick up", "Right stick left", "Right stick right",
+    "Right stick down", "Right stick up" };
+static const int k_key_def[NCTL] = {
+    0x26, 0x28, 0x25, 0x27, 0x0D, 0x08, 0x10, 0x11,
+    'Z', 'X', 'A', 'S', 'E', 'Q', '1', '3',
+    0x64, 0x66, 0x62, 0x68, 'J', 'L', 'K', 'I' };
+#define NSRC 25                     /* controller inputs; the last is none */
+static const char *const k_src_name[NSRC] = {
+    "up", "down", "left", "right", "start", "back", "ls", "rs",
+    "a", "b", "x", "y", "lb", "rb", "lt", "rt",
+    "lstick_left", "lstick_right", "lstick_down", "lstick_up",
+    "rstick_left", "rstick_right", "rstick_down", "rstick_up", "none" };
+static const char *const k_src_label[NSRC] = {
+    "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Start", "Back",
+    "Left stick click", "Right stick click", "A", "B", "X", "Y", "LB", "RB", "LT", "RT",
+    "Left stick left", "Left stick right", "Left stick down", "Left stick up",
+    "Right stick left", "Right stick right", "Right stick down", "Right stick up", "(none)" };
+static const int k_src_def[NCTL] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 21, 22, 23 };
+static const struct { const char *n; int vk; } k_keynames[] = {
+    {"enter", 0x0D}, {"space", 0x20}, {"backspace", 0x08}, {"tab", 0x09},
+    {"shift", 0x10}, {"ctrl", 0x11}, {"alt", 0x12}, {"esc", 0x1B}, {"up", 0x26},
+    {"down", 0x28}, {"left", 0x25}, {"right", 0x27}, {"home", 0x24}, {"end", 0x23},
+    {"pageup", 0x21}, {"pagedown", 0x22}, {"insert", 0x2D}, {"delete", 0x2E},
+    {"capslock", 0x14}, {"pause", 0x13}, {"comma", 0xBC}, {"period", 0xBE},
+    {"minus", 0xBD}, {"equals", 0xBB}, {"semicolon", 0xBA}, {"slash", 0xBF},
+    {"backslash", 0xDC}, {"quote", 0xDE}, {"grave", 0xC0}, {"lbracket", 0xDB},
+    {"rbracket", 0xDD}, {"multiply", 0x6A}, {"add", 0x6B}, {"subtract", 0x6D},
+    {"decimal", 0x6E}, {"divide", 0x6F},
+    /* accepted when reading only */
+    {"return", 0x0D}, {"control", 0x11}, {"escape", 0x1B}, {"plus", 0xBB},
+};
+#define NKEYNAMES_WRITE 36
+
+enum { ID_CTL_KEY = 2000, ID_CTL_PAD = 2100, ID_CTL_SAVE = 2200, ID_CTL_CANCEL, ID_CTL_DEFAULTS,
+       ID_CTL_HINT, ID_CTL_TIMER = 7 };
+static HWND s_ctl;                  /* the Controls window, while open */
+static int s_bind_key[NCTL], s_bind_pad[NCTL];
+static int s_cap_row = -1, s_cap_pad;   /* waiting for input: row, 1 = controller */
+static DWORD s_cap_t0;
+static int s_cap_base[4][NSRC];
+
+static void key_token(int vk, char *out, size_t n)
+{
+    size_t i;
+    if (!vk) { snprintf(out, n, "none"); return; }
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { snprintf(out, n, "%c", vk >= 'A' && vk <= 'Z' ? vk - 'A' + 'a' : vk); return; }
+    if (vk >= 0x60 && vk <= 0x69) { snprintf(out, n, "numpad%d", vk - 0x60); return; }
+    if (vk >= 0x70 && vk <= 0x87) { snprintf(out, n, "f%d", vk - 0x6F); return; }
+    for (i = 0; i < NKEYNAMES_WRITE; i++)
+        if (k_keynames[i].vk == vk) { snprintf(out, n, "%s", k_keynames[i].n); return; }
+    snprintf(out, n, "0x%02X", vk);
+}
+
+static int key_parse(const char *t)
+{
+    size_t i;
+    if (!strcmp(t, "none")) return 0;
+    if (t[0] && !t[1]) {
+        if (t[0] >= 'a' && t[0] <= 'z') return t[0] - 'a' + 'A';
+        if (t[0] >= '0' && t[0] <= '9') return t[0];
+        return -1;
+    }
+    if (t[0] == '0' && t[1] == 'x') return (int)strtol(t, NULL, 16) & 0xFF;
+    if (!strncmp(t, "numpad", 6) && t[6] >= '0' && t[6] <= '9' && !t[7]) return 0x60 + t[6] - '0';
+    if (t[0] == 'f' && t[1] >= '1' && t[1] <= '9') {
+        int k = atoi(t + 1);
+        if (k >= 1 && k <= 24) return 0x6F + k;
+    }
+    for (i = 0; i < sizeof k_keynames / sizeof k_keynames[0]; i++)
+        if (!strcmp(t, k_keynames[i].n)) return k_keynames[i].vk;
+    return -1;
+}
+
+static void key_label(int vk, char *out, size_t n)
+{
+    char t[32];
+    key_token(vk, t, sizeof t);
+    if (!vk)
+        snprintf(out, n, "(none)");
+    else if (t[0] == '0' && t[1] == 'x')
+        snprintf(out, n, "Key %s", t);
+    else {
+        snprintf(out, n, "%s", t);
+        out[0] = (char)toupper((unsigned char)out[0]);
+        if (!strncmp(out, "Numpad", 6) || out[1] == 0 || (out[0] == 'F' && isdigit((unsigned char)out[1])))
+            ;
+        else if (!strcmp(out, "Pageup")) snprintf(out, n, "Page Up");
+        else if (!strcmp(out, "Pagedown")) snprintf(out, n, "Page Down");
+        else if (!strcmp(out, "Capslock")) snprintf(out, n, "Caps Lock");
+        else if (!strcmp(out, "Lbracket")) snprintf(out, n, "[");
+        else if (!strcmp(out, "Rbracket")) snprintf(out, n, "]");
+        else if (!strcmp(out, "Comma")) snprintf(out, n, ",");
+        else if (!strcmp(out, "Period")) snprintf(out, n, ".");
+        else if (!strcmp(out, "Minus")) snprintf(out, n, "-");
+        else if (!strcmp(out, "Equals")) snprintf(out, n, "=");
+        else if (!strcmp(out, "Semicolon")) snprintf(out, n, ";");
+        else if (!strcmp(out, "Slash")) snprintf(out, n, "/");
+        else if (!strcmp(out, "Backslash")) snprintf(out, n, "\\");
+        else if (!strcmp(out, "Quote")) snprintf(out, n, "'");
+        else if (!strcmp(out, "Grave")) snprintf(out, n, "`");
+    }
+}
+
+static void keys_path(char *p, size_t n)
+{
+    snprintf(p, n, "%s\\keys.ini", s_dir);
+}
+
+static void controls_defaults(void)
+{
+    int i;
+    for (i = 0; i < NCTL; i++) {
+        s_bind_key[i] = k_key_def[i];
+        s_bind_pad[i] = k_src_def[i];
+    }
+}
+
+static void controls_load(void)
+{
+    char path[MAX_PATH], line[256];
+    FILE *f;
+    controls_defaults();
+    keys_path(path, sizeof path);
+    if (!(f = fopen(path, "r")))
+        return;
+    while (fgets(line, sizeof line, f)) {
+        char *p, *name, *val, *e;
+        int i, pad = 0;
+        for (p = line; *p; p++) {
+            if (*p == '#' || *p == ';' || *p == '\r' || *p == '\n') { *p = 0; break; }
+            *p = (char)tolower((unsigned char)*p);
+        }
+        if (!(e = strchr(line, '=')))
+            continue;
+        *e = 0;
+        name = line; val = e + 1;
+        while (*name == ' ' || *name == '\t') name++;
+        while (*val == ' ' || *val == '\t') val++;
+        for (e = name + strlen(name); e > name && (e[-1] == ' ' || e[-1] == '\t'); ) *--e = 0;
+        for (e = val + strlen(val); e > val && (e[-1] == ' ' || e[-1] == '\t'); ) *--e = 0;
+        if (!strncmp(name, "pad.", 4)) { pad = 1; name += 4; }
+        for (i = 0; i < NCTL; i++) {
+            if (strcmp(name, k_ctl_name[i]))
+                continue;
+            if (pad) {
+                int s;
+                for (s = 0; s < NSRC; s++)
+                    if (!strcmp(val, k_src_name[s])) { s_bind_pad[i] = s; break; }
+            } else {
+                int vk = key_parse(val);
+                if (vk >= 0)
+                    s_bind_key[i] = vk;
+            }
+        }
+    }
+    fclose(f);
+}
+
+static int controls_save(void)
+{
+    char path[MAX_PATH], t[32];
+    FILE *f;
+    int i;
+    keys_path(path, sizeof path);
+    if (!(f = fopen(path, "w")))
+        return 0;
+    fprintf(f, "# SSX 3 controls, written by the launcher's Controls window (it reads this\n"
+               "# file back, so editing by hand works too). <control> = keyboard key,\n"
+               "# pad.<control> = controller input; none = unbound. See keys.example.ini.\n\n");
+    for (i = 0; i < NCTL; i++) {
+        key_token(s_bind_key[i], t, sizeof t);
+        fprintf(f, "%s = %s\n", k_ctl_name[i], t);
+    }
+    fprintf(f, "\n");
+    for (i = 0; i < NCTL; i++)
+        fprintf(f, "pad.%s = %s\n", k_ctl_name[i], k_src_name[s_bind_pad[i]]);
+    fclose(f);
+    return 1;
+}
+
+static void controls_show(void)
+{
+    char t[64];
+    int i;
+    for (i = 0; i < NCTL; i++) {
+        if (s_cap_row == i && !s_cap_pad)
+            snprintf(t, sizeof t, "press a key...");
+        else
+            key_label(s_bind_key[i], t, sizeof t);
+        SetDlgItemTextA(s_ctl, ID_CTL_KEY + i, t);
+        SetDlgItemTextA(s_ctl, ID_CTL_PAD + i, s_cap_row == i && s_cap_pad
+                        ? "press on the controller..." : k_src_label[s_bind_pad[i]]);
+    }
+}
+
+/* Every controller input of pad p as 0..32767 (k_src_name order). */
+static int pad_raw(DWORD p, int *raw)
+{
+    static const WORD bit[14] = {
+        XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT,
+        XINPUT_GAMEPAD_DPAD_RIGHT, XINPUT_GAMEPAD_START, XINPUT_GAMEPAD_BACK,
+        XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_A,
+        XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y,
+        XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER };
+    XINPUT_STATE xs;
+    int i;
+    memset(raw, 0, NSRC * sizeof *raw);
+    if (XInputGetState(p, &xs) != ERROR_SUCCESS)
+        return 0;
+    for (i = 0; i < 14; i++)
+        raw[i] = (xs.Gamepad.wButtons & bit[i]) ? 32767 : 0;
+    raw[14] = xs.Gamepad.bLeftTrigger * 128;
+    raw[15] = xs.Gamepad.bRightTrigger * 128;
+#define HALF(n, ps, v) do { int v_ = (v); raw[n] = v_ < 0 ? -v_ : 0; raw[ps] = v_ > 0 ? v_ : 0; } while (0)
+    HALF(16, 17, xs.Gamepad.sThumbLX);
+    HALF(18, 19, xs.Gamepad.sThumbLY);
+    HALF(20, 21, xs.Gamepad.sThumbRX);
+    HALF(22, 23, xs.Gamepad.sThumbRY);
+#undef HALF
+    return 1;
+}
+
+static void capture_end(void)
+{
+    s_cap_row = -1;
+    KillTimer(s_ctl, ID_CTL_TIMER);
+    controls_show();
+}
+
+static void capture_start(int row, int pad)
+{
+    DWORD p;
+    if (s_cap_row == row && s_cap_pad == pad) {    /* clicked again: unbind */
+        if (pad)
+            s_bind_pad[row] = NSRC - 1;
+        else
+            s_bind_key[row] = 0;
+        capture_end();
+        return;
+    }
+    s_cap_row = row;
+    s_cap_pad = pad;
+    s_cap_t0 = GetTickCount();
+    for (p = 0; p < 4; p++)
+        pad_raw(p, s_cap_base[p]);
+    SetTimer(s_ctl, ID_CTL_TIMER, 30, NULL);
+    controls_show();
+}
+
+/* From the message loop: a key while waiting for one. */
+static void capture_key(int vk)
+{
+    if (vk == VK_LSHIFT || vk == VK_RSHIFT) vk = VK_SHIFT;
+    if (vk == VK_LCONTROL || vk == VK_RCONTROL) vk = VK_CONTROL;
+    if (vk == VK_LMENU || vk == VK_RMENU) vk = VK_MENU;
+    s_bind_key[s_cap_row] = vk & 0xFF;
+    capture_end();
+}
+
+static void capture_poll(void)
+{
+    DWORD p;
+    if (GetTickCount() - s_cap_t0 > 6000) {       /* nothing pressed: leave it */
+        capture_end();
+        return;
+    }
+    if (!s_cap_pad)
+        return;
+    for (p = 0; p < 4; p++) {
+        int raw[NSRC], s;
+        if (!pad_raw(p, raw))
+            continue;
+        for (s = 0; s < NSRC - 1; s++) {
+            int thr = s >= 16 ? 24000 : s >= 14 ? 20000 : 16000;
+            if (raw[s] > thr && s_cap_base[p][s] <= thr) {
+                s_bind_pad[s_cap_row] = s;
+                capture_end();
+                return;
+            }
+            if (raw[s] <= thr)
+                s_cap_base[p][s] = raw[s];       /* released: may fire later */
+        }
+    }
+}
+
+static HWND ctl_add(const char *cls, const char *text, DWORD style, int id, int x, int y, int w, int h, HFONT f)
+{
+    HWND c = CreateWindowExA(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h),
+                             s_ctl, (HMENU)(INT_PTR)id, s_inst, NULL);
+    SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+    return c;
+}
+
+static void controls_close(int save)
+{
+    if (save && !controls_save()) {
+        MessageBoxA(s_ctl, "keys.ini could not be written next to the launcher.", "SSX 3 Controls", MB_ICONERROR);
+        return;
+    }
+    s_cap_row = -1;
+    EnableWindow(s_wnd, TRUE);
+    DestroyWindow(s_ctl);
+    s_ctl = NULL;
+    SetForegroundWindow(s_wnd);
+}
+
+static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m) {
+    case WM_COMMAND: {
+        int id = LOWORD(w);
+        if (id >= ID_CTL_KEY && id < ID_CTL_KEY + NCTL) { capture_start(id - ID_CTL_KEY, 0); return 0; }
+        if (id >= ID_CTL_PAD && id < ID_CTL_PAD + NCTL) { capture_start(id - ID_CTL_PAD, 1); return 0; }
+        if (id == ID_CTL_SAVE) { controls_close(1); return 0; }
+        if (id == ID_CTL_CANCEL) { controls_close(0); return 0; }
+        if (id == ID_CTL_DEFAULTS) { s_cap_row = -1; controls_defaults(); controls_show(); return 0; }
+        break;
+    }
+    case WM_TIMER:
+        if (w == ID_CTL_TIMER && s_cap_row >= 0)
+            capture_poll();
+        return 0;
+    case WM_CTLCOLORSTATIC:
+        SetBkMode((HDC)w, TRANSPARENT);
+        return (LRESULT)s_bg;
+    case WM_CLOSE:
+        controls_close(0);
+        return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+
+static void controls_open(void)
+{
+    static int registered;
+    int i, y0 = 64, row = 27, x;
+    RECT r, pr;
+    if (s_ctl) {
+        SetForegroundWindow(s_ctl);
+        return;
+    }
+    if (!registered) {
+        WNDCLASSA wc;
+        ZeroMemory(&wc, sizeof wc);
+        wc.lpfnWndProc = ctl_proc;
+        wc.hInstance = s_inst;
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+        wc.hbrBackground = s_bg;
+        wc.lpszClassName = "SSX3Controls";
+        RegisterClassA(&wc);
+        registered = 1;
+    }
+    controls_load();
+    s_ctl = CreateWindowExA(0, "SSX3Controls", "SSX 3 Controls", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                            CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, s_wnd, NULL, s_inst, NULL);
+    ctl_add("STATIC", "Click a box, then press the key or the controller button, trigger or stick "
+            "direction to use for it (any of them, for any control). Click a box again while it "
+            "waits to leave it unbound. Controller changes apply to every controller.",
+            0, ID_CTL_HINT, 20, 12, 800, 40, s_font);
+    for (x = 0; x < 2; x++) {
+        int cx = 20 + x * 410;
+        ctl_add("STATIC", "Xbox control", 0, -1, cx, y0, 130, 18, s_bold);
+        ctl_add("STATIC", "Keyboard", 0, -1, cx + 134, y0, 110, 18, s_bold);
+        ctl_add("STATIC", "Controller", 0, -1, cx + 252, y0, 140, 18, s_bold);
+    }
+    for (i = 0; i < NCTL; i++) {
+        int cx = 20 + (i / 12) * 410, cy = y0 + 24 + (i % 12) * row;
+        ctl_add("STATIC", k_ctl_label[i], 0, -1, cx, cy + 4, 130, 20, s_font);
+        ctl_add("BUTTON", "", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_KEY + i, cx + 134, cy, 110, 24, s_font);
+        ctl_add("BUTTON", "", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_PAD + i, cx + 252, cy, 140, 24, s_font);
+    }
+    i = y0 + 24 + 12 * row + 6;
+    ctl_add("STATIC", "F3-F8, F11 and F12 keep their in-game jobs (FPS, HD textures, ...) even when bound. "
+            "The keyboard plays as player 1.", 0, -1, 20, i, 800, 20, s_font);
+    i += 30;
+    ctl_add("BUTTON", "Reset to defaults", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_DEFAULTS, 20, i, 130, 30, s_font);
+    ctl_add("BUTTON", "Cancel", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_CANCEL, 590, i, 110, 30, s_font);
+    ctl_add("BUTTON", "Save", BS_DEFPUSHBUTTON | WS_TABSTOP, ID_CTL_SAVE, 710, i, 110, 30, s_bold);
+    i += 46;
+    r.left = 0; r.top = 0; r.right = S(840); r.bottom = S(i);
+    AdjustWindowRectEx(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0);
+    GetWindowRect(s_wnd, &pr);
+    SetWindowPos(s_ctl, NULL, pr.left + ((pr.right - pr.left) - (r.right - r.left)) / 2,
+                 pr.top + 30, r.right - r.left, r.bottom - r.top, SWP_NOZORDER);
+    s_cap_row = -1;
+    controls_show();
+    EnableWindow(s_wnd, FALSE);
+    ShowWindow(s_ctl, SW_SHOW);
+}
+
 /* ---- window -------------------------------------------------------------- */
 
 static HWND add(const char *cls, const char *text, DWORD style, int id, int x, int y, int w, int h, HFONT f)
@@ -661,8 +1073,11 @@ static void build(void)
     for (i = 0; i < 4; i++, yb += 21)
         add("STATIC", "", 0, ID_PAD0 + i, xb, yb, 390, 20, s_font);
     add("STATIC", "Plug in controllers before pressing Play; two or more enable Multi Play. "
-        "The keyboard always works as player 1 (keys.ini).", 0, ID_KEYS, xb, yb + 2, 390, 34, s_font);
+        "The keyboard always works as player 1.", 0, ID_KEYS, xb, yb + 2, 390, 34, s_font);
     yb += 40;
+    add("BUTTON", "Controls...", BS_PUSHBUTTON | WS_TABSTOP, ID_CONTROLS, xb, yb, 100, 28, s_font);
+    add("STATIC", "Bind any key or controller input to any button.", 0, -1, xb + 112, yb + 5, 278, 20, s_font);
+    yb += 36;
 
     y = (ya > yb ? ya : yb) + 8;
     add("STATIC", "In game:  F3 FPS   F4 HD textures   F5 draw distance   F6 shadows   F7 boost cheat   "
@@ -691,6 +1106,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         case ID_PLAY: if (s_game_ok) play(); return 0;
         case ID_LOGS: open_logs(); return 0;
         case ID_RESET: reset_settings(); return 0;
+        case ID_CONTROLS: controls_open(); return 0;
         case ID_UPDATE:
             if (s_update_newer && HIWORD(w) == STN_CLICKED)
                 ShellExecuteA(h, "open", RELEASES, NULL, NULL, SW_SHOWNORMAL);
@@ -789,7 +1205,20 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     ShowWindow(s_wnd, show);
     SetFocus(GetDlgItem(s_wnd, s_game_ok ? ID_PLAY : ID_BROWSE));
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {
-        if (!IsDialogMessageA(s_wnd, &msg)) {
+        HWND root;
+        /* The Controls window waiting for a key: any key binds, Enter, Tab,
+         * Space and Alt included, so it is taken before dialog navigation. */
+        if (s_ctl && s_cap_row >= 0 && !s_cap_pad
+            && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)) {
+            capture_key((int)msg.wParam);
+            continue;
+        }
+        if (s_ctl && s_cap_row >= 0 && !s_cap_pad
+            && (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP || msg.message == WM_CHAR
+                || msg.message == WM_SYSCHAR))
+            continue;
+        root = GetAncestor(msg.hwnd, GA_ROOT);
+        if (!root || !IsDialogMessageA(root, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageA(&msg);
         }

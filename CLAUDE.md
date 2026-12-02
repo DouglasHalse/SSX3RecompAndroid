@@ -1049,6 +1049,14 @@ All env defaults are set in `src/main.c` only when unset, so a run can override 
   tools\package.ps1 -> dist\SSX3-recomp(.zip): both exes, LICENSE, keys
   example, docs/PLAYER-README.txt. Probes: work\probe\launcher_shot.ps1
   (PrintWindow capture, -Play posts the Play button), launcher_play.ps1.
+- CONTROL REMAPPING (2026-12-02): launcher Controls... window (launcher.c
+  controls_*: click a box, press a key or a controller button / trigger /
+  stick direction; click again = unbound) writes keys.ini next to the game.
+  Toolkit xinput_device.c: every control (sticks too) takes any controller
+  input -- 16 buttons/triggers + 8 stick half-axes + none -- through
+  pad_apply() from 0..32767 raw values (shared by the XInput and SDL
+  backends); keys may be none. Probes: work\probe\controls_shot.ps1 (drives
+  the window), keystest.ps1 (game reads it: Space as A on the main menu).
 - BOOST CHEAT AND AUTOPILOT (2026-11-09): the game's own boost cheat (code
   detector at rider object +0xDA0, matcher sub_0013FC40, table 0x00329070
   = 5,1,0,4,1,0,3,1,0 boosts before each jump; update sub_0013FD20, wrapped:

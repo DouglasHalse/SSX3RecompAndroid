@@ -49,8 +49,9 @@ the scripts below.
   board trails and the display gamma ramp.
 - **Audio** through the emulated Xbox sound chip, in stereo or 5.1, plus
   rumble on an XInput controller.
-- **Keyboard and controller**, with remappable keys and buttons
-  (`keys.ini`).
+- **Keyboard and controller**, fully remappable: in the launcher's
+  Controls window any key and any controller button, trigger or stick
+  direction can drive any Xbox control (saved as `keys.ini`).
 
 ## Features
 
@@ -152,8 +153,11 @@ The launcher's choices are these environment variables:
 | `RECOMP_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `critical`: how much the session log keeps (the launcher's "Log detail") |
 | `RECOMP_PERF_SLOW_FPS` | `50` | a stretch of seconds below this FPS is logged with when and where it happened |
 
-**Keyboard.** The game window must have focus. Remap the keys by copying
-`keys.example.ini` to `keys.ini` and editing it.
+**Keyboard.** The game window must have focus. Remap keys and controller
+inputs in the launcher (**Controls...**: click a box, press the key or the
+controller button / trigger / stick direction to use; any input works for
+any control, sticks included). It writes `keys.ini` next to the game, which
+can also be edited by hand (`keys.example.ini` lists the names).
 
 | Key | Pad | Key | Pad |
 |---|---|---|---|
