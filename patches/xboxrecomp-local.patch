@@ -1807,6 +1807,7 @@ index a045752..ac12872 100644
      find_package(OpenSSL REQUIRED)
 diff --git a/src/kernel/guest_ptr.h b/src/kernel/guest_ptr.h
 new file mode 100644
+index 0000000..c24d5b4
 --- /dev/null
 +++ b/src/kernel/guest_ptr.h
 @@ -0,0 +1,27 @@
@@ -1839,6 +1840,7 @@ new file mode 100644
 +#endif
 diff --git a/src/kernel/guest_wasm.c b/src/kernel/guest_wasm.c
 new file mode 100644
+index 0000000..45b6a74
 --- /dev/null
 +++ b/src/kernel/guest_wasm.c
 @@ -0,0 +1,113 @@
@@ -4193,6 +4195,7 @@ index 1ad4fff..7ba275f 100644
  
 diff --git a/src/kernel/kernel_iso.c b/src/kernel/kernel_iso.c
 new file mode 100644
+index 0000000..0f08cb1
 --- /dev/null
 +++ b/src/kernel/kernel_iso.c
 @@ -0,0 +1,666 @@
@@ -4864,6 +4867,7 @@ new file mode 100644
 +}
 diff --git a/src/kernel/kernel_iso.h b/src/kernel/kernel_iso.h
 new file mode 100644
+index 0000000..016d2b1
 --- /dev/null
 +++ b/src/kernel/kernel_iso.h
 @@ -0,0 +1,53 @@
@@ -5511,6 +5515,7 @@ index 4ebdfb9..6508945 100644
              "ExQueryNonVolatileSetting: unhandled index 0x%02X", ValueIndex);
 diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
 new file mode 100644
+index 0000000..2102f59
 --- /dev/null
 +++ b/src/kernel/nv2a_backend.h
 @@ -0,0 +1,99 @@
@@ -9886,7 +9891,7 @@ index 94ff7b2..2a01b28 100644
  /* Report counts at exit, so a run says whether the driver ever looked. */
  void xbox_OhciReport(void);
 diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
-index bd00f3f..af1ca9f 100644
+index bd00f3f..f41bc84 100644
 --- a/src/usb/usb_gamepad.c
 +++ b/src/usb/usb_gamepad.c
 @@ -12,6 +12,7 @@
@@ -9997,7 +10002,7 @@ index bd00f3f..af1ca9f 100644
                  npending = 0;
              }
          } else if (npending < sizeof pending - 1) {
-@@ -556,6 +592,17 @@ static void pad_script_apply(int pad, uint8_t *out)
+@@ -556,6 +592,49 @@ static void pad_script_apply(int pad, uint8_t *out)
      }
  }
  
@@ -10012,10 +10017,42 @@ index bd00f3f..af1ca9f 100644
 +        xbox_pad_override(out);
 +}
 +
++/* xbox_PadAuto: a title-side driver (an autopilot) sets pad n's left stick
++ * and holds analog buttons (mask as in the report, bit n = byte 4 + n) on top
++ * of whatever the host pad reports; on = 0 hands the pad back. Applied last,
++ * so it wins over the host pad and the on-screen one. */
++static volatile long s_auto_on[4], s_auto_lx[4], s_auto_ly[4], s_auto_ana[4];
++
++void xbox_PadAuto(int pad, int on, int lx, int ly, unsigned analog_mask)
++{
++    if (pad < 0 || pad > 3)
++        return;
++    s_auto_lx[pad] = lx < -32767 ? -32767 : lx > 32767 ? 32767 : lx;
++    s_auto_ly[pad] = ly < -32767 ? -32767 : ly > 32767 ? 32767 : ly;
++    s_auto_ana[pad] = (long)(analog_mask & 0xFF);
++    s_auto_on[pad] = on;
++}
++
++static void pad_auto_apply(int pad, uint8_t *out)
++{
++    int16_t lx, ly;
++    int j;
++
++    if (pad < 0 || pad > 3 || !s_auto_on[pad])
++        return;
++    lx = (int16_t)s_auto_lx[pad];
++    ly = (int16_t)s_auto_ly[pad];
++    memcpy(&out[12], &lx, 2);
++    memcpy(&out[14], &ly, 2);
++    for (j = 0; j < 8; j++)
++        if (s_auto_ana[pad] & (1L << j))
++            out[4 + j] = 0xFF;
++}
++
  int usb_gamepad_report(int pad, uint8_t *out, int max)
  {
      XBOX_INPUT_STATE state;
-@@ -569,6 +616,11 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+@@ -569,6 +648,11 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      out[0] = 0;
      out[1] = 20;
  
@@ -10027,21 +10064,23 @@ index bd00f3f..af1ca9f 100644
      /* A disconnected host pad is not an error here: the device is present on
       * the bus either way, it just reports nothing pressed. */
      /* RECOMP_INPUT_DIAG: the whole chain on one line, once a second.
-@@ -611,6 +663,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+@@ -611,6 +695,9 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      if (xbox_InputGetState((DWORD)pad, &state) != 0) {
          out[2] = synth;
          pad_script_apply(pad, out);
 +        pad_touch_apply(pad, out);
 +        xbox_UiPad(out, 20);
++        pad_auto_apply(pad, out);
          return 20;
      }
  
-@@ -628,5 +682,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+@@ -628,5 +715,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      out[18] = (uint8_t)(g->sThumbRY & 0xFF);
      out[19] = (uint8_t)((g->sThumbRY >> 8) & 0xFF);
      pad_script_apply(pad, out);
 +    pad_touch_apply(pad, out);
 +    xbox_UiPad(out, 20);
++    pad_auto_apply(pad, out);
      return 20;
  }
 diff --git a/src/usb/usb_gamepad.h b/src/usb/usb_gamepad.h
@@ -10112,6 +10151,7 @@ index 2189a3b..b0f20b5 100644
  endif()
 diff --git a/src/video/fb_gamma.c b/src/video/fb_gamma.c
 new file mode 100644
+index 0000000..165eab0
 --- /dev/null
 +++ b/src/video/fb_gamma.c
 @@ -0,0 +1,76 @@
@@ -11174,6 +11214,7 @@ index 08bae4b..f010fb3 100644
  #endif
 diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
 new file mode 100644
+index 0000000..88538a4
 --- /dev/null
 +++ b/src/video/fb_present_sdl.c
 @@ -0,0 +1,679 @@
@@ -11858,6 +11899,7 @@ new file mode 100644
 +#endif /* !_WIN32 */
 diff --git a/src/video/fb_present_web.c b/src/video/fb_present_web.c
 new file mode 100644
+index 0000000..2bb1150
 --- /dev/null
 +++ b/src/video/fb_present_web.c
 @@ -0,0 +1,283 @@
@@ -12146,6 +12188,7 @@ new file mode 100644
 +#endif /* __EMSCRIPTEN__ */
 diff --git a/src/video/gpu_present.c b/src/video/gpu_present.c
 new file mode 100644
+index 0000000..7b3408b
 --- /dev/null
 +++ b/src/video/gpu_present.c
 @@ -0,0 +1,381 @@
@@ -12532,6 +12575,7 @@ new file mode 100644
 +#endif
 diff --git a/src/video/gpu_present.h b/src/video/gpu_present.h
 new file mode 100644
+index 0000000..8891786
 --- /dev/null
 +++ b/src/video/gpu_present.h
 @@ -0,0 +1,17 @@
@@ -12554,6 +12598,7 @@ new file mode 100644
 +#endif
 diff --git a/src/video/touch_pad.c b/src/video/touch_pad.c
 new file mode 100644
+index 0000000..9fedfe4
 --- /dev/null
 +++ b/src/video/touch_pad.c
 @@ -0,0 +1,1068 @@
@@ -13627,6 +13672,7 @@ new file mode 100644
 +#endif /* __ANDROID__ */
 diff --git a/src/video/touch_pad.h b/src/video/touch_pad.h
 new file mode 100644
+index 0000000..9eae157
 --- /dev/null
 +++ b/src/video/touch_pad.h
 @@ -0,0 +1,32 @@
@@ -13664,6 +13710,7 @@ new file mode 100644
 +#endif /* XBOX_TOUCH_PAD_H */
 diff --git a/src/video/ui_overlay.c b/src/video/ui_overlay.c
 new file mode 100644
+index 0000000..a3f62b7
 --- /dev/null
 +++ b/src/video/ui_overlay.c
 @@ -0,0 +1,38 @@
@@ -13707,6 +13754,7 @@ new file mode 100644
 +}
 diff --git a/src/video/ui_overlay.h b/src/video/ui_overlay.h
 new file mode 100644
+index 0000000..c111ea4
 --- /dev/null
 +++ b/src/video/ui_overlay.h
 @@ -0,0 +1,53 @@
@@ -13912,6 +13960,7 @@ index 8e9325e..e2089b0 100644
   *
 diff --git a/tests/iso_image/README.md b/tests/iso_image/README.md
 new file mode 100644
+index 0000000..b389a55
 --- /dev/null
 +++ b/tests/iso_image/README.md
 @@ -0,0 +1,33 @@
@@ -13950,6 +13999,7 @@ new file mode 100644
 +plausible-looking success.
 diff --git a/tests/iso_image/run.bat b/tests/iso_image/run.bat
 new file mode 100644
+index 0000000..42df01e
 --- /dev/null
 +++ b/tests/iso_image/run.bat
 @@ -0,0 +1,26 @@
@@ -13981,6 +14031,7 @@ new file mode 100644
 +exit /b 2
 diff --git a/tests/iso_image/test_main.c b/tests/iso_image/test_main.c
 new file mode 100644
+index 0000000..dac3de1
 --- /dev/null
 +++ b/tests/iso_image/test_main.c
 @@ -0,0 +1,258 @@
