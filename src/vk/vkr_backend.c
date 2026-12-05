@@ -299,6 +299,16 @@ static void record_frame(const uint8_t *px, uint32_t w, uint32_t h)
     fwrite(buf, 4, (size_t)w * h, pipe);
 }
 
+static double dump_clock(void)
+{
+    static double t0;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    if (t0 == 0.0)
+        t0 = (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9 - t0;
+}
+
 static void *flip_thread(void *unused)
 {
     (void)unused;
@@ -323,9 +333,60 @@ static void *flip_thread(void *unused)
                 memcpy(surf + (size_t)(j.y + y) * j.pitch + (size_t)j.x * 4,
                        px + (size_t)y * j.w * 4, (size_t)j.w * 4);
             glitch_catch(px, j.w, j.h, j.frame);
+            {
+                static int gdumped;
+                const char *dv = getenv("RECOMP_DUMP_FRAME");
+                if (dv && *dv && *dv != '0' && !gdumped && dump_clock() > 8.0) {
+                    char path[512];
+                    const char *home = getenv("HOME");
+                    FILE *df;
+                    gdumped = 1;
+                    snprintf(path, sizeof path, "%s/../guest_dump.ppm", home ? home : ".");
+                    df = fopen(path, "wb");
+                    if (df) {
+                        uint32_t yy, xx;
+                        fprintf(df, "P6\n%u %u\n255\n", j.w, j.h);
+                        for (yy = 0; yy < j.h; yy++)
+                            for (xx = 0; xx < j.w; xx++) {
+                                const uint8_t *q = (const uint8_t *)xbox_GuestToHost(j.offset)
+                                                 + (size_t)yy * j.pitch + (size_t)xx * 4;
+                                fputc(q[2], df); fputc(q[1], df); fputc(q[0], df);
+                            }
+                        fclose(df);
+                        fprintf(stderr, "[VKR] guest dump %s: %ux%u pitch %u\n", path, j.w, j.h, j.pitch);
+                    }
+                }
+            }
             /* Higher internal resolution: the window shows the full image. */
             full = vkr_frame_pixels_full(s_vk, j.slot, &fw, &fh);
             if (full) {
+                {
+                    static int dumped, said;
+                    const char *dv = getenv("RECOMP_DUMP_FRAME");
+                    if (!said && dump_clock() > 4.0) {
+                        said = 1;
+                        fprintf(stderr, "[VKR] publish %ux%u\n", fw, fh);
+                    }
+                    if (dv && *dv && *dv != '0' && !dumped && dump_clock() > 8.0 && fw > 0 && fh > 0) {
+                        char path[512];
+                        const char *home = getenv("HOME");
+                        FILE *df;
+                        dumped = 1;
+                        snprintf(path, sizeof path, "%s/../frame_dump.ppm", home ? home : ".");
+                        df = fopen(path, "wb");
+                        if (df) {
+                            uint32_t yy, xx;
+                            fprintf(df, "P6\n%u %u\n255\n", fw, fh);
+                            for (yy = 0; yy < fh; yy++)
+                                for (xx = 0; xx < fw; xx++) {
+                                    const uint8_t *q = full + ((size_t)yy * fw + xx) * 4;
+                                    fputc(q[2], df); fputc(q[1], df); fputc(q[0], df);
+                                }
+                            fclose(df);
+                        }
+                        fprintf(stderr, "[VKR] dumped %s: %ux%u\n", path, fw, fh);
+                    }
+                }
                 xbox_FramebufferPublishImage((const uint32_t *)full, fw, fh);
                 record_frame(full, fw, fh);
             }

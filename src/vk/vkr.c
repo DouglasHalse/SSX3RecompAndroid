@@ -1600,6 +1600,17 @@ int vkr_set_target(VkrContext *c, uint32_t w, uint32_t h, float zmax)
     if (c->scale != 1.0f || c->scale_x != 1.0f)
         fprintf(stderr, "[VKR] internal resolution %ux%u (x%.2f/x%.2f of %ux%u)%s\n", c->sw, c->sh,
                 c->scale_x, c->scale, w, h, c->squeeze2d != 1.0f ? ", widescreen" : "");
+    /* The main target's own numbers, so a flip before any offscreen pass still
+     * has them: vkr_frame_pixels_full reads main.sw/main.sh, and a screen that
+     * never renders offscreen (the frontend) left them zero -- the window then
+     * got no full-resolution frame and fell back to the 640-wide guest image,
+     * which pillarboxes the picture a second time. */
+    c->main.w = c->w; c->main.h = c->h; c->main.sw = c->sw; c->main.sh = c->sh;
+    c->main.scale = c->scale; c->main.scale_x = c->scale_x;
+    c->main.squeeze2d = c->squeeze2d; c->main.squeeze_all = c->squeeze_all;
+    c->main.color = c->color; c->main.depth = c->depth;
+    c->main.color_view = c->color_view; c->main.depth_view = c->depth_view;
+    c->main.color_valid = 0; c->main.zmax = c->zmax;
     c->recording = c->in_pass = c->color_valid = 0;
     return 1;
 }
