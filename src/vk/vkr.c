@@ -94,6 +94,7 @@ typedef struct {
     VkDeviceMemory rbh_mem;
     uint8_t *rbh_map;
     int rbh_noncoherent;
+    VkDeviceSize rb_bytes, rbh_bytes;   /* what the mappings actually hold */
     int busy;                       /* submitted, read-back not released yet */
     /* RECOMP_VKR_GPUPROF: a timestamp after every draw of the frame */
     VkQueryPool qp;
@@ -1299,11 +1300,17 @@ static void free_target(VkrContext *c)
     for (f = 0; f < VKR_FRAMES; f++) {
         vkDestroyBuffer(c->dev, c->fr[f].rb, NULL);
         vkFreeMemory(c->dev, c->fr[f].rb_mem, NULL);
+        /* The mappings went with the memory. Left set, a target change that
+         * fails half way hands a freed pointer to the flip's memcpy. */
+        c->fr[f].rb_map = NULL;
+        c->fr[f].rb_bytes = 0;
         if (c->fr[f].rbh) {
             vkDestroyBuffer(c->dev, c->fr[f].rbh, NULL);
             vkFreeMemory(c->dev, c->fr[f].rbh_mem, NULL);
             c->fr[f].rbh = VK_NULL_HANDLE;
         }
+        c->fr[f].rbh_map = NULL;
+        c->fr[f].rbh_bytes = 0;
     }
     if (c->down) {
         vkDestroyImageView(c->dev, c->down_view, NULL);
@@ -1575,11 +1582,13 @@ int vkr_set_target(VkrContext *c, uint32_t w, uint32_t h, float zmax)
                             &c->fr[f].rb, &c->fr[f].rb_mem, &map, 1, &c->fr[f].rb_noncoherent))
             return 0;
         c->fr[f].rb_map = (uint8_t *)map;
+        c->fr[f].rb_bytes = (VkDeviceSize)w * h * 4;
         if (c->scale != 1.0f || c->scale_x != 1.0f) {
             if (!make_buffer_ex(c, (VkDeviceSize)c->sw * c->sh * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                 &c->fr[f].rbh, &c->fr[f].rbh_mem, &map, 1, &c->fr[f].rbh_noncoherent))
                 return 0;
             c->fr[f].rbh_map = (uint8_t *)map;
+            c->fr[f].rbh_bytes = (VkDeviceSize)c->sw * c->sh * 4;
         }
     }
     if (c->scale != 1.0f || c->scale_x != 1.0f)
@@ -2797,6 +2806,13 @@ const uint8_t *vkr_frame_pixels(VkrContext *c, int slot)
 {
     CK_FRAME(vkWaitForFences(c->dev, 1, &c->fr[slot].fence, VK_TRUE, UINT64_MAX), return NULL);
     prof_report(c, slot);
+    if (!c->fr[slot].rb_map || (VkDeviceSize)c->main.w * c->main.h * 4 > c->fr[slot].rb_bytes) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "[VKR] readback %ux%u does not fit its %llu-byte buffer; frame skipped\n",
+                    c->main.w, c->main.h, (unsigned long long)c->fr[slot].rb_bytes);
+        return NULL;
+    }
     if (c->fr[slot].rb_noncoherent) {
         VkMappedMemoryRange mr = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
         mr.memory = c->fr[slot].rb_mem; mr.offset = 0; mr.size = VK_WHOLE_SIZE;
@@ -2811,12 +2827,23 @@ const uint8_t *vkr_frame_pixels_full(VkrContext *c, int slot, uint32_t *w, uint3
 {
     if ((c->scale == 1.0f && c->scale_x == 1.0f) || !c->fr[slot].rbh_map)
         return NULL;
+    /* c->sw/sh is whatever target is being drawn -- an offscreen one mid-pass --
+     * while rbh holds the main target's pixels; asking for the offscreen size
+     * copied past the end of the buffer, into a guard page (race end). */
+    if ((VkDeviceSize)c->main.sw * c->main.sh * 4 > c->fr[slot].rbh_bytes) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "[VKR] full-resolution readback %ux%u does not fit its %llu-byte buffer; "
+                    "frame skipped\n", c->main.sw, c->main.sh,
+                    (unsigned long long)c->fr[slot].rbh_bytes);
+        return NULL;
+    }
     if (c->fr[slot].rbh_noncoherent) {
         VkMappedMemoryRange mr = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
         mr.memory = c->fr[slot].rbh_mem; mr.offset = 0; mr.size = VK_WHOLE_SIZE;
         vkInvalidateMappedMemoryRanges(c->dev, 1, &mr);
     }
-    *w = c->sw; *h = c->sh;
+    *w = c->main.sw; *h = c->main.sh;
     return c->fr[slot].rbh_map;
 }
 
