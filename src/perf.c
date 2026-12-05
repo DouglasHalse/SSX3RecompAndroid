@@ -248,11 +248,25 @@ void ssx3_PerfFlip(void)
             if (ssx3_PlayerPos(pos))
                 snprintf(where + strlen(where), sizeof where - strlen(where), ", rider at %.0f, %.0f, %.0f",
                          pos[0], pos[1], pos[2]);
-            if (hitches_unsaid)
-                log_msg(LOG_WARN, "PERF", "frame took %.0f ms (%s); %u more since the last such line",
-                        dt, where, hitches_unsaid);
-            else
-                log_msg(LOG_WARN, "PERF", "frame took %.0f ms (%s)", dt, where);
+            {
+                extern double g_vkr_wait_ms;
+                extern unsigned g_vkr_tex_made;
+                static unsigned tex_seen;
+
+                /* GPU wait is the flip's fence: what the frame spent rendering.
+                 * The rest is the guest thread (streaming, loading) or the
+                 * host making textures. */
+                if (hitches_unsaid)
+                    log_msg(LOG_WARN, "PERF", "frame took %.0f ms (%s); %u more since the last such line; "
+                            "GPU wait %.0f ms, %u textures made (%u new)",
+                            dt, where, hitches_unsaid, g_vkr_wait_ms, g_vkr_tex_made,
+                            g_vkr_tex_made - tex_seen);
+                else
+                    log_msg(LOG_WARN, "PERF", "frame took %.0f ms (%s); GPU wait %.0f ms, "
+                            "%u textures made (%u new)", dt, where, g_vkr_wait_ms, g_vkr_tex_made,
+                            g_vkr_tex_made - tex_seen);
+                tex_seen = g_vkr_tex_made;
+            }
             hitch_t = t;
             hitches_unsaid = 0;
         } else {

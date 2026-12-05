@@ -2186,16 +2186,16 @@ static void follow_window(void)
     if (a < 4.0f / 3.0f) a = 4.0f / 3.0f;
     if (a > 8.0f) a = 8.0f;
     cur = ssx3_Aspect();
-    if (fabsf(a - cur) < cur * 0.01f) {
+    if (fabsf(a - cur) < cur * 0.02f) {
         seen = 0.0f;
         return;
     }
-    if (fabsf(a - seen) >= seen * 0.01f) {
+    if (fabsf(a - seen) >= seen * 0.02f) {
         seen = a;
         t_seen = now;
         return;
     }
-    if (now - t_seen < 250.0)
+    if (now - t_seen < 800.0)
         return;
     ssx3_SetAspect(a);
     vkr_set_aspect(s_vk, ssx3_Aspect());

@@ -180,11 +180,39 @@ static int ssx3_FullScreenPanelUp(void);
 /* ... and not while an MCOMM station prompt fills the screen: those panels
  * are 4:3 art like the menus (laid out for widescreen their background
  * stretched to the edges, white and grey, under a frame in the middle). */
+/* The state has to last this long before the pillarbox follows it: a screen
+ * that is up for a frame or two (a panel closing, a transition) otherwise
+ * flickers the whole picture between 4:3 and the window's shape, which a
+ * player on a 16:9 handheld reports as "it drops to 4:3 and back". */
+#define WS_HOLD_S 0.6
+
 int ssx3_WidescreenNow(void)
 {
+    static int held = -1;
+    static double t_diff;
+    int want;
+    double now;
+
     if (ssx3_Aspect() <= 4.0f / 3.0f + 0.01f)
         return 0;
-    return ssx3_InGame() && !ssx3_FullScreenPanelUp();
+    want = ssx3_InGame() && !ssx3_FullScreenPanelUp();
+    now = log_uptime();
+    if (held < 0) {
+        held = want;
+        t_diff = now;
+        return held;
+    }
+    if (want == held) {
+        t_diff = now;
+        return held;
+    }
+    if (now - t_diff >= WS_HOLD_S) {
+        held = want;
+        t_diff = now;
+        log_msg(LOG_DEBUG, "WS", "widescreen %s: ingame %d, full-screen panel %d",
+                held ? "on" : "off", ssx3_InGame(), ssx3_FullScreenPanelUp());
+    }
+    return held;
 }
 
 /*

@@ -66,6 +66,12 @@ static double vkr_now_ms(void)
 #endif
 }
 
+/* For the slow-frame line in perf.c: how long the flip waited on the GPU, and
+ * how many textures have been made (counted, so a slow frame can say how many
+ * arrived with it). */
+double g_vkr_wait_ms;
+unsigned g_vkr_tex_made;
+
 #define VKR_BUF_BYTES (32u << 20)       /* vertex+index staging per frame */
 #define VKR_FRAMES 2                    /* frames in flight */
 #define VKR_SPEC_WORDS 39               /* xbox.frag SPEC + S0..S37 */
@@ -2016,6 +2022,7 @@ int vkr_tex_update(VkrContext *c, VkrTex *t, uint64_t key, const uint32_t *pixel
 VkrTex *vkr_tex_create(VkrContext *c, uint64_t key, uint32_t w, uint32_t h,
                        const uint32_t *pixels)
 {
+    g_vkr_tex_made++;
     return vkr_tex_create_ex(c, key, w, h, pixels, 0);
 }
 
@@ -2804,7 +2811,9 @@ int vkr_flip_submit(VkrContext *c)
 
 const uint8_t *vkr_frame_pixels(VkrContext *c, int slot)
 {
+    double w0 = vkr_now_ms();
     CK_FRAME(vkWaitForFences(c->dev, 1, &c->fr[slot].fence, VK_TRUE, UINT64_MAX), return NULL);
+    g_vkr_wait_ms = vkr_now_ms() - w0;
     prof_report(c, slot);
     if (!c->fr[slot].rb_map || (VkDeviceSize)c->main.w * c->main.h * 4 > c->fr[slot].rb_bytes) {
         static int said;
