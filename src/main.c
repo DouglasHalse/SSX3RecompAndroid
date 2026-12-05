@@ -605,9 +605,13 @@ static void install_crash_handler(void) {}
 #include <signal.h>
 #include <ucontext.h>
 #ifndef __ANDROID__
-#include <execinfo.h>          /* no backtrace() in Bionic: Android skips it */
+#include <execinfo.h>          /* bionic has it only from API 33; the unwinder covers Android */
 #define SSX3_HAVE_BACKTRACE 1
 #endif
+#include <unwind.h>            /* _Unwind_Backtrace, on every API level */
+#include <pthread.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <sys/prctl.h>
 #include <sys/mman.h>
@@ -758,6 +762,113 @@ static void print_native_stack(const ucontext_t *uc)
 }
 #endif
 
+/* The guest call chain is the host call chain -- recompiled functions run
+ * natively -- so a backtrace of our own stack names the guest functions that
+ * led here, as offsets into libmain.so. bionic's backtrace() is API 33 and the
+ * port runs on 30, so the unwinder is driven directly. */
+#if defined(__ANDROID__)
+typedef struct { uintptr_t ip[48]; int n; } bt_frames;
+
+static _Unwind_Reason_Code bt_collect(struct _Unwind_Context *ctx, void *arg)
+{
+    bt_frames *f = (bt_frames *)arg;
+    uintptr_t ip = (uintptr_t)_Unwind_GetIP(ctx);
+
+    if (ip && f->n < (int)(sizeof f->ip / sizeof f->ip[0]))
+        f->ip[f->n++] = ip;
+    return f->n >= (int)(sizeof f->ip / sizeof f->ip[0]) ? _URC_END_OF_STACK : _URC_NO_REASON;
+}
+
+static void print_backtrace(void)
+{
+    bt_frames f;
+    int i;
+
+    memset(&f, 0, sizeof f);
+    _Unwind_Backtrace(bt_collect, &f);
+    fprintf(stderr, "  backtrace (%d frames):\n", f.n);
+    for (i = 0; i < f.n; i++) {
+        char map[512];
+
+        if (maps_lookup(f.ip[i], map, sizeof map))
+            fprintf(stderr, "    #%02d %p  %s\n", i, (void *)f.ip[i], map);
+        else
+            fprintf(stderr, "    #%02d %p\n", i, (void *)f.ip[i]);
+    }
+}
+#endif
+
+#ifndef _WIN32
+static void *test_crash_posix(void *arg)
+{
+    struct timespec ts;
+
+    ts.tv_sec = (time_t)(intptr_t)arg;
+    ts.tv_nsec = 0;
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
+        ;
+    /* A high canonical address: page 0 is mapped by the guest's own memory
+     * layout once boot is done, so writing there is a silent no-op. */
+    *(volatile int *)(uintptr_t)0x0000FFFFFF000000ull = 1;
+    return NULL;
+}
+
+static void start_test_crash(int seconds);
+
+void ssx3_TestCrash(int seconds);
+void ssx3_TestCrash(int seconds)
+{
+    start_test_crash(seconds);
+}
+
+static void start_test_crash(int seconds)
+{
+    pthread_t th;
+
+    fprintf(stderr, "[BOOT] test crash armed: faulting in %d s\n", seconds);
+    fflush(stderr);
+    if (pthread_create(&th, NULL, test_crash_posix, (void *)(intptr_t)seconds) == 0)
+        pthread_detach(th);
+}
+#endif
+
+/* The words above the stack pointer, raw. A scan of these for return addresses
+ * cannot fail the way an unwinder can, and the offsets into libmain.so can be
+ * symbolized offline. */
+static void print_stack_words(const ucontext_t *uc)
+{
+#if defined(__aarch64__)
+    uintptr_t sp = (uintptr_t)uc->uc_mcontext.sp;
+#else
+    uintptr_t sp = 0;
+#endif
+    char map[512];
+    int i;
+
+    if (!sp || !maps_lookup(sp, map, sizeof map))
+        return;
+    fprintf(stderr, "  stack words from SP=%p:\n", (void *)sp);
+    for (i = 0; i < 96; i++) {
+        char at[512];
+
+        if (!maps_lookup(sp + (uintptr_t)i * 8, at, sizeof at) || strcmp(at, map) != 0)
+            break;
+        fprintf(stderr, "    +%03X %016llX\n", i * 8,
+                (unsigned long long)((const uintptr_t *)sp)[i]);
+    }
+}
+
+/* The disposition our handler replaced. On Android that is libc's own, which
+ * pipes the fault to crash_dump64 and is what produces a tombstone; restoring
+ * it in the fatal path hands the crash over instead of swallowing it. */
+static struct sigaction s_prev[3];
+static int s_report_saved = -1;
+
+static int prev_slot(int sig)
+{
+    return sig == SIGSEGV ? 0 : sig == SIGBUS ? 1 : 2;
+}
+
 /* Trapped device registers are serviced here (src/mmio_posix.c); anything else
  * is a crash and gets reported. */
 static void segv_handler(int sig, siginfo_t *si, void *uc_)
@@ -784,6 +895,33 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
             && mmio_posix_step(uc, fault, mmio_read, mmio_write, &insn))
         return;
 
+    /* The word the faulting pc points at: the report then names the instruction,
+     * not only an address. pc sits in an executable mapping, so this cannot
+     * fault. */
+    {
+        uint32_t w = 0;
+        memcpy(&w, (const void *)pc, sizeof w);
+        insn = w;
+    }
+    /* The report goes to a file as well: it is written to the log pump's pipe,
+     * and the process can be gone before that thread has drained it. */
+    {
+        int saved = dup(2);
+        const char *home = getenv("HOME");
+
+        if (home) {
+            char path[600];
+            int fd;
+
+            snprintf(path, sizeof path, "%s/../crash.txt", home);
+            fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            if (fd >= 0) {
+                dup2(fd, 2);
+                close(fd);
+            }
+        }
+        s_report_saved = saved;
+    }
     fprintf(stderr, "[CRASH] signal %d at pc=%p, fault addr=%p, insn %08X\n",
             sig, (void *)pc, (void *)fault, insn);
     fprintf(stderr, "  Xbox regs: eax=0x%08X ecx=0x%08X edx=0x%08X esp=0x%08X\n",
@@ -800,8 +938,16 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
         if (maps_lookup(fault, map, sizeof map))
             fprintf(stderr, "  fault in: %s\n", map);
         print_native_stack(uc);
+        print_backtrace();
+        print_stack_words(uc);
     }
 #endif
+    fflush(stderr);
+    if (s_report_saved >= 0) {
+        dup2(s_report_saved, 2);
+        close(s_report_saved);
+        s_report_saved = -1;
+    }
     print_guest_stack();
     journal_crash_context();
 #ifdef SSX3_HAVE_BACKTRACE
@@ -809,6 +955,33 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
     backtrace_symbols_fd(bt, n, 2);
 #endif
     session_end();
+    /* Then give the signal back to whoever had it: on Android that is libc's
+     * handler, so crash_dump64 writes a tombstone with a full backtrace, which
+     * outlives the process and does not depend on anything that can safely run
+     * here. */
+    {
+        int slot = prev_slot(sig);
+
+        if (s_prev[slot].sa_sigaction || s_prev[slot].sa_handler)
+            sigaction(sig, &s_prev[slot], NULL);
+        else {
+            struct sigaction dfl;
+
+            memset(&dfl, 0, sizeof dfl);
+            dfl.sa_handler = SIG_DFL;
+            sigaction(sig, &dfl, NULL);
+        }
+    }
+    {
+        /* The handler runs with its own signal blocked: raise() alone only marks
+         * it pending, and the _exit below would then be the one that runs. */
+        sigset_t one;
+
+        sigemptyset(&one);
+        sigaddset(&one, sig);
+        sigprocmask(SIG_UNBLOCK, &one, NULL);
+    }
+    raise(sig);
     _exit(139);
 }
 
@@ -818,9 +991,9 @@ static void install_crash_handler(void)
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = segv_handler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    sigaction(SIGSEGV, &sa, NULL);
-    sigaction(SIGBUS, &sa, NULL);
-    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGSEGV, &sa, &s_prev[0]);
+    sigaction(SIGBUS, &sa, &s_prev[1]);
+    sigaction(SIGILL, &sa, &s_prev[2]);
 }
 #endif /* _WIN32 */
 
@@ -1098,6 +1271,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      * its own, but only addresses). */
     if (!getenv("RECOMP_NO_CRASH_HANDLER"))
         install_crash_handler();
+    {
+        /* RECOMP_TEST_CRASH=<seconds>: fault on purpose, to check that the
+         * report and the tombstone come out. */
+        const char *tc = getenv("RECOMP_TEST_CRASH");
+        if (tc && atoi(tc) > 0)
+            start_test_crash(atoi(tc));
+    }
 #endif
 
     /* Step 1: Load XBE */

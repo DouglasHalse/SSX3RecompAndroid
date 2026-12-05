@@ -228,6 +228,16 @@ int main(int argc, char **argv)
     setenv_def("RECOMP_HDTEX", "hd-textures");
 
     fprintf(stderr, "[ANDROID] root=%s\n", root);
+    {
+        /* RECOMP_TEST_CRASH=<seconds>: fault on purpose, to check that the
+         * crash report reaches a file and that the tombstone is written. */
+        const char *tc = getenv("RECOMP_TEST_CRASH");
+        fprintf(stderr, "[ANDROID] test crash: %s\n", tc ? tc : "(unset)");
+        if (tc && atoi(tc) > 0) {
+            extern void ssx3_TestCrash(int seconds);
+            ssx3_TestCrash(atoi(tc));
+        }
+    }
 
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
         fprintf(stderr, "[ANDROID] SDL video init failed: %s\n", SDL_GetError());
