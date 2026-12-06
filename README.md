@@ -152,6 +152,10 @@ The launcher's choices are these environment variables:
 | `RECOMP_CAM` | `0` | `1` = the modern race camera (smoother follow, look-ahead, wider view with speed, landing shake) |
 | `RECOMP_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `critical`: how much the session log keeps (the launcher's "Log detail") |
 | `RECOMP_PERF_SLOW_FPS` | `50` | a stretch of seconds below this FPS is logged with when and where it happened |
+| `RECOMP_INK` | `0` | `1` = the Ink & Color look: richer colours and black ink outlines on the 3D world (the HUD and menus keep their look); in the Linux launcher, not yet the Windows one |
+| `RECOMP_INK_COLOR` | `100` | Ink & Color: how much richer the colours get, `0`..`100` |
+| `RECOMP_INK_SHARPEN` | `100` | Ink & Color: contrast-adaptive sharpening, `0`..`100` |
+| `RECOMP_INK_LINES` | `100` | Ink & Color: outline strength, `0`..`100` (far lines are lighter) |
 
 **Keyboard.** The game window must have focus. Remap keys and controller
 inputs in the launcher (**Controls...**: click a box, press the key or the
