@@ -45,13 +45,22 @@ static volatile int s_want = -1;        /* hdtex_request: 1 on, 0 off, -1 none *
 static char s_dump_dir[512];
 static char s_hd_dir[512];
 
+/* Texture packs, highest priority first: the enabled asset mods' textures/
+ * (last in mods/load-order.txt first), then the HD pack (s_hd_pack, -1 =
+ * none). RECOMP_HDTEX=0 / F4 / the settings menu switch only the HD pack's
+ * entries off (s_off); the map itself never changes after init, so the
+ * preload thread can walk it. */
+#define MAX_PACKS 65
+static char s_packs[MAX_PACKS][600];
+static int s_npacks, s_hd_pack = -1;
+
 /* state: HD_NONE until someone claims the entry, HD_LOADING while its file
  * is read, then HD_READY (data/len/w/h/mips hold the BC7 levels) or
  * HD_FAILED. The preload thread claims entries in order; the executor
  * claims one the preload has not reached yet and reads it itself. */
 enum { HD_NONE, HD_LOADING, HD_READY, HD_FAILED };
 typedef struct {
-    uint64_t key; char *file; uint32_t flags;
+    uint64_t key; char *file; uint32_t flags; int pack; size_t seq;
     volatile long state;
     uint8_t *data; size_t len; uint32_t w, h, mips;
 } MapEntry;
@@ -79,22 +88,26 @@ static double now_ms_hd(void)
 #endif
 }
 
+/* By key, then by pack priority and line, so the first of a key is the one kept. */
 static int cmp_entry(const void *a, const void *b)
 {
-    uint64_t x = ((const MapEntry *)a)->key, y = ((const MapEntry *)b)->key;
-    return x < y ? -1 : x > y;
+    const MapEntry *x = (const MapEntry *)a, *y = (const MapEntry *)b;
+    if (x->key != y->key)
+        return x->key < y->key ? -1 : 1;
+    return x->seq < y->seq ? -1 : x->seq > y->seq;
 }
 
-static void load_map(const char *dir)
+static size_t s_cap;
+
+/* Adds one pack's ssx3_map.txt. Returns the number of lines it mapped. */
+static size_t load_map(const char *dir, int pack)
 {
-    char path[600], line[600];
+    char path[700], line[600];
     FILE *f;
-    size_t cap = 0;
+    size_t before = s_nmap;
     snprintf(path, sizeof path, "%s/ssx3_map.txt", dir);
-    if (!(f = fopen(path, "r"))) {
-        fprintf(stderr, "[HDTEX] no HD texture pack at %s: the game's own textures\n", dir);
-        return;
-    }
+    if (!(f = fopen(path, "r")))
+        return 0;
     while (fgets(line, sizeof line, f)) {
         char *p = line, *name;
         uint64_t key;
@@ -116,9 +129,9 @@ static void load_map(const char *dir)
             }
             if (!key || !*name)
                 continue;
-            if (s_nmap == cap) {
-                cap = cap ? cap * 2 : 1024;
-                s_map = (MapEntry *)realloc(s_map, cap * sizeof *s_map);
+            if (s_nmap == s_cap) {
+                s_cap = s_cap ? s_cap * 2 : 1024;
+                s_map = (MapEntry *)realloc(s_map, s_cap * sizeof *s_map);
             }
             s_map[s_nmap].flags = fl;
         }
@@ -127,11 +140,34 @@ static void load_map(const char *dir)
         s_map[s_nmap].state = HD_NONE;
         s_map[s_nmap].data = NULL;
         s_map[s_nmap].len = 0;
+        s_map[s_nmap].pack = pack;
+        s_map[s_nmap].seq = s_nmap;
         s_nmap++;
     }
     fclose(f);
+    log_msg(LOG_INFO, "HDTEX", "%zu replacement textures mapped (%s)", s_nmap - before, path);
+    return s_nmap - before;
+}
+
+/* One entry per key: the highest-priority pack's. */
+static void finish_map(void)
+{
+    size_t i, n = 0;
     qsort(s_map, s_nmap, sizeof *s_map, cmp_entry);
-    log_msg(LOG_INFO, "HDTEX", "%zu replacement textures mapped (%s)", s_nmap, path);
+    for (i = 0; i < s_nmap; i++) {
+        if (n && s_map[n - 1].key == s_map[i].key) {
+            free(s_map[i].file);
+            continue;
+        }
+        s_map[n++] = s_map[i];
+    }
+    s_nmap = n;
+}
+
+static void add_pack(const char *dir)
+{
+    if (s_npacks < MAX_PACKS && load_map(dir, s_npacks))
+        snprintf(s_packs[s_npacks++], sizeof s_packs[0], "%s", dir);
 }
 
 /* The pack's default place: "hd-textures" in the working directory, else
@@ -187,6 +223,8 @@ static void default_dir(char *out, size_t n)
 }
 
 static void preload_start(void);
+static void preload_skip(void);
+#define HD_SET_DONE() preload_skip()
 
 static void init(void)
 {
@@ -199,17 +237,35 @@ static void init(void)
         mkdir_one(s_dump_dir);
         fprintf(stderr, "[HDTEX] dumping textures to %s\n", s_dump_dir);
     }
-    e = getenv("RECOMP_HDTEX");
-    if (e && *e == '0' && !e[1]) {
-        s_off = 1;                     /* hdtex_request(1) can still load it */
-        return;
+    {
+        extern int xbox_mods_count(void);
+        extern const char *xbox_mods_dir(void);
+        extern const char *xbox_mods_name(int i);
+        char dir[600];
+        int i;
+        for (i = xbox_mods_count() - 1; i >= 0; i--) {
+            snprintf(dir, sizeof dir, "%s/%s/textures", xbox_mods_dir(), xbox_mods_name(i));
+            add_pack(dir);
+        }
     }
-    if (e && *e)
+    e = getenv("RECOMP_HDTEX");
+    if (e && *e == '0' && !e[1])
+        s_off = 1;                     /* hdtex_request(1) turns it on */
+    if (e && *e && !(*e == '0' && !e[1]))
         snprintf(s_hd_dir, sizeof s_hd_dir, "%s", e);
     else
         default_dir(s_hd_dir, sizeof s_hd_dir);
-    load_map(s_hd_dir);
-    preload_start();
+    if (s_npacks < MAX_PACKS && load_map(s_hd_dir, s_npacks)) {
+        s_hd_pack = s_npacks;
+        snprintf(s_packs[s_npacks++], sizeof s_packs[0], "%s", s_hd_dir);
+    }
+    if (!s_npacks)
+        fprintf(stderr, "[HDTEX] no texture packs: the game's own textures\n");
+    finish_map();
+    if (!s_off)
+        preload_start();
+    else
+        HD_SET_DONE();
 }
 
 /* On/off while the game runs (a key, live.c): asked from any thread, done
@@ -222,7 +278,7 @@ void hdtex_request(int on)
 int hdtex_enabled(void)
 {
     int w = s_want;
-    return w >= 0 ? w : !s_off && s_nmap > 0;
+    return w >= 0 ? w : !s_off && s_hd_pack >= 0;
 }
 
 int hdtex_active(void)
@@ -231,14 +287,9 @@ int hdtex_active(void)
     init();
     if ((w = s_want) >= 0) {
         s_want = -1;
-        s_off = !w;
-        if (w && !s_nmap) {            /* off at start: find and load the pack now */
-            if (!s_hd_dir[0])
-                default_dir(s_hd_dir, sizeof s_hd_dir);
-            load_map(s_hd_dir);
-        }
+        s_off = !w;                    /* entries load at first use if the preload did not run */
     }
-    return s_dump_dir[0] || (s_nmap && !s_off);
+    return s_dump_dir[0] || (s_nmap && (!s_off || s_npacks > (s_hd_pack >= 0)));
 }
 
 uint64_t hdtex_key(const uint32_t *px, uint32_t w, uint32_t h)
@@ -319,7 +370,7 @@ static int redrawn(uint32_t addr, double t_ms)
 void hdtex_dump(uint64_t key, uint32_t addr, double t_ms,
                 const uint32_t *px, uint32_t w, uint32_t h, uint32_t format)
 {
-    char path[640];
+    char path[1200];
     uint8_t hdr[18];
     FILE *f;
     uint32_t y;
@@ -370,7 +421,7 @@ static int read_entry(MapEntry *e)
     uint8_t hdr[148];
     long size;
     uint32_t dxgi;
-    snprintf(path, sizeof path, "%s/%s", s_hd_dir, e->file);
+    snprintf(path, sizeof path, "%s/%s", s_packs[e->pack], e->file);
     if (!(f = fopen(path, "rb"))) {
         fprintf(stderr, "[HDTEX] cannot open %s\n", path);
         return 0;
@@ -424,7 +475,7 @@ int hdtex_get(VkrContext *vk, uint64_t key, uint64_t cache_key, VkrTex **out)
     MapEntry *e;
     long st;
     init();
-    if (!s_nmap || !(e = find(key)) || !vkr_has_bc7(vk))
+    if (!s_nmap || !(e = find(key)) || !vkr_has_bc7(vk) || (s_off && e->pack == s_hd_pack))
         return 0;
     st = claim_and_load(e);
     if (st == HD_LOADING)
@@ -487,6 +538,11 @@ static void preload_start(void)
         pthread_detach(th);
     }
 #endif
+}
+
+static void preload_skip(void)
+{
+    HD_SET(&s_preload_done, 1);
 }
 
 int hdtex_preload_wait(unsigned timeout_ms)
