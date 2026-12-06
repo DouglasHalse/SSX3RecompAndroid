@@ -35,6 +35,7 @@
  */
 #ifdef _WIN32
 #include <windows.h>
+#define strtok_r strtok_s             /* RECOMP_AUTONAV=keys: */
 #else
 #include "platform/win32_compat.h"
 #endif
