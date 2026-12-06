@@ -92,6 +92,61 @@ static volatile sig_atomic_t s_dump_req;
 
 static void usr1_handler(int sig) { (void)sig; s_dump_req = 1; }
 
+/* Every thread's own view from /proc: the signal dump has guest registers only
+ * for guest threads, so on device this is what shows which one is burning CPU
+ * and what the others are waiting on. */
+static void dump_tasks(void)
+{
+    DIR *d = opendir("/proc/self/task");
+    struct dirent *e;
+
+    if (!d)
+        return;
+    while ((e = readdir(d))) {
+        char path[64], comm[32] = "?", wch[64] = "-", line[512];
+        char state = '?';
+        unsigned long utime = 0, stime = 0;
+        long tid = atol(e->d_name);
+        FILE *f;
+
+        if (tid <= 0)
+            continue;
+        snprintf(path, sizeof path, "/proc/self/task/%ld/comm", tid);
+        if ((f = fopen(path, "r"))) {
+            if (fgets(comm, sizeof comm, f)) {
+                size_t n = strlen(comm);
+                while (n && (comm[n - 1] == '\n' || comm[n - 1] == '\r'))
+                    comm[--n] = 0;
+            }
+            fclose(f);
+        }
+        snprintf(path, sizeof path, "/proc/self/task/%ld/stat", tid);
+        if ((f = fopen(path, "r"))) {
+            if (fgets(line, sizeof line, f)) {
+                char *rp = strrchr(line, ')');
+                if (rp)
+                    sscanf(rp + 2, "%c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %lu %lu",
+                           &state, &utime, &stime);
+            }
+            fclose(f);
+        }
+        snprintf(path, sizeof path, "/proc/self/task/%ld/wchan", tid);
+        if ((f = fopen(path, "r"))) {
+            if (!fgets(wch, sizeof wch, f))
+                wch[0] = 0;
+            fclose(f);
+            {
+                size_t n = strlen(wch);
+                while (n && (wch[n - 1] == '\n' || wch[n - 1] == '\r'))
+                    wch[--n] = 0;
+            }
+        }
+        WD_PRINT("[TASK %ld] %-16s state=%c cpu=%lu wchan=%s\n",
+                 tid, comm, state, utime + stime, wch);
+    }
+    closedir(d);
+}
+
 static void dump_all(const char *why)
 {
     long self = (long)syscall(SYS_gettid);
@@ -117,6 +172,7 @@ static void dump_all(const char *why)
     if (d)
         closedir(d);
     ssx3_StreamDump();
+    dump_tasks();
     WD_PRINT("[THREADS] ---- end ----\n");
     fflush(stderr);
 }
@@ -141,7 +197,7 @@ static void *dump_thread(void *arg)
     extern volatile unsigned long ssx3_JobsSubmitted, ssx3_FramesPresented;
     long secs = (long)(intptr_t)arg, t = 0;
     const char *st = getenv("RECOMP_FRAME_STALL_SECS");
-    long stall = st ? atol(st) : 6;   /* recomp.cfg reaches this: load_env_file
+    long stall = st ? atol(st) : 12;   /* a level load stops frames for ~8 s */   /* recomp.cfg reaches this: load_env_file
                                        * exports every KEY=VALUE in it */
     unsigned long lj = 0, lf = 0;
     long still = 0, pstill = 0, quiet = 0;
