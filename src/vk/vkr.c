@@ -7,6 +7,7 @@
 # define VKRLOG(...) fprintf(stderr, __VA_ARGS__)
 #endif
 #include "../log.h"
+#include "vsh_spv.h"
 
 #include "vkr_thread.h"
 #include <stdio.h>
@@ -84,6 +85,8 @@ unsigned g_vkr_tex_made;
 
 #define VKR_FRAMES 2                    /* frames in flight */
 #define VKR_SPEC_WORDS 39               /* xbox.frag SPEC + S0..S37 */
+/* 8 state words, the vertex program (0 = the interpreting shader), then SPEC */
+#define VKR_KEY_WORDS (9 + VKR_SPEC_WORDS)
 #define VKR_PIPE_INDEX 8192
 
 struct VkrTex {
@@ -159,7 +162,7 @@ struct VkrContext {
      * specialized one is compiled by the worker (pipe_worker) while draws
      * use the interpreting one; pipe stays VK_NULL_HANDLE until then. */
     struct PipeEntry {
-        uint32_t key[8 + VKR_SPEC_WORDS];
+        uint32_t key[VKR_KEY_WORDS];
         VkPipeline pipe;                /* render thread */
         VkPipeline built;               /* the worker's result, under pj_lock */
         struct PipeEntry *next_job;
@@ -172,6 +175,14 @@ struct VkrContext {
     pthread_cond_t pj_cond;
     struct PipeEntry *pj_head, *pj_tail;
     int pj_started, pj_quit, pj_done;
+    /* A guest vertex program becomes its own SPIR-V module (vsh_spv.c); the
+     * key's program word selects it, 0 keeps the interpreter. */
+    struct { uint32_t hash; VkShaderModule m; } vsjit[32];
+    int nvsjit;
+    int vsh_spv;                    /* RECOMP_VSH_SPV */
+    VkPipelineCache pipe_cache;     /* on disk: a shader is compiled once per device */
+    char pipe_cache_path[512];
+    pthread_mutex_t pc_lock;        /* the render thread and pipe_worker both create */
     struct SamplerEntry { uint32_t key; VkSampler s; } samplers[16];
     int nsamplers;
 
@@ -288,6 +299,11 @@ struct VkrContext {
     VkDeviceMemory sc_in_mem;
     VkImageView sc_in_view;
 };
+
+static void pipe_cache_init(VkrContext *c);
+static void pipe_cache_save(VkrContext *c);
+static uint32_t vsh_jit_module(VkrContext *c, const uint32_t *prog, uint32_t nins,
+                               uint32_t hash);
 
 static VkImageAspectFlags ds_aspect(const VkrContext *c)
 {
@@ -559,6 +575,7 @@ static int make_layout(VkrContext *c)
     c->fs = shader(c, xbox_frag_spv, xbox_frag_spv_len);
     c->fs_wdepth = shader(c, xbox_frag_wdepth_spv, xbox_frag_wdepth_spv_len);
     c->vs_vsh = shader(c, xbox_vsh_vert_spv, xbox_vsh_vert_spv_len);
+    pipe_cache_init(c);
     if (!c->vs || !c->fs || !c->fs_wdepth || !c->vs_vsh) { fprintf(stderr, "[VKR] shader module failed\n"); return 0; }
     if (c->dual_src) {
         c->fs_tags[0] = shader(c, xbox_frag_tags_spv, xbox_frag_tags_spv_len);
@@ -796,12 +813,99 @@ static void spec_words(const VkrContext *c, const VkrDrawState *st, uint32_t *w)
 static uint32_t pipe_hash(const uint32_t *key)
 {
     uint32_t h = 2166136261u, i;
-    for (i = 0; i < 8 + VKR_SPEC_WORDS; i++)
+    for (i = 0; i < VKR_KEY_WORDS; i++)
         h = (h ^ key[i]) * 16777619u;
     return h;
 }
 
 /* The pipeline for a key (get_pipeline). */
+/* The guest folder: what xbox_path_init was given, for the pipeline cache.
+ * Weak: vkr_selftest links this library without the toolkit. */
+extern const char *xbox_game_dir(void) __attribute__((weak));
+
+/* A guest vertex program as a SPIR-V module of its own. The interpreter in
+ * xbox_vsh.vert loops over the program in an SSBO for every vertex, which
+ * mobile TBDR parts spill; this unrolls it into straight-line code once.
+ * Returns the key's program word, 0 (the interpreter) if it cannot build. */
+static uint32_t vsh_jit_module(VkrContext *c, const uint32_t *prog, uint32_t nins,
+                               uint32_t hash)
+{
+    VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    VkShaderModule m = VK_NULL_HANDLE;
+    size_t words = 0;
+    uint32_t *spv;
+    int i;
+
+    for (i = 0; i < c->nvsjit; i++)
+        if (c->vsjit[i].hash == hash)
+            return hash;
+    if (!prog || !nins || c->nvsjit == (int)(sizeof c->vsjit / sizeof c->vsjit[0]))
+        return 0;
+    if (!(spv = vsh_spv_compile(prog, nins, &words)))
+        return 0;
+    ci.codeSize = words * 4;
+    ci.pCode = spv;
+    if (vkCreateShaderModule(c->dev, &ci, NULL, &m) != VK_SUCCESS)
+        m = VK_NULL_HANDLE;
+    free(spv);
+    if (!m)
+        return 0;
+    c->vsjit[c->nvsjit].hash = hash;
+    c->vsjit[c->nvsjit].m = m;
+    c->nvsjit++;
+    return hash;
+}
+
+/* A driver's pipeline cache is worth a launch of the game: without one every
+ * shader is compiled again on the first frame that uses it. */
+static void pipe_cache_init(VkrContext *c)
+{
+    VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    const char *dir = xbox_game_dir != NULL ? xbox_game_dir() : NULL;
+    FILE *f;
+
+    if (dir && *dir)
+        snprintf(c->pipe_cache_path, sizeof c->pipe_cache_path, "%s/ssx3.pipeline_cache", dir);
+    if (c->pipe_cache_path[0] && (f = fopen(c->pipe_cache_path, "rb")) != NULL) {
+        long sz;
+
+        if (fseek(f, 0, SEEK_END) == 0 && (sz = ftell(f)) > 32 && fseek(f, 0, SEEK_SET) == 0) {
+            void *blob = malloc((size_t)sz);
+
+            if (blob && fread(blob, 1, (size_t)sz, f) == (size_t)sz) {
+                ci.initialDataSize = (size_t)sz;
+                ci.pInitialData = blob;
+            }
+            if (vkCreatePipelineCache(c->dev, &ci, NULL, &c->pipe_cache) != VK_SUCCESS)
+                c->pipe_cache = VK_NULL_HANDLE;
+            free(blob);
+        }
+        fclose(f);
+    }
+    if (!c->pipe_cache && vkCreatePipelineCache(c->dev, &ci, NULL, &c->pipe_cache) != VK_SUCCESS)
+        c->pipe_cache = VK_NULL_HANDLE;
+}
+
+static void pipe_cache_save(VkrContext *c)
+{
+    size_t sz = 0;
+    void *data;
+    FILE *f;
+
+    if (!c->pipe_cache || !c->pipe_cache_path[0])
+        return;
+    if (vkGetPipelineCacheData(c->dev, c->pipe_cache, &sz, NULL) != VK_SUCCESS || sz < 32)
+        return;
+    if (!(data = malloc(sz)))
+        return;
+    if (vkGetPipelineCacheData(c->dev, c->pipe_cache, &sz, data) == VK_SUCCESS
+            && (f = fopen(c->pipe_cache_path, "wb")) != NULL) {
+        fwrite(data, 1, sz, f);
+        fclose(f);
+    }
+    free(data);
+}
+
 static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
 {
     VkSpecializationMapEntry sme[VKR_SPEC_WORDS];
@@ -834,7 +938,21 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     int blend = (int)key[0], gpu_vsh = (int)key[5], w_buffer = (int)(key[7] & 1u), i;
     uint32_t topology = key[6], write_mask = key[4];
 
-    stg[0].module = gpu_vsh ? c->vs_vsh : c->vs; stg[1].module = w_buffer ? c->fs_wdepth : c->fs;
+    {
+        VkShaderModule vs = c->vs_vsh;
+
+        if (key[8]) {
+            int i;
+
+            vs = VK_NULL_HANDLE;
+            for (i = 0; i < c->nvsjit; i++)
+                if (c->vsjit[i].hash == key[8]) { vs = c->vsjit[i].m; break; }
+            if (!vs)
+                return VK_NULL_HANDLE;
+        }
+        stg[0].module = gpu_vsh ? vs : c->vs;
+    }
+    stg[1].module = w_buffer ? c->fs_wdepth : c->fs;
     if (key[7] & 16u)
         stg[1].module = c->fs_tags[w_buffer];
     for (i = 0; i < VKR_SPEC_WORDS; i++) {
@@ -900,14 +1018,19 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = c->layout;
     {
         double t0 = vkr_now_ms();
-        if (vkCreateGraphicsPipelines(c->dev, VK_NULL_HANDLE, 1, &pi, NULL, &pipe) != VK_SUCCESS) {
+        VkResult pr;
+
+        pthread_mutex_lock(&c->pc_lock);
+        pr = vkCreateGraphicsPipelines(c->dev, c->pipe_cache, 1, &pi, NULL, &pipe);
+        pthread_mutex_unlock(&c->pc_lock);
+        if (pr != VK_SUCCESS) {
             fprintf(stderr, "[VKR] pipeline creation failed\n");
             return VK_NULL_HANDLE;
         }
         fprintf(stderr, "[VKR] pipeline: %.1f ms (blend %u %u/%u eq %u mask %X vsh %u topo %u wdepth %u"
                 " rc %u stages %u)\n", vkr_now_ms() - t0,
                 key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
-                key[8], key[8 + 35] & 255u);
+                key[8], key[9 + 35] & 255u);
     }
     return pipe;
 }
@@ -998,9 +1121,10 @@ add:
 /* Pipeline for one blend/write-mask/combiner combination (depth state is
  * dynamic): the specialized one once it is compiled, until then (or if it
  * failed) the interpreting one. */
-static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vsh)
+static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vsh,
+                              uint32_t prog_hash)
 {
-    uint32_t key[8 + VKR_SPEC_WORDS];
+    uint32_t key[VKR_KEY_WORDS];
     struct PipeEntry *e;
     VkPipeline p;
 
@@ -1010,6 +1134,7 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
     key[5] = (uint32_t)gpu_vsh;
     key[6] = st->topology;
     key[7] = (uint32_t)(st->w_buffer != 0) | (uint32_t)c->samples << 8;  /* + MSAA vs offscreen */
+    key[8] = prog_hash;
     if (c->tags) {
         /* tagged: the tag goes to alpha where the draw writes depth, the
          * alpha underneath stays where it does not */
@@ -1017,7 +1142,7 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
         if (st->depth_test && st->depth_write)
             key[7] |= 32u;
     }
-    spec_words(c, st, key + 8);
+    spec_words(c, st, key + 9);
     if (!(e = pipe_entry(c, key)))
         return VK_NULL_HANDLE;
     if (e->pending) {
@@ -1028,9 +1153,9 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
         }
         pthread_mutex_unlock(&c->pj_lock);
     }
-    if ((p = e->pipe) || !key[8])
+    if ((p = e->pipe) || !key[9])
         return p;
-    memset(key + 8, 0, VKR_SPEC_WORDS * sizeof key[0]);
+    memset(key + 9, 0, VKR_SPEC_WORDS * sizeof key[0]);
     e = pipe_entry(c, key);
     return e ? e->pipe : VK_NULL_HANDLE;
 }
@@ -1072,9 +1197,12 @@ static VkSampler get_sampler(VkrContext *c, uint32_t au, uint32_t av, int linear
     return c->samplers[c->nsamplers++].s;
 }
 
+
 VkrContext *vkr_create(void)
 {
     VkrContext *c = (VkrContext *)calloc(1, sizeof *c);
+    pthread_mutex_init(&c->pc_lock, NULL);
+    c->vsh_spv = getenv("RECOMP_VSH_SPV") && *getenv("RECOMP_VSH_SPV") != '0';
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
     VkInstanceCreateInfo ii = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     VkPhysicalDevice devs[8];
@@ -1468,6 +1596,12 @@ void vkr_destroy(VkrContext *c)
     if (!c) return;
     free_target(c);
     vkDeviceWaitIdle(c->dev);
+    pipe_cache_save(c);
+    if (c->pipe_cache)
+        vkDestroyPipelineCache(c->dev, c->pipe_cache, NULL);
+    for (int i = 0; i < c->nvsjit; i++)
+        vkDestroyShaderModule(c->dev, c->vsjit[i].m, NULL);
+    c->nvsjit = 0;
     tex_free_all(c);
     if (c->pj_started) {
         pthread_mutex_lock(&c->pj_lock);
@@ -2294,7 +2428,7 @@ int vkr_draw(VkrContext *c, const VkrVertex *v, uint32_t nverts,
     VkDescriptorBufferInfo bi;
     VkWriteDescriptorSet w[2];
 
-    pipe = get_pipeline(c, st, 0);
+    pipe = get_pipeline(c, st, 0, 0);
     if (!pipe) return 0;
     if (!c->white) {
         static const uint32_t white = 0xFFFFFFFFu;
@@ -2390,7 +2524,9 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     VkDescriptorBufferInfo bi, sb;
     VkWriteDescriptorSet w[3];
 
-    pipe = get_pipeline(c, st, 1);
+    if (c->vsh_spv)
+        prog_hash = vsh_jit_module(c, prog, nins, prog_hash);
+    pipe = get_pipeline(c, st, 1, prog_hash);
     if (!pipe) return 0;
     if (!c->white) {
         static const uint32_t white = 0xFFFFFFFFu;
