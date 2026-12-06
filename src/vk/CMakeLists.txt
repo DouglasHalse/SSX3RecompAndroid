@@ -24,9 +24,13 @@ function(vkr_shader stage)
     set(src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${base}.${stage}")
     set(spv "${VKR_GEN}/${name}.spv")
     set(hdr "${VKR_GEN}/${name}_spv.h")
+    set(defs "")
+    if(ANDROID)
+        list(APPEND defs "-DNO_SAMPLE_MASK")
+    endif()
     add_custom_command(
         OUTPUT "${hdr}"
-        COMMAND ${GLSLC} --target-env=vulkan1.3 -O -o "${spv}" "${src}"
+        COMMAND ${GLSLC} --target-env=vulkan1.3 -O ${defs} -o "${spv}" "${src}"
         COMMAND ${CMAKE_COMMAND} -DIN=${spv} -DOUT=${hdr} -DNAME=${name}_spv
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spv.cmake"
         DEPENDS "${src}" "${CMAKE_CURRENT_SOURCE_DIR}/embed_spv.cmake"
@@ -41,6 +45,9 @@ function(vkr_shader_variant stage base name def)
     set(spv "${VKR_GEN}/${name}.spv")
     set(hdr "${VKR_GEN}/${name}_spv.h")
     set(defs "")
+    if(ANDROID)
+        list(APPEND defs "-DNO_SAMPLE_MASK")
+    endif()
     foreach(d ${def} ${ARGN})
         list(APPEND defs "-D${d}")
     endforeach()
@@ -68,7 +75,7 @@ vkr_shader(frag scene)
 # with MSAA the depth it reads is multisampled
 vkr_shader_variant(frag scene scene_frag_ms MS_DEPTH)
 
-add_library(vkr STATIC vkr.c ${VKR_HEADERS})
+add_library(vkr STATIC vkr.c vsh_spv.c ${VKR_HEADERS})
 # vkr_backend.c is added by the game build (needs the toolkit headers).
 target_include_directories(vkr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${VKR_GEN}")
 target_link_libraries(vkr PUBLIC Vulkan::Vulkan)

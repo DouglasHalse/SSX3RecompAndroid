@@ -149,5 +149,6 @@ void vkr_frame_release(VkrContext *c, int slot);
 /* With RECOMP_RES above the guest's: the full-resolution image of the frame
  * (after vkr_frame_pixels), else NULL. */
 const uint8_t *vkr_frame_pixels_full(VkrContext *c, int slot, uint32_t *w, uint32_t *h);
+void *vkr_frame_ahb(VkrContext *c, int slot, uint32_t *w, uint32_t *h);
 
 #endif

@@ -1,4 +1,6 @@
 #version 450
+precision mediump float;
+precision highp int;
 
 /* NV2A register combiners, interpreted per pixel. A straight port of
  * nv2a_combiner.c (xemu psh.c rules). SPEC = 0: the combiner words come from
@@ -10,10 +12,10 @@
 layout(location = 0) in vec4 v_d0;
 layout(location = 1) in vec4 v_d1;
 layout(location = 2) in vec4 v_fog;
-layout(location = 3) in vec4 v_tex0;
-layout(location = 4) in vec4 v_tex1;
-layout(location = 5) in vec4 v_tex2;
-layout(location = 6) in vec4 v_tex3;
+layout(location = 3) in highp vec4 v_tex0;
+layout(location = 4) in highp vec4 v_tex1;
+layout(location = 5) in highp vec4 v_tex2;
+layout(location = 6) in highp vec4 v_tex3;
 layout(location = 7) in float v_gx;
 
 layout(location = 0) out vec4 out_color;
@@ -33,14 +35,14 @@ layout(set = 0, binding = 4, std140) uniform RC {
     uvec4 final_w;                  /* final0, final1, final_c0, final_c1 */
     uvec4 misc;                     /* control, stage_program, rc_seen, fog_enable */
     vec4 fog_color;
-    vec4 tex_scale[4];
-    vec4 fog_param;
+    highp vec4 tex_scale[4];
+    highp vec4 fog_param;
 } rc;
 
 layout(push_constant) uniform PC {
     layout(offset = 64) uint alpha_func;  /* 0 = test off, else GL func 0x200..0x207 */
     uint alpha_ref;                       /* 0..255 */
-    float w_scale;                        /* W-buffering: depth = w * this; 0 = off */
+    highp float w_scale;                  /* W-buffering: depth = w * this; 0 = off */
     uint point_sprite;                    /* bit 0: stage 3 coordinates = gl_PointCoord (xemu psh.c);
                                            * bit 1: clip to the guest screen (2D, widescreen);
                                            * bits 8+: MSAA samples per pixel */
@@ -199,10 +201,10 @@ vec4 unpack_argb(uint c)
 }
 
 /* One stage's contribution by its SHADER_STAGE_PROGRAM mode (psh.c). */
-vec4 stage_fetch(int st, vec4 c, out bool kill)
+vec4 stage_fetch(int st, highp vec4 c, out bool kill)
 {
     uint mode = (stage_program() >> (uint(st) * 5u)) & 31u;
-    float q = c.w != 0.0 ? c.w : 1.0;
+    highp float q = c.w != 0.0 ? c.w : 1.0;
     kill = false;
     if (mode == 0u)
         return vec4(0.0, 0.0, 0.0, 1.0);
@@ -210,8 +212,8 @@ vec4 stage_fetch(int st, vec4 c, out bool kill)
         /* Cube map, its six faces stacked in one texture (+X -X +Y -Y +Z
          * -Z): pick the face by the major axis (nv2a_pb_exec.c, GL rules),
          * and keep v half a texel inside it so filtering stays on the face. */
-        vec3 r = c.xyz, a = abs(r);
-        float ma, sc, tc, face, h = rc.tex_scale[st].w;
+        highp vec3 r = c.xyz, a = abs(r);
+        highp float ma, sc, tc, face, h = rc.tex_scale[st].w;
         if (a.x >= a.y && a.x >= a.z) {
             face = r.x > 0.0 ? 0.0 : 1.0; ma = a.x; sc = r.x > 0.0 ? -r.z : r.z; tc = -r.y;
         } else if (a.y >= a.z) {
@@ -221,12 +223,12 @@ vec4 stage_fetch(int st, vec4 c, out bool kill)
         }
         if (ma == 0.0)
             ma = 1.0;
-        float u = (sc / ma + 1.0) * 0.5;
-        float v = clamp((tc / ma + 1.0) * 0.5, 0.5 / h, 1.0 - 0.5 / h);
+        highp float u = (sc / ma + 1.0) * 0.5;
+        highp float v = clamp((tc / ma + 1.0) * 0.5, 0.5 / h, 1.0 - 0.5 / h);
         return texture(tex[st], vec2(u, (face + v) / 6.0));
     }
     if (mode == 1u || mode == 2u || mode == 3u) {
-        vec2 uv = (c.xy / q) * rc.tex_scale[st].xy;
+        highp vec2 uv = (c.xy / q) * rc.tex_scale[st].xy;
         vec4 r = texture(tex[st], uv);
         if (rc.tex_scale[st].z < -0.5)          /* HD replacement, PS2 alpha scale */
             r.a = min(r.a * 2.0, 1.0);
@@ -280,10 +282,12 @@ void rc_stage(uint s, uint flags)
 
 void main()
 {
+#ifndef NO_SAMPLE_MASK
     /* Every sample, unless the alpha test below narrows it: a shader that
      * writes gl_SampleMask anywhere leaves it undefined wherever it does not
      * (random coverage -- noise all over the frame). */
     gl_SampleMask[0] = -1;
+#endif
     /* Widescreen shows more than the Xbox's 4:3 screen: 2D the game parks
      * just off its edge (the B icon of the MCOMM Transport screen, panels
      * waiting to slide in) stays hidden, as on a TV. In guest coordinates,
@@ -349,6 +353,7 @@ void main()
         float a = floor(col.a * 255.0 + 0.5), r = float(pc.alpha_ref);
         uint ns = pc.point_sprite >> 8;
         bool pass;
+#ifndef NO_SAMPLE_MASK
         if (ns > 1u && (alpha_func() == 0x204u || alpha_func() == 0x206u)) {
             /* MSAA: "alpha above ref" as partial coverage across a pixel-wide
              * ramp instead of all or nothing, so cut-out edges (trees,
@@ -368,6 +373,7 @@ void main()
 #endif
             return;
         }
+#endif
         switch (alpha_func()) {
         case 0x200u: pass = false; break;
         case 0x201u: pass = a < r; break;

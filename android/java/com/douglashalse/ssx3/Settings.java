@@ -91,7 +91,7 @@ public final class Settings {
         ALL.add(new Opt("Graphics", "Anisotropic filtering", "Keeps the snow sharp at a distance",
                 "aniso", "RECOMP_ANISO",
                 new String[] {"Trilinear", "4x", "8x", "16x"},
-                new String[] {"0", "4", "8", "16"}, 1));
+                new String[] {"0", "4", "8", "16"}, 0));
         ALL.add(new Opt("Graphics", "Draw distance", "How far the mountain is drawn",
                 "drawdist", "RECOMP_DRAW_DIST",
                 new String[] {"Original", "Far", "Maximum"}, new String[] {"1", "1.5", "2"}, 0));
