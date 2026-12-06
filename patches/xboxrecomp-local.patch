@@ -6368,10 +6368,10 @@ index cee70c0..ad95ed2 100644
  
      gpu_present_shutdown();
 diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
-index b9b8c3e..52d01e2 100644
+index b9b8c3e..d30cb4c 100644
 --- a/src/video/fb_present_sdl.c
 +++ b/src/video/fb_present_sdl.c
-@@ -1,466 +1,501 @@
+@@ -1,466 +1,533 @@
  /**
 - * Show the guest framebuffer in a window: the POSIX half of fb_present.c.
 - *
@@ -6643,12 +6643,12 @@ index b9b8c3e..52d01e2 100644
 +static double now_ms(void)
 +{
 +    struct timespec ts;
-+
+ 
+-void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
 +    clock_gettime(CLOCK_MONOTONIC, &ts);
 +    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
 +}
- 
--void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
++
 +static int cmp_double(const void *a, const void *b)
  {
 -    char buf[sizeof s_title];
@@ -6881,12 +6881,8 @@ index b9b8c3e..52d01e2 100644
  }
  
 -/* ── The window, on the process main thread ───────────────────────────── */
--
--static int env_on(const char *name)
 +void xbox_FramebufferSnapshot(const char *path)
- {
--    const char *e = getenv(name);
--    return e && *e && *e != '0';
++{
 +    /* The image the window shows: a renderer's published frame (Vulkan, at
 +     * the internal resolution and in widescreen) when there is a current
 +     * one, else the guest framebuffer, which that renderer leaves unused. */
@@ -6900,6 +6896,24 @@ index b9b8c3e..52d01e2 100644
 +    s_dump_quiet = 1;
 +    xbox_FramebufferDumpBmp(path);
 +    s_dump_quiet = 0;
++}
++
++/* Borderless fullscreen (SDL_WINDOW_FULLSCREEN_DESKTOP): F11 or Alt+Enter in
++ * the window, RECOMP_FULLSCREEN=1 at start, xbox_FramebufferSetFullscreen
++ * from any thread (applied by the window thread). From SSX3-recomp PR #29. */
++static volatile int s_fullscreen, s_fs_request = -1;
+ 
+-static int env_on(const char *name)
++static void fb_set_fullscreen(SDL_Window *win, int on)
+ {
+-    const char *e = getenv(name);
+-    return e && *e && *e != '0';
++    if (SDL_SetWindowFullscreen(win, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0) {
++        fprintf(stderr, "  [FBWIN] fullscreen toggle failed: %s\n", SDL_GetError());
++        return;
++    }
++    s_fullscreen = on;
++    fprintf(stderr, "  [FBWIN] fullscreen %s\n", on ? "on" : "off");
  }
  
 -int xbox_HostWindowMain(int (*guest_main)(void))
@@ -6932,7 +6946,17 @@ index b9b8c3e..52d01e2 100644
 -        fprintf(stderr, "  [FBWIN] SDL video unavailable (%s); running headless\n",
 -                SDL_GetError());
 -        return guest_main();
--    }
++    SDL_Texture *tex, *hi_tex = NULL;
++    uint32_t *hi_rgb = NULL, hi_w = 0, hi_h = 0;
++    double t0 = 0;
++    int f0 = 0;
++
++    (void)unused;
++    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
++        fprintf(stderr, "  [FBWIN] SDL video init failed: %s\n", SDL_GetError());
++        s_fb_running = 0;
++        return NULL;
+     }
 -    /* Honor the same fullscreen environment setting as the Windows presenter. */
 -    Uint32 window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 -    if (env_on("RECOMP_FULLSCREEN"))
@@ -6951,26 +6975,35 @@ index b9b8c3e..52d01e2 100644
 -            SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
 -        return guest_main();
--    }
++    win = SDL_CreateWindow("Xbox Recomp - Framebuffer",
++                           SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
++                           (int)s_fb_width, (int)s_fb_height,
++                           SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
++    ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
++    tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
++                                  SDL_TEXTUREACCESS_STREAMING,
++                                  (int)s_fb_width, (int)s_fb_height) : NULL;
++    if (!tex) {
++        fprintf(stderr, "  [FBWIN] window setup failed: %s\n", SDL_GetError());
++        s_fb_running = 0;
++        return NULL;
+     }
 -    SDL_RenderSetLogicalSize(ren, (int)FB_W, (int)FB_H);
--    {
++    SDL_RenderSetLogicalSize(ren, (int)s_fb_width, (int)s_fb_height);
++    s_rgb = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
++    fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
++            s_fb_width, s_fb_height);
+     {
 -        SDL_RendererInfo ri;
 -        if (SDL_GetRendererInfo(ren, &ri) == 0)
 -            fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u, SDL %s renderer,"
 -                    " vsync %s); guest runs on a pthread\n",
 -                    FB_W, FB_H, ri.name, vsync ? "on" : "off");
-+    SDL_Texture *tex, *hi_tex = NULL;
-+    uint32_t *hi_rgb = NULL, hi_w = 0, hi_h = 0;
-+    double t0 = 0;
-+    int f0 = 0;
-+
-+    (void)unused;
-+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
-+        fprintf(stderr, "  [FBWIN] SDL video init failed: %s\n", SDL_GetError());
-+        s_fb_running = 0;
-+        return NULL;
++        const char *fs = getenv("RECOMP_FULLSCREEN");
++        if (fs && *fs && *fs != '0')
++            fb_set_fullscreen(win, 1);
      }
--
+ 
 -    s_guest_done_event = SDL_RegisterEvents(2);
 -    if (s_guest_done_event == (Uint32)-1) {
 -        fprintf(stderr, "  [FBWIN] SDL_RegisterEvents failed; running headless\n");
@@ -6994,20 +7027,11 @@ index b9b8c3e..52d01e2 100644
 -        SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
 -        return guest_main();
-+    win = SDL_CreateWindow("Xbox Recomp - Framebuffer",
-+                           SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-+                           (int)s_fb_width, (int)s_fb_height,
-+                           SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
-+    ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
-+    tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
-+                                  SDL_TEXTUREACCESS_STREAMING,
-+                                  (int)s_fb_width, (int)s_fb_height) : NULL;
-+    if (!tex) {
-+        fprintf(stderr, "  [FBWIN] window setup failed: %s\n", SDL_GetError());
-+        s_fb_running = 0;
-+        return NULL;
-     }
--
+-    }
++    while (s_fb_running) {
++        SDL_Event e;
++        int idx;
+ 
 -    while (!quit && !guest_done) {
 -        SDL_Event ev;
 -        uint64_t seq, now;
@@ -7033,7 +7057,12 @@ index b9b8c3e..52d01e2 100644
 -                             || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED))
 -                    dirty = 1;
 -            } while (SDL_PollEvent(&ev));
--        }
++        if (s_fs_request >= 0) {
++            int want = s_fs_request;
++            s_fs_request = -1;
++            if (want != s_fullscreen)
++                fb_set_fullscreen(win, want);
+         }
 -
 -        pthread_mutex_lock(&s_lock);
 -        seq = s_ready_seq;
@@ -7041,15 +7070,6 @@ index b9b8c3e..52d01e2 100644
 -            int t = s_front;
 -            s_front = s_ready;
 -            s_ready = t;
-+    SDL_RenderSetLogicalSize(ren, (int)s_fb_width, (int)s_fb_height);
-+    s_rgb = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
-+    fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
-+            s_fb_width, s_fb_height);
-+
-+    while (s_fb_running) {
-+        SDL_Event e;
-+        int idx;
-+
 +        while (SDL_PollEvent(&e)) {
 +            if (e.type == SDL_QUIT) {
 +                /* Window close, and SDL turns SIGINT/SIGTERM into this too.
@@ -7059,6 +7079,13 @@ index b9b8c3e..52d01e2 100644
 +                _exit(0);
 +            }
 +            xbox_InputSdlEvent(&e);           /* keys, mouse buttons, focus */
++            if (e.type == SDL_KEYDOWN && !e.key.repeat
++                && (e.key.keysym.sym == SDLK_F11
++                    || ((e.key.keysym.mod & KMOD_ALT) && (e.key.keysym.sym == SDLK_RETURN
++                                                          || e.key.keysym.sym == SDLK_KP_ENTER)))) {
++                fb_set_fullscreen(win, !s_fullscreen);
++                continue;
++            }
 +            if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
 +                int vk = sdl_to_vk(e.key.keysym.sym);
 +                /* RECOMP_KEY_TRACE: each key as it arrives, as in fb_present.c,
@@ -7242,13 +7269,12 @@ index b9b8c3e..52d01e2 100644
 -    return s_guest_rc;
 +        s_fb_running = 0;
  }
-+/* The menu overlay, FPS counter and fullscreen requests: Windows window
-+ * only for now. */
++/* The menu overlay and FPS counter: Windows window only for now. */
 +void xbox_FramebufferMenu(const char *text) { (void)text; }
 +void xbox_FramebufferSetFpsOverlay(int on) { (void)on; }
 +int  xbox_FramebufferFpsOverlayOn(void) { return 0; }
-+void xbox_FramebufferSetFullscreen(int on) { (void)on; }
-+int  xbox_FramebufferIsFullscreen(void) { return 0; }
++void xbox_FramebufferSetFullscreen(int on) { s_fs_request = on != 0; }
++int  xbox_FramebufferIsFullscreen(void) { return s_fullscreen; }
  
  #endif /* !_WIN32 */
 +
