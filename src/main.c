@@ -853,6 +853,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *     enumerates it, reads the XID descriptor and polls reports; input
      *     comes from a host pad, RECOMP_KEYBOARD or the RECOMP_PAD_* probes. */
     if (!getenv("RECOMP_USB"))           _putenv_s("RECOMP_USB", "1");
+#ifdef _WIN32
+    /*   RECOMP_WIN_PLACEHOLDER: under Wine / Proton (Steam Deck) reserve the
+     *   whole guest window before mapping it (toolkit, opt-in), or the race
+     *   load crashes: Wine places host mappings on the ranges the
+     *   contiguous window and the tiled aperture need (PR #42, issue #30).
+     *   Native Windows keeps the fixed base list. */
+    if (!getenv("RECOMP_WIN_PLACEHOLDER")) {
+        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+        if (ntdll && GetProcAddress(ntdll, "wine_get_version"))
+            _putenv_s("RECOMP_WIN_PLACEHOLDER", "1");
+    }
+#endif
     /*   RECOMP_RES: the Vulkan renderer's internal resolution, 1080 =
      *   1440x1080 (4:3 at full-HD height), shown directly in the window;
      *   the guest still gets 640x480. Scripted runs set 1 (live.ps1). */
