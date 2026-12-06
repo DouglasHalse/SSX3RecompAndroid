@@ -20,7 +20,7 @@
 #endif
 
 /* RECOMP_VKR_STATS=1: where the backend's time goes, once a second. */
-static double s_t[6];            /* draw total, lookup+hash, decode+upload, vkr_draw, flip */
+static double s_t[8];            /* draw total, lookup+hash, decode+upload, vkr_draw, flip, -, decode, create */
 static unsigned s_n[3];          /* draws, texture creates, flips */
 static int s_stats = -1;
 
@@ -48,8 +48,8 @@ static void stats_tick(void)
     if (t - last < 1000.0)
         return;
     fprintf(stderr, "[VKRSTAT] draws %u tex-creates %u flips %u | ms/s: draw-total %.0f lookup+hash %.0f"
-            " decode+upload %.0f vkr_draw %.0f flip %.0f\n", s_n[0], s_n[1], s_n[2],
-            s_t[0], s_t[1], s_t[2], s_t[3], s_t[4]);
+            " decode+upload %.0f (decode %.0f, hd+create %.0f) vkr_draw %.0f flip %.0f\n", s_n[0], s_n[1], s_n[2],
+            s_t[0], s_t[1], s_t[2], s_t[6], s_t[7], s_t[3], s_t[4]);
     memset(s_t, 0, sizeof s_t); memset(s_n, 0, sizeof s_n);
     last = t;
 }
@@ -637,7 +637,11 @@ static void bind_textures(VkrDrawState *st)
             uint32_t *px = (uint32_t *)malloc((size_t)ti.width * rows * 4);
             int rt = is_rt(ti.offset), j;
             uint64_t key = ti.hash;
-            if (px && nv2a_exec_tex_decode(k, px)) {
+            double td0 = s_stats ? now_ms() : 0;
+            int decoded = px && nv2a_exec_tex_decode(k, px);
+            if (s_stats) s_t[6] += now_ms() - td0;
+            if (decoded) {
+                double tc0 = s_stats ? now_ms() : 0;
                 /* A render target redrawn every frame: one texture per
                  * address, updated in place, not a new one per frame. */
                 VkrTex *old = NULL;
@@ -671,6 +675,7 @@ static void bind_textures(VkrDrawState *st)
                         s_nrt_tex++;
                     }
                 }
+                if (s_stats) s_t[7] += now_ms() - tc0;
             }
             free(px);
             if (s_stats) { s_t[2] += now_ms() - t1; s_n[1]++; }
@@ -993,6 +998,16 @@ static HudGroup s_hud_groups[HUD_MAX_BOXES];   /* last frame's elements */
 static int      s_hud_ngroups;
 static int      s_hud_trace = -1, s_hud_trace_frame, s_hud_order;
 static int      s_hud_menu;                    /* a menu was up this frame */
+/* Menu or not, decided once per frame at the flip before it (be_flip), not
+ * per draw. This runs on the GPU executor, frames behind the game, and read
+ * the game's screen state live: a menu opening mid-frame, or a screen's
+ * state word read while the game changed it (briefing 4 -> 5), split one
+ * frame into half menu layout, half HUD layout -- a flicker as the briefing
+ * and the end-of-race menus came up. Held HUD_MENU_HOLD frames after the
+ * menu was last seen, so its closing frames (still in flight) and a stray
+ * read keep the middle. -1: not decided yet (the first frame). */
+#define HUD_MENU_HOLD 30
+static int      s_hud_frame_menu = -1, s_hud_menu_hold;
 static double   s_hud_trace_t;
 
 /* The layout runs in widescreen in game; with a menu up its pieces are still
@@ -1241,7 +1256,7 @@ static float hud_shift(const Nv2aVshOutput *v, uint32_t n)
     int g, menu;
     if (!n || !hud_edges_on())
         return 0.0f;
-    menu = ssx3_InGameMenuUp();
+    menu = s_hud_frame_menu >= 0 ? s_hud_frame_menu : ssx3_InGameMenuUp();
     s_hud_menu |= menu;
     for (i = 0; i < n; i++) {
         if (v[i].pos[3] != 1.0f)
@@ -2345,6 +2360,11 @@ static void be_flip(const Nv2aTarget *t)
     if (s_hud_trace < 0)
         s_hud_trace = getenv("RECOMP_HUD_TRACE") ? atoi(getenv("RECOMP_HUD_TRACE")) : 0;
     hud_build_groups();                 /* this frame's elements, for the next */
+    if (ssx3_InGameMenuUp())
+        s_hud_menu_hold = HUD_MENU_HOLD;
+    else if (s_hud_menu_hold > 0)
+        s_hud_menu_hold--;
+    s_hud_frame_menu = s_hud_menu_hold > 0;
     s_spike_frame++;
     s_hud_order = 0;
     if (s_hud_trace_frame)

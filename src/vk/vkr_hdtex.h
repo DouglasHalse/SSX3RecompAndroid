@@ -14,4 +14,7 @@ void     hdtex_dump(uint64_t key, uint32_t addr, double t_ms,
 /* 1: *out is the replacement (cached under cache_key); 0: none;
  * -1: there is one but it cannot be made this frame -- try again later. */
 int      hdtex_get(VkrContext *vk, uint64_t key, uint64_t cache_key, VkrTex **out);
+/* The pack is read into memory by a background thread once its map is
+ * loaded; 1 when that has finished (within timeout_ms), else 0. */
+int      hdtex_preload_wait(unsigned timeout_ms);
 #endif

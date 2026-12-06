@@ -2,7 +2,7 @@
  * RECOMP_AUTONAV: drive the frontend from inside the process, from boot to a
  * race, by the game's own state -- the in-process twin of tools\to_race.ps1.
  *
- *   RECOMP_AUTONAV=race[,main=N][,rider=N][,peak=N][,mode=N][,event=N][,brief]
+ *   RECOMP_AUTONAV=race[,main=N][,rider=N][,peak=N][,mode=N][,event=N][,brief][,flyover]
  *
  * main = up presses on the main menu before A (0 = the cursor's item, Single
  * Event);
@@ -18,7 +18,8 @@
  * page (0 Race, 1 Freestyle), event = down presses on the event page (Peak 1
  * Race: 0 Snow Jam, 1 Metro-City, 2 Happiness); "brief" stops at the race
  * briefing (the course fly-over before it is skipped) instead of pressing A
- * to start the race.
+ * to start the race; "flyover" lets the course fly-over play, as a player
+ * sees it, instead of skipping it.
  *
  * A host thread samples the app state (game_state.c) and the active frontend
  * screen (ssx3_overrides.c: vtable, id and the screen's live state, 5 =
@@ -57,7 +58,7 @@
 extern int xbox_PadInject(const char *line);
 extern volatile uint32_t g_ssx3_ui_screen_vt, g_ssx3_ui_screen_id, g_ssx3_ui_screen_ptr;
 
-static int s_main, s_rider, s_peak, s_mode, s_event, s_brief;
+static int s_main, s_rider, s_peak, s_mode, s_event, s_brief, s_flyover;
 static DWORD s_t0;
 /* Set when autonav reaches the briefing (RECOMP_VKR_TRACE_BRIEF times from it). */
 volatile int g_ssx3_at_briefing;
@@ -158,7 +159,7 @@ static DWORD WINAPI autonav_thread(LPVOID unused)
                 brief_since = 0;
                 /* No briefing up yet: a fly-over (one-on-one races show
                  * their briefing at once, and A there would start the race). */
-                if (!skipped && now - ingame_since >= 1000) {
+                if (!skipped && !s_flyover && now - ingame_since >= 1000) {
                     skipped = 1;
                     press("a:150", "skip fly-over");
                 }
@@ -293,6 +294,7 @@ void ssx3_AutonavStart(void)
     s_mode = opt(e, "mode=");
     s_event = opt(e, "event=");
     s_brief = strstr(e, "brief") != NULL;
+    s_flyover = strstr(e, "flyover") != NULL;
     s_t0 = GetTickCount();
     fprintf(stderr, "[AUTONAV] to a race: rider %d, peak %d, mode %d, event %d%s\n",
             s_rider, s_peak, s_mode, s_event, s_brief ? ", stop at the briefing" : "");
