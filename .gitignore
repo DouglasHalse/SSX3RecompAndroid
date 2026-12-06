@@ -109,3 +109,4 @@ pad.txt
 
 # host-side menu render output (tools/menu_render.bat)
 tests/out/
+build-android-018/

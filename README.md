@@ -157,12 +157,11 @@ the scripts below.
 - **Accurate visuals**, checked frame by frame against the
   [xemu](https://xemu.app) emulator: lighting, colours, snow spray,
   board trails and the display gamma ramp.
-- **Modern display.** The game renders at your monitor's height (1440p, 4K,
-  ...) in your monitor's shape. Fullscreen is F11 or Alt+Enter.
-- **Audio** through the emulated Xbox sound chip, plus rumble on an XInput
-  controller.
-- **Keyboard and controller**, with remappable keys and buttons
-  (`keys.ini`).
+- **Audio** through the emulated Xbox sound chip, in stereo or 5.1, plus
+  rumble on an XInput controller.
+- **Keyboard and controller**, fully remappable: in the launcher's
+  Controls window any key and any controller button, trigger or stick
+  direction can drive any Xbox control (saved as `keys.ini`).
 
 ## What's new
 
@@ -180,7 +179,29 @@ the scripts below.
 | **Race briefing**: the 3D scene fills the screen and the panel stays centred. | ![briefing](docs/screenshots/35-widescreen-briefing.png) |
 | **Menus** keep their 4:3 artwork, pillarboxed. | ![menu](docs/screenshots/37-menu-pillarboxed.png) |
 
-Other new things:
+| | | |
+|---|---|---|
+| ![briefing](docs/screenshots/35-widescreen-briefing.png) | ![menu](docs/screenshots/37-menu-pillarboxed.png) | ![character select](docs/screenshots/38-character-select-1080p.png) |
+| the race briefing fills the screen | menus keep their 4:3 artwork | character select at 1080p |
+
+Also in the launcher: **5.1 surround** (the game mixes front, centre and
+rear speakers), **motion blur** (camera and speed streaks, riders kept
+sharp), a **modern race camera** (smoother follow, wider view with speed,
+landing shake), a **CRT TV shader**, an FPS counter, **fast boot** (the
+title and hard-disk check waits run 4x faster) and skipping the intro
+movies.
+
+**When something looks wrong.** Every session writes a readable log
+(settings, menus, events with results and frame rate, saves, warnings, how
+it ended). Press **F12** (or click both thumbsticks) the moment you see a
+problem: the log gets a marked line with the game's state and a screenshot
+is saved next to it. **F4 / F5 / F6** switch HD textures, draw distance and
+rider shadows while playing, to see which one a glitch comes from. **F8**
+lets player 1 ride a course on autopilot (with **F7**, the game's boost
+cheat, a race takes about 2½ minutes), to check whole courses without playing them. Details
+under [Play](#play) and in [docs/LOGGING.md](docs/LOGGING.md).
+
+Other things in the repository:
 
 - **Native Windows build.** No WSL is needed: `setup.ps1`, `regen.ps1`
   and `build.bat`, verified from a fresh clone.
@@ -235,6 +256,8 @@ The launcher's choices are these environment variables:
 | `RECOMP_FULLSCREEN` | `0` | `1` = start in fullscreen (F11 toggles); Windows |
 | `RECOMP_CRT` | `0` | `1` = CRT TV shader (needs a resolution above 480); tune with `RECOMP_CRT_PARAMS` |
 | `RECOMP_DEBUG_MENU` | `0` | `1` = EA's quick-start menu (Start on the title screen) |
+| `RECOMP_BOOST_CHEAT` | `0` | `1` = the game's boost cheat for player 1 in every event (F7 toggles) |
+| `RECOMP_AUTOPILOT` | `0` | `1` = player 1 rides the course's AI line on its own (F8 toggles) |
 | `RECOMP_MONEY_CHEAT` | `0` | `1` = for testing: each Home key press gives player 1's rider 200,000 cash (spendable cash only; the career total earned is left alone) |
 | `RECOMP_GAME_DIR` | `game` | the folder with `default.xbe` and `data\` |
 | `RECOMP_ANISO` | `16` | anisotropic filtering (`0` = trilinear); the game's textures also get mip chains (`RECOMP_TEX_MIPS=0` turns those off) |
@@ -248,8 +271,13 @@ The launcher's choices are these environment variables:
 | `RECOMP_FPS30` | `0` | `1` = keep the game's own 30 FPS stretches (split screen, Metro-City's tunnel); by default they render at 60 |
 | `RECOMP_FPS_OVERLAY` | `0` | `1` = start with the FPS counter on. On Android it is the launcher's **FPS counter** switch, and the line reads `FPS 60`; on Windows F3 toggles it and the line also carries frames shown and the slowest frame |
 
-**Keyboard.** The game window must have focus. Remap the keys by copying
-`keys.example.ini` to `keys.ini` and editing it.
+**Keyboard.** The game window must have focus. Remap keys and controller
+inputs in the launcher (**Controls...**: click a box, press the key or the
+controller button / trigger / stick direction to use; any input works for
+any control, sticks included). It writes `keys.ini` next to the game, which
+can also be edited by hand (`keys.example.ini` lists the names).
+
+<img src="docs/screenshots/53-launcher-controls.png" width="700" alt="The launcher's Controls window: every Xbox control with its keyboard key and controller input, each a box to click and rebind">
 
 | Key | Pad | Key | Pad |
 |---|---|---|---|
@@ -258,9 +286,27 @@ The launcher's choices are these environment variables:
 | 1 3 | Left / right trigger | Arrows | D-pad |
 | Numpad 8/4/2/6 | Left stick | I J K L | Right stick |
 | F11 / Alt+Enter | Fullscreen | F3 | FPS counter |
-| F12 | Mark a problem in the log | | |
+| F12 | Mark a problem in the log | F4 | HD textures on/off |
+| F5 | Draw distance Normal / Far / Maximum | F6 | Rider shadows on/off |
+| F7 | Boost cheat on/off | F8 | Autopilot on/off |
 
-F11 and F3 work on Windows only.
+F4-F6 change the setting until the game is closed, show it on screen and
+write it to the log. F12 and F4-F8 also work on Linux (without the
+on-screen message); F3 and F11 are Windows only.
+
+**Boost cheat and autopilot (for testing whole courses).** F7 turns on the
+game's own boost cheat for player 1: a full meter that never drains, and
+while boost (X) is held the rider speeds up to boost top speed and keeps a
+straight line in the direction the board points. It does not steer. The
+cheat is in the original game: on the ground, press boost 5 times then jump,
+boost then jump, jump, boost 4 times then jump, boost then jump, jump, boost
+3 times then jump, boost then jump, jump. Jump and handplant together turn it
+off. F8 turns on an autopilot for player 1 that rides the line the computer
+riders follow, holding boost on the straights; with F7 as well a race takes
+about 2½ minutes on its own (Snow Jam and Metro City finished in tests). It
+stops at the finish line and gives the controller back in menus. Both stay
+on through every event until pressed again (`RECOMP_BOOST_CHEAT=1` /
+`RECOMP_AUTOPILOT=1` start with them on).
 
 **Controller.** An Xbox/XInput controller works without setup, rumble
 included; two controllers enable Multi Play.
@@ -324,7 +370,7 @@ build-linux/launcher
 [docs/LINUX.md](docs/LINUX.md) has the details: what the port does,
 its status per platform and what is not ported yet.
 
-The toolkit is pinned at v0.13.1 (`193e299`), with this project's fixes in
+The toolkit is pinned at v0.18.0, with this project's fixes in
 `patches/xboxrecomp-local.patch`.
 
 ### Cutting a release

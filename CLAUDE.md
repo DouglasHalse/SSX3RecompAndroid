@@ -15,7 +15,11 @@ keyboard as player 1 (an XInput pad also works). Reliability boot -> race
 briefing ~8/9 runs (an intermittent race-load stall at 43% remains). Open:
 speed (no GPU path), an intermittent black shadow wedge in races, the
 pink-lit start area. Details under "Known open items" below; the toolkit
-changes are all in `patches/xboxrecomp-local.patch` (base 193e299).
+changes are all in `patches/xboxrecomp-local.patch` (base v0.18.0; the Android
+layer is branch `android-port-018` in `../xboxrecomp-018`, and the patch is
+`git -C ../xboxrecomp-018 diff 37b61d5 -- . ':!tests/iso_image'`). v0.18.0 builds
+and installs, but the guest faults at boot before the first frame; 0.1.15d (base
+193e299) is the last build that runs.
 
 **Vulkan renderer (2026-10-14, the default; `RECOMP_GPU=sw` = software):** replaces the software
 rasteriser with `src/vk/` (from the `linux` branch, docs/VULKAN.html, Linux
@@ -33,6 +37,16 @@ shapes over the race backdrop were the executor dropping ARRAY_ELEMENT32
 
 **Modernising (2026-10-19):** [docs/MODERNIZE.md](docs/MODERNIZE.md) is the work queue for the PC upgrades (anisotropic filtering, draw distance, HUD at the edges, shadows, loading, >60 FPS, reverb): one step per commit, first unticked box next.
 
+**Toolkit v0.18.0 (2026-12-03):** rebased from v0.13.1; decisions, tests and
+what was dropped are in [docs/TOOLKIT-V018.md](docs/TOOLKIT-V018.md). Read it
+before trusting older notes below about the guest-CPU lock, loop yields,
+critical sections, timers and the APU: those are upstream's code now
+(#192 scheduler with `--back-edge-yield`, `RECOMP_VBLANK=paced`, upstream's
+audio core). Regen passes `--entry-stubs --back-edge-yield`. Our NV2A
+back-end API is `nv2a_exec_backend.h` (`Nv2aExecBackend`); upstream's own is
+`nv2a_backend.h`. The web build was not carried over. A copy of the old base
++ patch is on the toolkit branch `backup/v0.13.1-ssx3-patch`.
+
 **Roadmap:** [docs/ROADMAP.md](docs/ROADMAP.md) is the plan and tracker (phases,
 gates, checkboxes, progress log). Work from it: pick the next unchecked item of
 the earliest open phase, tick it in the commit that lands it, and add a dated
@@ -42,7 +56,7 @@ line to its progress log.
 
 ```
 <parent>/                      ~/Code/Xbox on the original machine
-  xboxrecomp/                  toolkit clone: v0.13.1 (193e299) + patches/xboxrecomp-local.patch
+  xboxrecomp/                  toolkit clone: v0.18.0 + patches/xboxrecomp-local.patch
   ssx3-recomp/                 this repo
   SSX3/                        the rip: default.xbe + data/ (NOT in git; default_analysis.json is written here)
 C:\Code\Xbox\{xboxrecomp,ssx3-recomp}   Windows build copy; game data in ssx3-recomp\game\
@@ -1050,6 +1064,28 @@ All env defaults are set in `src/main.c` only when unset, so a run can override 
   tools\package.ps1 -> dist\SSX3-recomp(.zip): both exes, LICENSE, keys
   example, docs/PLAYER-README.txt. Probes: work\probe\launcher_shot.ps1
   (PrintWindow capture, -Play posts the Play button), launcher_play.ps1.
+- CONTROL REMAPPING (2026-12-02): launcher Controls... window (launcher.c
+  controls_*: click a box, press a key or a controller button / trigger /
+  stick direction; click again = unbound) writes keys.ini next to the game.
+  Toolkit xinput_device.c: every control (sticks too) takes any controller
+  input -- 16 buttons/triggers + 8 stick half-axes + none -- through
+  pad_apply() from 0..32767 raw values (shared by the XInput and SDL
+  backends); keys may be none. Probes: work\probe\controls_shot.ps1 (drives
+  the window), keystest.ps1 (game reads it: Space as A on the main menu).
+- BOOST CHEAT AND AUTOPILOT (2026-11-09): the game's own boost cheat (code
+  detector at rider object +0xDA0, matcher sub_0013FC40, table 0x00329070
+  = 5,1,0,4,1,0,3,1,0 boosts before each jump; update sub_0013FD20, wrapped:
+  F7 / RECOMP_BOOST_CHEAT=1 sets player 1's detector on and logs the game's
+  own code entry) gives uberLevel 11 (rider base +0x360), meter pinned and,
+  while boosting, top speed along the board's ground-forward -- no steering.
+  0x367A98 = network game (keeps it off). Autopilot (src/autopilot.c, F8 /
+  RECOMP_AUTOPILOT=1): steers player 1 at the computer riders' steer target
+  from the rider base's AI-line fields (+0x4F0 nearest, +0x500 look-ahead,
+  +0x528 off the line, +0x530 to the finish; base = rider manager slot
+  pointer = detector + [[det]+4]) through the toolkit's xbox_PadAuto (left
+  stick + X on top of the pad report); stick sign -1. Snow Jam and Metro City
+  finish in ~150 s with both on. Probe: work\probe\autorun.ps1 -Event N -Extra
+  "RECOMP_BOOST_CHEAT=1".
 - XEMU REFERENCE (2026-10-15): `tools\xemu.ps1` (skill: .claude/skills/xemu)
   boots a separate, muted xemu instance with the ISO (own config + HDD copy
   in work\xemu\, QMP on 127.0.0.1:4455), presses pad buttons by posting key

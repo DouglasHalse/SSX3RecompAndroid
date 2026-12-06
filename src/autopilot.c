@@ -1,22 +1,24 @@
 /*
- * Autopilot for player 1: rides an event on its own, so a whole race can be
- * finished without a player (rendering, streaming, crashes that only show at
- * the finish line).
+ * Autopilot for player 1 (2026-11-09): rides an event on its own, for
+ * testing whole courses (rendering, streaming, crashes) without playing.
  *
- * The game tracks every rider's place on the course's AI line in the rider
- * base (the object the rider manager's slots point to):
- *   +0x180 position (world, Z up)         +0x250 velocity
- *   +0x4F0 nearest point on the AI line   +0x500 look-ahead point
- *   +0x528 distance off the line          +0x52C line heading
- *   +0x530 distance to the finish
- * Each frame (from the player's cheat-detector update, ssx3_overrides.c, on
- * the game thread) the stick points at the computer riders' steer target --
- * the look-ahead point pulled back toward the line -- and boost is held while
- * the rider is on line. The input goes in through the toolkit's pad report
- * (xbox_PadAuto), so the game sees an ordinary pad and a real one still works.
+ * The game tracks every rider's place on the course's AI line -- the line
+ * the computer riders follow -- in the rider base (what the rider manager's
+ * slots point to; offsets found by scanning player 1's rider in a Snow Jam
+ * race, and matching the PS2 decomp's Rider_UpdateAIPathProgress fields):
+ *   +0x180  position (world, Z up)          +0x250  velocity
+ *   +0x4F0  nearest point on the AI line    +0x500  look-ahead point
+ *   +0x528  distance off the line           +0x52C  line heading
+ *   +0x530  distance to the finish
+ * Each frame (from the player's cheat-detector update, ssx3_overrides.c,
+ * on the game thread) the stick is pointed at the computer riders' steer
+ * target -- the look-ahead point pulled back toward the line -- and boost
+ * is held while the rider is on line. The input goes in through the
+ * toolkit's pad report (xbox_PadAuto), so the game sees an ordinary pad and
+ * the real one still works for everything else.
  *
- * RECOMP_AUTOPILOT=1 turns it on for every event; RECOMP_AUTOPILOT_GAIN /
- * _PULL / _SIGN tune it.
+ * F8 (live.c) or RECOMP_AUTOPILOT=1 turns it on (kept on through every
+ * event until F8 again). RECOMP_AUTOPILOT_GAIN / _PULL / _SIGN tune it.
  */
 #include "log.h"
 #ifdef _WIN32
@@ -62,6 +64,7 @@ int ssx3_AutopilotOn(void)
     return (int)s_on;
 }
 
+/* F8: returns the new setting. */
 int ssx3_AutopilotToggle(void)
 {
     int on = !ssx3_AutopilotOn();
@@ -102,9 +105,10 @@ void ssx3_AutopilotStep(uint32_t r)
 
     if (!ssx3_AutopilotOn())
         return;
-    /* Not on the briefing, pause, results or the replay that follows: the
-     * rider updates go on under those screens and X would press there, and
-     * the replay rewinds the finish distance. */
+    /* Not on the briefing, pause, results or the replay that follows (the
+     * rider updates go on under those screens, and X would press there). */
+    /* ... and not after the finish line (the replay rewinds the distance)
+     * until the next event or restart. */
     if (MEMF(r + 0x530) <= 0.0f && s_done_at != g_ssx3_event_entries) {
         s_done_at = g_ssx3_event_entries;
         log_msg(LOG_INFO, "PLAY", "autopilot: over the finish line");
@@ -151,8 +155,8 @@ void ssx3_AutopilotStep(uint32_t r)
     if (now - last_log >= 5000) {
         last_log = now;
         log_msg(LOG_DEBUG, "PLAY", "autopilot: %.0f m to go, %.1f m off the line, heading error %.0f deg, "
-                "stick %.2f, boost %s, %.0f km/h", MEMF(r + 0x530) / 100.0f, off / 100.0f,
-                err * 57.29578f, stick, boost ? "held" : "off",
+                "stick %.2f, boost %s (strength %.2f), %.0f km/h", MEMF(r + 0x530) / 100.0f, off / 100.0f,
+                err * 57.29578f, stick, boost ? "held" : "off", MEMF(r + 0x368),
                 sqrtf(vx * vx + vy * vy) * 0.036f);
     }
 }

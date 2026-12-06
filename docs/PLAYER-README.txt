@@ -21,14 +21,23 @@ Controls
   An Xbox / XInput controller works without setup (rumble included);
   plug in two or more before pressing Play for Multi Play.
   Keyboard (player 1): Enter = Start, Z X A S = A B X Y, arrows = d-pad,
-  numpad 8/4/2/6 = left stick, 1 / 3 = triggers. Copy keys.example.ini to
-  keys.ini to change the keys.
+  numpad 8/4/2/6 = left stick, 1 / 3 = triggers. To change the keys or the
+  controller layout, press Controls... in the launcher: click a box, then
+  press the key or controller button, trigger or stick direction to use.
+  Any input can be used for any control (saved as keys.ini).
   F11 or Alt+Enter: fullscreen.  F3: FPS counter.
   F12 (or both thumbsticks clicked together): mark a problem, see below.
   While playing, to try a setting on a problem as it happens (shown on
   screen and written to the log; the next start uses the launcher's again):
     F4 HD textures on/off, F5 draw distance Normal / Far / Maximum,
     F6 rider shadows on/off.
+  For testing whole courses (kept on through every event until pressed again):
+    F7 the game's boost cheat: a full boost meter that never drains; while
+       boost is held the rider goes at top speed in a straight line (you
+       still steer).
+    F8 autopilot: player 1 rides the course on its own, along the line the
+       computer riders take. With F7 as well a race takes about 2.5 minutes.
+       It stops at the finish line.
 
 HD textures
   The hd-textures folder holds Bl4ckH4nd's HD texture pack for SSX 3

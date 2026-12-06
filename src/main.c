@@ -887,6 +887,11 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
 
     uint32_t insn = 0;
 
+    /* The toolkit protects the trapped hardware pages (APU, AC'97, USB OHCI)
+     * and resumes the thread itself when a fault lands on one of its
+     * registers; only an unclaimed fault is a crash. */
+    if (xbox_PosixMmioFault(uc, fault))
+        return;
     if (sig == SIGSEGV && ac97_len && g_xbox_mem_offset
             && mmio_va(fault) >= AC97_BASE && mmio_va(fault) < AC97_BASE + ac97_len
             && ac97_write(uc, fault, &insn))
@@ -1102,7 +1107,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *     is not ready DirectSoundCreate fails with E_OUTOFMEMORY and a game
      *     thread AddRefs the failed device (0xFFFFFFFF) in sub_0025FC35. */
     if (!getenv("RECOMP_TITLE_KEVENTS")) _putenv_s("RECOMP_TITLE_KEVENTS", "1");
-    if (!getenv("RECOMP_VBLANK"))        _putenv_s("RECOMP_VBLANK", "1");
+    /*     Toolkit v0.18: "paced" is the 60 Hz vblank schedule on the
+     *     performance counter; "1" is the old 10 ms tick (~50 Hz there). */
+    if (!getenv("RECOMP_VBLANK"))        _putenv_s("RECOMP_VBLANK", "paced");
+    /*   RECOMP_VIDEO_WIDESCREEN / _480P: the EEPROM video flags the port has
+     *     always reported (widescreen + HDTV); opt-in in the toolkit since
+     *     v0.18. */
+    if (!getenv("RECOMP_VIDEO_WIDESCREEN")) _putenv_s("RECOMP_VIDEO_WIDESCREEN", "1");
+    if (!getenv("RECOMP_VIDEO_480P"))    _putenv_s("RECOMP_VIDEO_480P", "1");
     if (!getenv("RECOMP_AC97_READY"))    _putenv_s("RECOMP_AC97_READY", "1");
     /*   (The DirectSound DSP command word is registered at run time by the
      *     sub_0025BD81 wrapper in ssx3_overrides.c; no RECOMP_DSP_ACK.)

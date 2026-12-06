@@ -87,8 +87,7 @@ void ssx3_EventReady(void)
 volatile int g_ssx3_event_result;
 /* for the session summary (journal_session_end) */
 volatile int g_ssx3_events_started, g_ssx3_events_finished;
-/* every entry, free rides and restarts too (autopilot.c) */
-volatile int g_ssx3_event_entries;
+volatile int g_ssx3_event_entries;      /* every entry, free rides and restarts too (autopilot.c) */
 static uint32_t s_left_id = 0xFFFFFFFFu;   /* an event left without a result */
 
 /* leaving in game: an event without a result was quit or restarted */

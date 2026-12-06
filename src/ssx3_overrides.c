@@ -2839,7 +2839,8 @@ extern void sub_000D7460(void);   /* loading state vtbl[6]: render */
 
 extern const char *ssx3_ScreenNow(void);
 
-#ifdef RECOMP_MUSIC_CAPTURE_HOOKS
+/* Always built: the lift gives each of these four a _gen body and every
+ * caller calls this name, so the wrappers cannot sit behind a macro. */
 extern void sub_0018A6E0_gen(void);   /* send a numbered event */
 extern void sub_0018A8C0_gen(void);   /* write the control value */
 extern void sub_00111F40_gen(void);   /* reset it, with a strength */
@@ -2862,7 +2863,6 @@ void sub_0018A6E0(void) { mx_wrap("event", 0x0018A6E0u, sub_0018A6E0_gen); }
 void sub_0018A8C0(void) { mx_wrap("value", 0x0018A8C0u, sub_0018A8C0_gen); }
 void sub_00111F40(void) { mx_wrap("reset", 0x00111F40u, sub_00111F40_gen); }
 void sub_0010F370(void) { mx_wrap("trigger", 0x0010F370u, sub_0010F370_gen); }
-#endif
 
 static void trace_call(const char *name, void (*fn)(void), volatile LONG *n)
 {
@@ -3113,6 +3113,97 @@ void sub_001BDAE0(void)
  *
  * RECOMP_BOOST_CHEAT=1 turns it on for every event; RECOMP_AUTOPILOT=1 rides
  * (autopilot.c).
+
+/*
+ * Draw queue safeguard. The renderer ([0x369528], vtable 0x2F7E50) queues
+ * draw entries during the update and runs them at the flush
+ * (sub_001F3020 -> sub_001F26A0 -> sub_001EE540, one sub_001EE440 per
+ * entry): an entry is 36 bytes, +0 the object to draw (its vtable's first
+ * method draws it), +4 its render state, +0x20 the index of the next entry
+ * in the same chain (0xFFFF = end), entries at [renderer+0x81B0].
+ * User's crash (2026-11-03, The Throne, 20 min in, crossing from Peak 2 to
+ * Peak 1 at draw distance 2x): an entry's object had a null first method and
+ * then a garbage vtable (0xC3B4F988) -- an object freed or overwritten
+ * between queueing and the flush, most likely while the world streamed one
+ * peak out. Every object in the chain is checked first (in guest RAM, vtable
+ * in .rdata, first method in code); a bad chain is skipped for this frame
+ * and logged ([DRAWQ]) instead of crashing.
+ */
+static int drawq_va_ok(uint32_t va)
+{
+    return (va >= 0x00010000u && va < 0x03FFFFF0u) || (va >= 0x80000000u && va < 0x83FFFFF0u);
+}
+
+static int drawq_entry_ok(uint32_t ren, uint32_t e, uint32_t *bad_obj, uint32_t *bad_vt)
+{
+    int k;
+    for (k = 0; k < 4096; k++) {
+        uint32_t obj, vt, m, next;
+        if (!drawq_va_ok(e))
+            return 0;
+        obj = MEM32(e);
+        vt = drawq_va_ok(obj) ? MEM32(obj) : 0;
+        m = vt >= 0x00281C40u && vt < 0x002FB500u ? MEM32(vt) : 0;
+        if (!drawq_va_ok(obj) || !(vt >= 0x00281C40u && vt < 0x002FB500u)
+            || !(m >= 0x00011000u && m < 0x00281C40u)) {
+            *bad_obj = obj;
+            *bad_vt = vt;
+            return 0;
+        }
+        next = MEM16(e + 0x20);
+        if (next == 0xFFFFu)
+            return 1;
+        if (!drawq_va_ok(ren + 0x81B0u))
+            return 0;
+        e = MEM32(ren + 0x81B0u) + next * 36u;
+    }
+    return 0;
+}
+
+extern void sub_001EE440_gen(void);
+
+void sub_001EE440(void)
+{
+    static unsigned skipped;
+    uint32_t ren = g_ecx, e = MEM32(g_esp + 4), bad_obj = 0, bad_vt = 0;
+    if (!drawq_entry_ok(ren, e, &bad_obj, &bad_vt)) {
+        if (++skipped <= 5 || skipped % 100 == 0)
+            log_msg(LOG_WARN, "DRAWQ", "draw entry %08X skipped: object %08X vtable %08X not valid "
+                    "(%u so far; was a crash, see ssx3_overrides.c)", e, bad_obj, bad_vt, skipped);
+        g_esp += 8;                      /* stdcall: return address + the entry */
+        return;
+    }
+    sub_001EE440_gen();
+}
+
+/*
+ * The game's boost cheat (2026-11-09). Every rider has a code detector at
+ * object+0xDA0 (built by sub_0013FBE0); its first word is the class's
+ * vbtable (0x00282B64 player, 0x0028257C computer) and the rider base --
+ * what the rider manager's slots point to, det+0x100 -- is at det+[[det]+4].
+ * The update runs for every rider; only player 1's is touched here. The rider code reports three button events into byte +7:
+ * 0x10 boost pressed (sub_0002CC50), 0x20 jump pressed on the ground, i.e.
+ * the prewind (sub_0002E4C0), 0x40 a handplant attempt (sub_000296F0), via
+ * sub_0013FB80. Once per frame sub_0013FD20 (this wrapper) runs the matcher
+ * sub_0013FC40 -- +4 state (0 counting, 1 on, 0xFF wrong), +5 step, +6 boost
+ * presses since the last jump: each jump must come after exactly table
+ * 0x00329070[step] boosts, (5,1,0,4,1,0,3,1,0), so the code is
+ *   5x boost, jump, boost, jump, jump, 4x boost, jump, boost, jump, jump,
+ *   3x boost, jump, boost, jump, jump
+ * with every press a separate one. A wrong count sets 0xFF until the next
+ * handplant attempt starts over. While on (+4 == 1), the update writes the
+ * rider's uberLevel +0x360 = 11, boost meter +0x364 = 1, the uber/HUD timers
+ * +0x354/+0x358/+0x35C = 60 s, boostMode +0x370 = 0 (meter pinned full) and,
+ * while boosting (+0x368 > 0), pulls the speed toward boostMaxSpeed (+0x378)
+ * by +0x380 and the velocity (+0x250) toward the board's ground-forward
+ * direction (+0x400) by +0x37C -- endless top-speed boost that holds its
+ * line. Handplant while on toggles the rider's +0x374; jump + handplant
+ * together sets 0x398550 = 8, which switches every detector off for 8 frames.
+ * A non-zero byte 0x367A98 keeps it off.
+ *
+ * For testing full rides: F7 (live.c) or RECOMP_BOOST_CHEAT=1 turns it on
+ * for player 1 and keeps it on through every event until F7 again (or the
+ * game's own off combo). The game's own code entry is logged too.
  */
 extern void sub_0013FD20_gen(void);
 extern uint32_t ssx3_RiderObj(int i);        /* game_state.c */
