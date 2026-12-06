@@ -20,6 +20,7 @@ extern void xbox_FramebufferOsd(const char *text);
 extern int ssx3_LiveHdTextures(int on);              /* src/vk/vkr_backend.c */
 extern int ssx3_LiveHdTexturesOn(void);
 extern void ssx3_LiveShadows(int on);
+extern int ssx3_LiveShadowsOn(void);
 extern float ssx3_LiveDrawDistNext(void);            /* ssx3_overrides.c */
 extern int ssx3_BoostCheatToggle(void);              /* ssx3_overrides.c */
 extern int ssx3_AutopilotToggle(void);               /* autopilot.c */
@@ -41,7 +42,6 @@ static void say(const char *what, const char *key)
 
 void ssx3_LiveKeysPoll(void)
 {
-    static int shadows = 1;
     int k;
     for (k = xbox_FramebufferKeyPresses(VK_F4); k > 0; k--)
         say(ssx3_LiveHdTextures(!ssx3_LiveHdTexturesOn()) ? "HD textures on" : "HD textures off", "F4");
@@ -51,7 +51,7 @@ void ssx3_LiveKeysPoll(void)
             : "draw distance Maximum 2x", "F5");
     }
     for (k = xbox_FramebufferKeyPresses(VK_F6); k > 0; k--) {
-        shadows = !shadows;
+        int shadows = !ssx3_LiveShadowsOn();
         ssx3_LiveShadows(shadows);
         say(shadows ? "rider shadows on" : "rider shadows off", "F6");
     }

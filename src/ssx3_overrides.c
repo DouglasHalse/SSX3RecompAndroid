@@ -284,6 +284,14 @@ float ssx3_LiveDrawDistNext(void)
     return s_dd_mul;
 }
 
+/* The settings menu (settings_menu.c): set it outright. */
+void ssx3_LiveDrawDistSet(float mul)
+{
+    dd_init();
+    s_dd_mul = mul;
+    s_dd_eff = s_dd_mul < 1.0f ? s_dd_mul : 1.0f;
+}
+
 void sub_001EAB40(void)
 {
     float mul;
@@ -2881,6 +2889,12 @@ int ssx3_BoostCheatToggle(void)
     if (!on)
         InterlockedExchange(&s_cheat_off_req, 1);
     return on;
+}
+
+/* The setting (kept on through every event), for the settings menu. */
+int ssx3_BoostCheatKept(void)
+{
+    return cheat_keep();
 }
 
 int ssx3_BoostCheatOn(void)

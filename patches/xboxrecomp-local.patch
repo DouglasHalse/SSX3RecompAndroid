@@ -368,7 +368,7 @@ index 59eafd1..b089fc5 100644
  /* The pad the held keys make, through the one map, resolved by the mapping
   * rules (input_map.h). Moves the packet number on every call, as the title
 diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
-index 5175387..b7fbf0c 100644
+index 5175387..20638f5 100644
 --- a/src/input/xinput_device.c
 +++ b/src/input/xinput_device.c
 @@ -13,8 +13,257 @@
@@ -638,7 +638,28 @@ index 5175387..b7fbf0c 100644
          return;
      pState->Gamepad.wButtons |= kb.Gamepad.wButtons;
      for (i = 0; i < 8; i++)
-@@ -73,13 +322,13 @@ void xbox_InputInit(void)
+@@ -48,6 +297,20 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
+     pState->dwPacketNumber = kb.dwPacketNumber;
+ }
+ 
++/* xbox_InputSetBlocked: while a host-side menu is open (a title's settings
++ * overlay) the guest sees every pad at rest; the menu reads the devices
++ * itself. Pad injections (xbox_PadInject / xbox_PadAuto) are not affected.
++ * The backends' xbox_InputGetState is renamed here and wrapped at the end. */
++static volatile int s_input_blocked;
++
++void xbox_InputSetBlocked(int on)
++{
++    s_input_blocked = on != 0;
++}
++
++#define xbox_InputGetState input_get_state_impl
++DWORD input_get_state_impl(DWORD dwPort, XBOX_INPUT_STATE *pState);
++
+ /* ======================================================================== */
+ #if defined(_WIN32)
+ /* ====================  XInput backend  ================================== */
+@@ -73,13 +336,13 @@ void xbox_InputInit(void)
  
  DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  {
@@ -654,7 +675,7 @@ index 5175387..b7fbf0c 100644
      if (result != ERROR_SUCCESS) {
          g_controller_connected[dwPort] = FALSE;
          if (dwPort == 0) {
-@@ -87,7 +336,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -87,7 +350,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
               * playable with no controller plugged in. */
              int kb;
              memset(pState, 0, sizeof *pState);
@@ -663,7 +684,7 @@ index 5175387..b7fbf0c 100644
              if (mkb_merge(dwPort, pState))
                  g_controller_connected[dwPort] = TRUE;
              if (kb || mkb_enabled())
-@@ -101,27 +350,27 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -101,27 +364,27 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  
      memset(pState, 0, sizeof(XBOX_INPUT_STATE));
      pState->dwPacketNumber = xi_state.dwPacketNumber;
@@ -712,7 +733,7 @@ index 5175387..b7fbf0c 100644
  
      if (dwPort == 0)
          keyboard_merge(pState);
-@@ -140,6 +389,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
+@@ -140,6 +403,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
  
      if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
          return ERROR_DEVICE_NOT_CONNECTED;
@@ -721,7 +742,7 @@ index 5175387..b7fbf0c 100644
  
      xi_vib.wLeftMotorSpeed = pVibration->wLeftMotorSpeed;
      xi_vib.wRightMotorSpeed = pVibration->wRightMotorSpeed;
-@@ -175,7 +426,86 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+@@ -175,7 +440,86 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
  /* ====================  SDL2 GameController backend  ===================== */
  /* ======================================================================== */
  
@@ -808,7 +829,7 @@ index 5175387..b7fbf0c 100644
  
  static SDL_GameController *g_pads[XBOX_MAX_CONTROLLERS];
  static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS];
-@@ -297,10 +627,10 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -297,10 +641,10 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  
      update_controllers();
      SDL_LockJoysticks();
@@ -821,7 +842,7 @@ index 5175387..b7fbf0c 100644
              return ERROR_SUCCESS;
          return ERROR_DEVICE_NOT_CONNECTED;
      }
-@@ -308,44 +638,31 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -308,44 +652,31 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
      memset(pState, 0, sizeof(XBOX_INPUT_STATE));
      pState->dwPacketNumber = ++g_packet[dwPort];
  
@@ -891,6 +912,32 @@ index 5175387..b7fbf0c 100644
      SDL_UnlockJoysticks();
  
      if (dwPort == 0)
+@@ -409,3 +740,12 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+ }
+ 
+ #endif /* _WIN32 */
++
++#undef xbox_InputGetState
++DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
++{
++    DWORD r = input_get_state_impl(dwPort, pState);
++    if (r == ERROR_SUCCESS && s_input_blocked && pState)
++        memset(&pState->Gamepad, 0, sizeof pState->Gamepad);
++    return r;
++}
+diff --git a/src/input/xinput_xbox.h b/src/input/xinput_xbox.h
+index 260fa3f..024fe4a 100644
+--- a/src/input/xinput_xbox.h
++++ b/src/input/xinput_xbox.h
+@@ -93,6 +93,8 @@ void xbox_InputInit(void);
+  * Port: 0-3 (Xbox controller ports)
+  */
+ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState);
++/* While on, every pad reads at rest (a host menu has the input). */
++void xbox_InputSetBlocked(int on);
+ 
+ /**
+  * Set controller vibration.
 diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
 index 84634eb..94921a8 100644
 --- a/src/kernel/CMakeLists.txt
@@ -5408,7 +5455,7 @@ index 0000000..165eab0
 +    return s_lut_serial;
 +}
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index cee70c0..03b8cf9 100644
+index cee70c0..ad95ed2 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
 @@ -23,6 +23,8 @@
@@ -5504,7 +5551,7 @@ index cee70c0..03b8cf9 100644
  
  /* Title bar, the way ps3recomp's window shows it. Written by the flip,
   * read once a second by the window thread; a torn read shows one stale
-@@ -235,15 +307,96 @@ void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
+@@ -235,15 +307,100 @@ void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
          s_title[i] = 0;
  }
  
@@ -5599,14 +5646,31 @@ index cee70c0..03b8cf9 100644
   * (DXGI's own Alt+Enter, exclusive mode at the frame's 640x480, is off --
 - * gpu_present.c; both presenters letterbox to any size.) */
 + * gpu_present.c; the presenter letterboxes to any size.) */
++static volatile int s_fullscreen;       /* xbox_FramebufferIsFullscreen */
++static HWND s_fb_hwnd;                  /* for requests from other threads */
++#define WM_FB_REQUEST (WM_APP + 0x51)   /* wParam 1: fullscreen on/off (lParam) */
++
  static void fb_toggle_fullscreen(HWND h)
  {
      static int full;
-@@ -267,15 +420,170 @@ static void fb_toggle_fullscreen(HWND h)
+@@ -267,36 +424,313 @@ static void fb_toggle_fullscreen(HWND h)
                       saved.bottom - saved.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW);
          full = 0;
      }
++    s_fullscreen = full;
 +    fprintf(stderr, "[FBWIN] fullscreen %s\n", full ? "on" : "off");
++}
++
++/* From any thread: the window thread switches (WM_FB_REQUEST). */
++void xbox_FramebufferSetFullscreen(int on)
++{
++    if (s_fb_hwnd && (on != 0) != (s_fullscreen != 0))
++        PostMessageA(s_fb_hwnd, WM_FB_REQUEST, 1, on);
++}
++
++int xbox_FramebufferIsFullscreen(void)
++{
++    return s_fullscreen;
 +}
 +
 +/* FPS overlay (F3, or RECOMP_FPS_OVERLAY=1 to start with it on): drawn
@@ -5639,6 +5703,13 @@ index cee70c0..03b8cf9 100644
 +    InterlockedExchange(&s_overlay, !s_overlay);
 +}
 +
++void xbox_FramebufferSetFpsOverlay(int on)
++{
++    InterlockedExchange(&s_overlay, on != 0);
++}
++
++int xbox_FramebufferFpsOverlayOn(void);
++
 +static int fps_overlay_on(void)
 +{
 +    if (s_overlay < 0) {
@@ -5646,6 +5717,11 @@ index cee70c0..03b8cf9 100644
 +        s_overlay = e && *e && *e != '0';
 +    }
 +    return s_overlay > 0;
++}
++
++int xbox_FramebufferFpsOverlayOn(void)
++{
++    return fps_overlay_on();
 +}
 +
 +/* 5x7 glyphs, one byte per row, bit 4 = leftmost column. */
@@ -5674,7 +5750,11 @@ index cee70c0..03b8cf9 100644
 +        {'.', {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}}, {':', {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00}},
 +        {'-', {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}}, {'/', {0x01,0x01,0x02,0x04,0x08,0x10,0x10}},
 +        {'(', {0x02,0x04,0x08,0x08,0x08,0x04,0x02}}, {')', {0x08,0x04,0x02,0x02,0x02,0x04,0x08}},
-+        {'%', {0x18,0x19,0x02,0x04,0x08,0x13,0x03}}};
++        {'%', {0x18,0x19,0x02,0x04,0x08,0x13,0x03}}, {'>', {0x08,0x04,0x02,0x01,0x02,0x04,0x08}},
++        {'<', {0x02,0x04,0x08,0x10,0x08,0x04,0x02}}, {'+', {0x00,0x04,0x04,0x1F,0x04,0x04,0x00}},
++        {',', {0x00,0x00,0x00,0x00,0x0C,0x04,0x08}}, {'=', {0x00,0x00,0x1F,0x00,0x1F,0x00,0x00}},
++        {'\'', {0x04,0x04,0x08,0x00,0x00,0x00,0x00}}, {'!', {0x04,0x04,0x04,0x04,0x04,0x00,0x04}},
++        {'?', {0x0E,0x11,0x01,0x02,0x04,0x00,0x04}}, {'&', {0x0C,0x12,0x14,0x08,0x15,0x12,0x0D}}};
 +    size_t i;
 +    if (ch >= '0' && ch <= '9')
 +        return g_digits[ch - '0'];
@@ -5722,6 +5802,95 @@ index cee70c0..03b8cf9 100644
 +{
 +    snprintf(s_osd_text, sizeof s_osd_text, "%s", text ? text : "");
 +    InterlockedExchange(&s_osd_until, (LONG)GetTickCount() + 3000);
++}
++
++/* xbox_FramebufferMenu: a menu over the frame (a title's settings menu).
++ * Lines separated by '\n'; the first is the title; a line starting with
++ * '>' is the selected one (drawn highlighted, without the '>'). NULL or ""
++ * takes it away. */
++static char s_menu_text[2048];
++static volatile LONG s_menu_on;
++static SRWLOCK s_menu_lock = SRWLOCK_INIT;
++
++void xbox_FramebufferMenu(const char *text)
++{
++    AcquireSRWLockExclusive(&s_menu_lock);
++    snprintf(s_menu_text, sizeof s_menu_text, "%s", text ? text : "");
++    ReleaseSRWLockExclusive(&s_menu_lock);
++    InterlockedExchange(&s_menu_on, text && *text);
++}
++
++static void menu_text_at(uint32_t *px, uint32_t w, uint32_t h, const char *t, int len,
++                         int x0, int y0, int sc, uint32_t color)
++{
++    int i, r, cx, x, y;
++    for (i = 0; i < len; i++) {
++        const unsigned char *g = glyph(t[i]);
++        int gx = x0 + i * 6 * sc;
++        if (!g)
++            continue;
++        for (r = 0; r < 7; r++)
++            for (cx = 0; cx < 5; cx++)
++                if (g[r] & (0x10 >> cx))
++                    for (y = y0 + r * sc; y < y0 + (r + 1) * sc && y < (int)h; y++)
++                        for (x = gx + cx * sc; x < gx + (cx + 1) * sc && x < (int)w; x++)
++                            if (x >= 0 && y >= 0)
++                                px[(size_t)y * w + x] = color;
++    }
++}
++
++static void menu_draw(uint32_t *px, uint32_t w, uint32_t h)
++{
++    char text[2048];
++    const char *lines[64];
++    int lens[64], n = 0, maxlen = 0, sc, lh, bw, bh, bx, by, i, x, y;
++    char *p;
++    if (!s_menu_on || !px || w < 160 || h < 120)
++        return;
++    AcquireSRWLockShared(&s_menu_lock);
++    memcpy(text, s_menu_text, sizeof text);
++    ReleaseSRWLockShared(&s_menu_lock);
++    text[sizeof text - 1] = 0;
++    for (p = text; *p && n < 64; ) {
++        char *e = strchr(p, '\n');
++        if (e) *e = 0;
++        lines[n] = p;
++        lens[n] = (int)strlen(p);
++        if (lens[n] > maxlen) maxlen = lens[n];
++        n++;
++        if (!e) break;
++        p = e + 1;
++    }
++    if (!n)
++        return;
++    sc = (int)(h / 300u);
++    if (sc < 2) sc = 2;
++    while (sc > 1 && ((maxlen + 4) * 6 * sc > (int)w || (n + 2) * 11 * sc > (int)h))
++        sc--;
++    lh = 11 * sc;
++    bw = (maxlen + 4) * 6 * sc;
++    bh = (n + 1) * lh + lh / 2;
++    bx = ((int)w - bw) / 2; by = ((int)h - bh) / 2;
++    if (bx < 0) bx = 0;
++    if (by < 0) by = 0;
++    for (y = by; y < by + bh && y < (int)h; y++)            /* darkened panel */
++        for (x = bx; x < bx + bw && x < (int)w; x++) {
++            uint32_t q = px[(size_t)y * w + x];
++            px[(size_t)y * w + x] = ((q >> 4) & 0x0F0F0F) + 0x0E121A;
++        }
++    for (i = 0; i < n; i++) {
++        int sel = lines[i][0] == '>';
++        const char *t = lines[i] + sel;
++        int len = lens[i] - sel, ty = by + lh / 2 + i * lh + (i ? lh / 2 : 0);
++        uint32_t col = i == 0 ? 0x80D0FF : 0xE8E8E8;
++        if (sel) {
++            for (y = ty - sc * 2; y < ty + 9 * sc && y < (int)h; y++)
++                for (x = bx + sc * 3; x < bx + bw - sc * 3 && x < (int)w; x++)
++                    px[(size_t)y * w + x] = 0x24507A;
++            col = 0xFFE060;
++        }
++        menu_text_at(px, w, h, t, len, bx + 2 * 6 * sc, ty, sc, col);
++    }
 +}
 +
 +static void fps_overlay_draw(uint32_t *px, uint32_t w, uint32_t h)
@@ -5775,7 +5944,12 @@ index cee70c0..03b8cf9 100644
          return 0;
      }
      if (m == WM_SYSKEYDOWN && w == VK_RETURN)
-@@ -283,20 +591,19 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+         return 0;                       /* auto-repeat of Alt+Enter */
++    if (m == WM_FB_REQUEST) {
++        if (w == 1 && (l != 0) != (s_fullscreen != 0))
++            fb_toggle_fullscreen(h);
++        return 0;
++    }
      switch (m) {
      case WM_CLOSE:
      case WM_DESTROY:
@@ -5804,7 +5978,7 @@ index cee70c0..03b8cf9 100644
              TerminateProcess(GetCurrentProcess(), 0);
          }
          return 0;
-@@ -368,7 +675,12 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -368,7 +802,12 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
      /* Alt-tabbing away with a key held would leave it held for ever. */
      case WM_KILLFOCUS:
          xbox_InputKeysClear();
@@ -5817,7 +5991,7 @@ index cee70c0..03b8cf9 100644
      }
      return DefWindowProcA(h, m, w, l);
  }
-@@ -415,32 +727,55 @@ static void fb_convert(const uint8_t *src, uint32_t bpp)
+@@ -415,32 +854,55 @@ static void fb_convert(const uint8_t *src, uint32_t bpp)
   * A black window is ambiguous: it means either that the read path is wrong or
   * that the title really did render black. Dumping the same converted pixels
   * the window draws settles which, and does it without a screenshot. */
@@ -5881,7 +6055,7 @@ index cee70c0..03b8cf9 100644
              line[x * 3 + 0] = (uint8_t)(src[x] & 0xFF);
              line[x * 3 + 1] = (uint8_t)((src[x] >> 8) & 0xFF);
              line[x * 3 + 2] = (uint8_t)((src[x] >> 16) & 0xFF);
-@@ -448,13 +783,138 @@ int xbox_FramebufferDumpBmp(const char *path)
+@@ -448,13 +910,138 @@ int xbox_FramebufferDumpBmp(const char *path)
          fwrite(line, 1, row, f);
      }
      free(line);
@@ -6023,7 +6197,7 @@ index cee70c0..03b8cf9 100644
   * presenter; the borders are cleared when the size changes. */
  static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
  {
-@@ -511,23 +971,34 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -511,23 +1098,34 @@ static DWORD WINAPI fb_thread(LPVOID unused)
          RegisterClassA(&wc);
      }
      {
@@ -6069,16 +6243,18 @@ index cee70c0..03b8cf9 100644
                  break;
          }
          hwnd = CreateWindowExA(0, "XboxRecompFramebuffer", "Xbox Recomp - Framebuffer",
-@@ -543,6 +1014,8 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -542,7 +1140,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+         return 0;
      }
      hdc = GetDC(hwnd);
++    s_fb_hwnd = hwnd;
      {
 +        /* RECOMP_FULLSCREEN=1: start in borderless fullscreen (F11 /
 +         * Alt+Enter still toggle) -- the launcher's "Fullscreen" box. */
          const char *fs = getenv("RECOMP_FULLSCREEN");
          if (fs && *fs && *fs != '0')
              fb_toggle_fullscreen(hwnd);
-@@ -564,6 +1037,8 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -564,6 +1165,8 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              s_fb_width, s_fb_height);
      if (gpu_present_enabled())
          gpu_present_init(hwnd, s_fb_width, s_fb_height);
@@ -6087,7 +6263,7 @@ index cee70c0..03b8cf9 100644
  
      while (InterlockedCompareExchange(&s_fb_running, 1, 1)) {
          MSG msg;
-@@ -572,23 +1047,71 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -572,23 +1175,73 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              TranslateMessage(&msg);
              DispatchMessageA(&msg);
          }
@@ -6114,6 +6290,7 @@ index cee70c0..03b8cf9 100644
 +                LONG k = s_hi_front;
 +                double tw0 = pres_now_ms(), tw1;
 +                fps_overlay_draw(s_hi[k], s_hi_w[k], s_hi_h[k]);
++                menu_draw(s_hi[k], s_hi_w[k], s_hi_h[k]);
 +                if (s_seq_want)
 +                    seq_frame(s_hi[k], s_hi_w[k], s_hi_h[k]);
 +                tw1 = pres_now_ms();
@@ -6141,6 +6318,7 @@ index cee70c0..03b8cf9 100644
 +            xbox_FramebufferApplyGamma(s_rgb, (size_t)s_fb_width * s_fb_height);
 +            if (gpu_present_active()) {
 +                fps_overlay_draw(s_rgb, s_fb_width, s_fb_height);
++                menu_draw(s_rgb, s_fb_width, s_fb_height);
 +                if (!gpu_present_frame_size(s_rgb, s_fb_width, s_fb_height))  /* vsync-paced, unless occluded */
 +                    Sleep(16);
 +            }
@@ -6166,7 +6344,7 @@ index cee70c0..03b8cf9 100644
          {
              /* One dump a few seconds in, so the title has had time to render
               * something rather than catching the first blank frame.
-@@ -619,6 +1142,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -619,6 +1272,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              if (now - t0 >= 1000) {
                  LONG f = s_flips;
                  wchar_t tb[128];
@@ -6177,7 +6355,7 @@ index cee70c0..03b8cf9 100644
                  _snwprintf(tb, 127, L"%ls | FPS: %.1f | draws: %ld", s_title,
                             t0 ? (f - f0) * 1000.0 / (now - t0) : 0.0,
                             (long)s_frame_draws);
-@@ -627,8 +1154,9 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -627,8 +1284,9 @@ static DWORD WINAPI fb_thread(LPVOID unused)
                  t0 = now; f0 = f;
              }
          }
@@ -6190,10 +6368,10 @@ index cee70c0..03b8cf9 100644
  
      gpu_present_shutdown();
 diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
-index b9b8c3e..1a9ecb4 100644
+index b9b8c3e..52d01e2 100644
 --- a/src/video/fb_present_sdl.c
 +++ b/src/video/fb_present_sdl.c
-@@ -1,466 +1,493 @@
+@@ -1,466 +1,501 @@
  /**
 - * Show the guest framebuffer in a window: the POSIX half of fb_present.c.
 - *
@@ -6754,17 +6932,7 @@ index b9b8c3e..1a9ecb4 100644
 -        fprintf(stderr, "  [FBWIN] SDL video unavailable (%s); running headless\n",
 -                SDL_GetError());
 -        return guest_main();
-+    SDL_Texture *tex, *hi_tex = NULL;
-+    uint32_t *hi_rgb = NULL, hi_w = 0, hi_h = 0;
-+    double t0 = 0;
-+    int f0 = 0;
-+
-+    (void)unused;
-+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
-+        fprintf(stderr, "  [FBWIN] SDL video init failed: %s\n", SDL_GetError());
-+        s_fb_running = 0;
-+        return NULL;
-     }
+-    }
 -    /* Honor the same fullscreen environment setting as the Windows presenter. */
 -    Uint32 window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 -    if (env_on("RECOMP_FULLSCREEN"))
@@ -6791,11 +6959,37 @@ index b9b8c3e..1a9ecb4 100644
 -            fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u, SDL %s renderer,"
 -                    " vsync %s); guest runs on a pthread\n",
 -                    FB_W, FB_H, ri.name, vsync ? "on" : "off");
--    }
++    SDL_Texture *tex, *hi_tex = NULL;
++    uint32_t *hi_rgb = NULL, hi_w = 0, hi_h = 0;
++    double t0 = 0;
++    int f0 = 0;
++
++    (void)unused;
++    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
++        fprintf(stderr, "  [FBWIN] SDL video init failed: %s\n", SDL_GetError());
++        s_fb_running = 0;
++        return NULL;
+     }
 -
 -    s_guest_done_event = SDL_RegisterEvents(2);
 -    if (s_guest_done_event == (Uint32)-1) {
 -        fprintf(stderr, "  [FBWIN] SDL_RegisterEvents failed; running headless\n");
+-        SDL_DestroyRenderer(ren);
+-        SDL_DestroyWindow(win);
+-        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
+-        return guest_main();
+-    }
+-    s_frame_event = s_guest_done_event + 1;
+-    s_guest_main = guest_main;
+-    /* This thread pumps SDL events from here on, which also updates the
+-     * game controllers; the input layer then only reads them. */
+-    xbox_InputSetMainPump(1);
+-    xbox_InputSdlInit();
+-    s_running = 1;
+-    if (!start_guest()) {
+-        fprintf(stderr, "  [FBWIN] cannot start the guest thread; running headless\n");
+-        s_running = 0;
+-        xbox_InputSetMainPump(0);
 -        SDL_DestroyRenderer(ren);
 -        SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
@@ -6813,22 +7007,6 @@ index b9b8c3e..1a9ecb4 100644
 +        s_fb_running = 0;
 +        return NULL;
      }
--    s_frame_event = s_guest_done_event + 1;
--    s_guest_main = guest_main;
--    /* This thread pumps SDL events from here on, which also updates the
--     * game controllers; the input layer then only reads them. */
--    xbox_InputSetMainPump(1);
--    xbox_InputSdlInit();
--    s_running = 1;
--    if (!start_guest()) {
--        fprintf(stderr, "  [FBWIN] cannot start the guest thread; running headless\n");
--        s_running = 0;
--        xbox_InputSetMainPump(0);
--        SDL_DestroyRenderer(ren);
--        SDL_DestroyWindow(win);
--        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
--        return guest_main();
--    }
 -
 -    while (!quit && !guest_done) {
 -        SDL_Event ev;
@@ -7044,14 +7222,9 @@ index b9b8c3e..1a9ecb4 100644
      SDL_DestroyWindow(win);
 -    if (!xbox_InputAnyOpen())
 -        SDL_Quit();
--    else
--        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
--    if (quit)
--        exit(0);
--    return s_guest_rc;
 +    return NULL;
- }
- 
++}
++
 +void xbox_FramebufferWindowStart(void)
 +{
 +    pthread_t th;
@@ -7062,9 +7235,21 @@ index b9b8c3e..1a9ecb4 100644
 +        return;
 +    if (pthread_create(&th, NULL, fb_thread, NULL) == 0)
 +        pthread_detach(th);
-+    else
+     else
+-        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
+-    if (quit)
+-        exit(0);
+-    return s_guest_rc;
 +        s_fb_running = 0;
-+}
+ }
++/* The menu overlay, FPS counter and fullscreen requests: Windows window
++ * only for now. */
++void xbox_FramebufferMenu(const char *text) { (void)text; }
++void xbox_FramebufferSetFpsOverlay(int on) { (void)on; }
++int  xbox_FramebufferFpsOverlayOn(void) { return 0; }
++void xbox_FramebufferSetFullscreen(int on) { (void)on; }
++int  xbox_FramebufferIsFullscreen(void) { return 0; }
+ 
  #endif /* !_WIN32 */
 +
 +/* No overlay in this presenter: the message goes to the log. */
@@ -7725,10 +7910,10 @@ index 4e14e91..8891786 100644
  #endif
  #endif
 diff --git a/src/video/video_player.h b/src/video/video_player.h
-index a5b912c..e465c00 100644
+index a5b912c..9089e1d 100644
 --- a/src/video/video_player.h
 +++ b/src/video/video_player.h
-@@ -63,10 +63,21 @@ void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
+@@ -63,10 +63,29 @@ void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
  /* Rows per displayed row: 2 for a 2x2 anti-aliased surface, else 1. */
  void xbox_FramebufferWindowSetAA(uint32_t sy);
  int  xbox_FramebufferDumpBmp(const char *path);
@@ -7740,6 +7925,14 @@ index a5b912c..e465c00 100644
 +void xbox_FramebufferSnapshot(const char *path);
 +/* A short message on screen for ~3 s (a setting changed with a key). */
 +void xbox_FramebufferOsd(const char *text);
++/* A menu drawn over the frame: lines separated by '\n', the first is the
++ * title, one starting with '>' is highlighted; NULL or "" removes it. */
++void xbox_FramebufferMenu(const char *text);
++/* The FPS counter (F3) and borderless fullscreen (F11), from any thread. */
++void xbox_FramebufferSetFpsOverlay(int on);
++int  xbox_FramebufferFpsOverlayOn(void);
++void xbox_FramebufferSetFullscreen(int on);
++int  xbox_FramebufferIsFullscreen(void);
  /* Title bar: "<XBE title> | FPS: n | draws: n". The name is the certificate's
   * UTF-16 title (40 chars max); the stats come from each flip. */
  void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars);

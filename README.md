@@ -171,6 +171,20 @@ can also be edited by hand (`keys.example.ini` lists the names).
 | F12 | Mark a problem in the log | F4 | HD textures on/off |
 | F5 | Draw distance Normal / Far / Maximum | F6 | Rider shadows on/off |
 | F7 | Boost cheat on/off | F8 | Autopilot on/off |
+| F1 | Settings menu | Back + Start | Settings menu (controller) |
+
+**Settings menu (F1, or Back + Start on a controller).** The launcher's
+settings that can change while playing, on an overlay over the game:
+resolution, anti-aliasing, texture filtering, draw distance, rider shadows,
+HD textures, motion blur, CRT filter, modern camera, HUD at the screen
+edges, FPS counter, fullscreen, log detail, boost cheat and autopilot. Up /
+Down picks a line, Left / Right (or Enter / A) changes it, Esc / B or F1
+closes it; opening it during a race pauses the game. Shadow quality and
+audio output are listed too but take effect from the next start. **Save as
+launcher defaults** writes the choices to `launcher.ini`, so the launcher
+starts with them next time. Windows only for now.
+
+<img src="docs/screenshots/54-settings-menu-16x9.jpg" width="760" alt="The in-game settings menu over a paused race">
 
 F4-F6 change the setting until the game is closed, show it on screen and
 write it to the log. F12 and F4-F8 also work on Linux (without the

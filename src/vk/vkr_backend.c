@@ -998,14 +998,23 @@ static double   s_hud_trace_t;
 /* The layout runs in widescreen in game; with a menu up its pieces are still
  * recorded (so the first frame after the menu closes knows its elements) but
  * nothing moves. */
+static volatile int s_hud_edges = -1;   /* RECOMP_HUD_EDGES; the settings menu */
+
+static int hud_edges_setting(void)
+{
+    if (s_hud_edges < 0) {
+        const char *e = getenv("RECOMP_HUD_EDGES");
+        s_hud_edges = !(e && *e == '0');
+    }
+    return s_hud_edges;
+}
+
+void ssx3_LiveHudEdges(int on) { hud_edges_setting(); s_hud_edges = on != 0; }
+int ssx3_LiveHudEdgesOn(void) { return hud_edges_setting(); }
+
 static int hud_edges_on(void)
 {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_HUD_EDGES");
-        on = !(e && *e == '0');
-    }
-    return on && ssx3_WidescreenNow();
+    return hud_edges_setting() && ssx3_WidescreenNow();
 }
 
 static int hud_near(const HudBox *a, const HudBox *b, float dx)
@@ -1849,6 +1858,35 @@ int ssx3_LiveShadowsOn(void)
     return !s_no_shadows;
 }
 
+/* The in-game settings menu (src/settings_menu.c): render settings, handed
+ * over here from its thread and applied on the render thread at the next
+ * flip (live_apply), where the target may be rebuilt. -1 = no change. */
+static volatile LONG s_live_pending;
+static volatile LONG s_live_val[5] = {-1, -1, -1, -1, -1};   /* height, msaa, aniso, mblur x100, crt */
+
+void ssx3_LiveRender(int what, int value)
+{
+    if (what < 0 || what >= 5)
+        return;
+    InterlockedExchange(&s_live_val[what], value);
+    InterlockedExchange(&s_live_pending, 1);
+}
+
+static void live_apply(void)
+{
+    LONG v;
+    int rebuild = 0;
+    if (!s_vk || !InterlockedExchange(&s_live_pending, 0))
+        return;
+    if ((v = InterlockedExchange(&s_live_val[0], -1)) >= 0) rebuild |= vkr_live_height(s_vk, (uint32_t)v);
+    if ((v = InterlockedExchange(&s_live_val[1], -1)) >= 0) rebuild |= vkr_live_msaa(s_vk, (int)v);
+    if ((v = InterlockedExchange(&s_live_val[2], -1)) >= 0) vkr_live_aniso(s_vk, (float)v);
+    if ((v = InterlockedExchange(&s_live_val[3], -1)) >= 0) rebuild |= vkr_live_mblur(s_vk, (float)v / 100.0f);
+    if ((v = InterlockedExchange(&s_live_val[4], -1)) >= 0) rebuild |= vkr_live_crt(s_vk, (int)v);
+    if (rebuild && s_w && !vkr_set_target(s_vk, s_w, s_h, (float)s_zmax))
+        s_w = s_h = 0;      /* rebuilt at the next draw */
+}
+
 /* for the player mark's state line: 0 without a renderer */
 int ssx3_RenderInfo(uint32_t *w, uint32_t *h, uint32_t *msaa, uint64_t *tex_bytes)
 {
@@ -2394,6 +2432,7 @@ static void be_flip(const Nv2aTarget *t)
     s_cam.valid = 0;
     s_scene_sent = s_scene_ran = 0;
     follow_window();
+    live_apply();
 }
 
 static const Nv2aExecBackend s_backend = {be_draw, be_clear, be_flip, be_draw_vsh};

@@ -75,6 +75,12 @@ static int trace_asked(void)
     return 0;
 }
 
+/* The settings menu: a new threshold from now on. */
+void log_set_level(int level)
+{
+    s_level = level;
+}
+
 int log_level(void)
 {
     if (s_level < 0)

@@ -65,6 +65,7 @@ In this repo:
 | `src/main.c` | Host entry (from the template). Fills in SSX 3's entry point, registers the D3D fence mirror, sets the runtime env defaults SSX 3 needs (see below), starts the thread dumper. |
 | `src/ssx3_overrides.c` | Hand-written replacements for generated functions (`--exclude-manual` skips their bodies) + bring-up tracing wrappers. |
 | `src/recomp_manual.c` | Template file; `recomp_lookup_manual` routes indirect calls to `ssx3_lookup_trace`. Do not use its `extern uint32_t g_eax` — see gotchas. |
+| `src/settings_menu.c` | In-game settings menu (F1 / Back+Start, 2026-12-06): the launcher's runtime-changeable settings on a toolkit overlay (`xbox_FramebufferMenu`). Render settings go through `ssx3_LiveRender` (vkr_backend.c) and are applied at the next flip (`vkr_live_*` in vkr.c; resolution/MSAA/motion blur/CRT rebuild the target). Game input is blocked while open (toolkit `xbox_InputSetBlocked`; pad injects still pass) and a running race is paused with an injected Start. "Save as launcher defaults" writes `launcher.ini` next to the exe. Shadow quality (offscreen targets keyed by size) and audio output are next-start only. Test: `live.ps1 key -Key 0x70` opens it; scripted runs need `RECOMP_KEYBOARD=1` for keys to reach the game. |
 | `src/thread_dump.c` | `RECOMP_THREAD_DUMP_SECS=N`: native stack + guest registers of every thread. |
 | `tools/build.bat` | MSVC + Ninja release build (Windows), `[jobs]` arg, default 16. |
 | `tools/run.ps1` | Run with stdout/stderr capture, timeout kill, `-Watchdog N`, `-ThreadDump N`, `-Env @{...}`. |

@@ -24,6 +24,7 @@ void log_msg(int level, const char *cat, const char *fmt, ...)
     ;
 
 int log_level(void);                 /* the threshold (RECOMP_LOG_LEVEL) */
+void log_set_level(int level);       /* change it while running (settings menu) */
 int log_enabled(int level);          /* would log_msg at this level be kept? */
 const char *log_level_name(int level);
 int log_parse_level(const char *s, int dflt);

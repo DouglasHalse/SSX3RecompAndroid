@@ -138,7 +138,7 @@ struct VkrContext {
     pthread_cond_t pj_cond;
     struct PipeEntry *pj_head, *pj_tail;
     int pj_started, pj_quit, pj_done;
-    struct SamplerEntry { uint32_t key; VkSampler s; } samplers[16];
+    struct SamplerEntry { uint32_t key; VkSampler s; } samplers[64];
     int nsamplers;
 
     VkrTex *white;                  /* 1x1 fallback for unbound stages */
@@ -147,6 +147,8 @@ struct VkrContext {
     uint64_t tex_bytes;
     int bc7;                        /* BC7 sampling: -1 not asked yet */
     float aniso;                    /* RECOMP_ANISO: max anisotropy, 0 = off */
+    float aniso_max;                /* the device's limit; 0 = no anisotropic filtering */
+    VkSampleCountFlags samples_ok;  /* MSAA counts colour + depth (+ stencil) allow */
     int tex_mips;                   /* RECOMP_TEX_MIPS: -1 not read yet */
     /* Lookup by key: open addressing over indices into texs (-1 empty),
      * a power of two at least twice ntexs. The linear search it replaces
@@ -1003,7 +1005,8 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
 
 static VkSampler get_sampler(VkrContext *c, uint32_t au, uint32_t av, int linear)
 {
-    uint32_t key = (au & 7) | (av & 7) << 3 | (uint32_t)(linear != 0) << 6;
+    uint32_t key = (au & 7) | (av & 7) << 3 | (uint32_t)(linear != 0) << 6
+                 | (uint32_t)(linear && c->aniso > 1.0f ? c->aniso : 0.0f) << 8;
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     VkSamplerAddressMode m[2];
     uint32_t a[2] = {au, av}, k;
@@ -1012,7 +1015,7 @@ static VkSampler get_sampler(VkrContext *c, uint32_t au, uint32_t av, int linear
     for (i = 0; i < c->nsamplers; i++)
         if (c->samplers[i].key == key)
             return c->samplers[i].s;
-    if (c->nsamplers == 16)
+    if (c->nsamplers == 64)
         return c->samplers[0].s;
     for (k = 0; k < 2; k++)
         switch (a[k]) {
@@ -1134,11 +1137,14 @@ VkrContext *vkr_create(void)
              * grazing angles, where plain filtering blurs a few metres ahead. */
             const char *e = getenv("RECOMP_ANISO");
             float want = e && *e ? (float)atof(e) : 16.0f;
-            if (pf.samplerAnisotropy && want > 1.0f) {
+            if (pf.samplerAnisotropy) {
+                /* enabled whatever was asked: the settings menu may turn it on */
                 en.samplerAnisotropy = VK_TRUE;
+                c->aniso_max = pp.limits.maxSamplerAnisotropy;
+            }
+            if (pf.samplerAnisotropy && want > 1.0f)
                 c->aniso = want < pp.limits.maxSamplerAnisotropy ? want
                                                                  : pp.limits.maxSamplerAnisotropy;
-            }
             fprintf(stderr, "[VKR] anisotropic filtering %s (%.0fx)\n",
                     c->aniso > 1.0f ? "on" : "off", c->aniso > 1.0f ? c->aniso : 1.0f);
         }
@@ -1221,6 +1227,7 @@ VkrContext *vkr_create(void)
         ok = pp.limits.framebufferColorSampleCounts & pp.limits.framebufferDepthSampleCounts
            & (c->has_stencil ? pp.limits.framebufferStencilSampleCounts : ~0u);
         c->samples = VK_SAMPLE_COUNT_1_BIT;
+        c->samples_ok = ok;
         for (int n = 8; n > 1; n >>= 1)
             if (want >= n && (ok & (VkSampleCountFlags)n)) {
                 c->samples = (VkSampleCountFlagBits)n;
@@ -2440,6 +2447,78 @@ void vkr_set_aspect(VkrContext *c, float aspect)
         c->scale_x = c->scale * f;
         c->squeeze2d = 1.0f / f;
     }
+}
+
+/* ---- settings changed while running (the in-game settings menu) ----------
+ * Called on the render thread between frames; a 1 return means the target
+ * has to be rebuilt (vkr_set_target) before the next draw. */
+
+/* Internal resolution as a frame height (480 = the guest's own). */
+int vkr_live_height(VkrContext *c, uint32_t height)
+{
+    float s = height >= 240 ? (float)height / 480.0f : 1.0f, f;
+    if (s < 1.0f) s = 1.0f;
+    if (s > 8.0f) s = 8.0f;
+    if (s == c->scale)
+        return 0;
+    f = c->scale > 0.0f ? c->scale_x / c->scale : 1.0f;   /* the widescreen factor stays */
+    c->scale = s;
+    c->scale_x = s * f;
+    fprintf(stderr, "[VKR] live: internal resolution x%.2f (%u lines)\n", s, (unsigned)(480.0f * s));
+    return 1;
+}
+
+/* MSAA 0/1 (off), 2, 4 or 8, at most what the device allows. */
+int vkr_live_msaa(VkrContext *c, int n)
+{
+    VkSampleCountFlagBits want = VK_SAMPLE_COUNT_1_BIT;
+    for (int k = 8; k > 1; k >>= 1)
+        if (n >= k && (c->samples_ok & (VkSampleCountFlags)k)) {
+            want = (VkSampleCountFlagBits)k;
+            break;
+        }
+    if (want == c->samples)
+        return 0;
+    c->samples = want;                  /* pipelines are keyed by it */
+    fprintf(stderr, "[VKR] live: MSAA %ux\n", (unsigned)want);
+    return 1;
+}
+
+/* Anisotropic filtering, 0/1 = off; new samplers from the next draw. */
+void vkr_live_aniso(VkrContext *c, float v)
+{
+    float a = v > 1.0f && c->aniso_max > 1.0f ? (v < c->aniso_max ? v : c->aniso_max) : 0.0f;
+    if (a != c->aniso) {
+        c->aniso = a;
+        fprintf(stderr, "[VKR] live: anisotropic filtering %s (%.0fx)\n", a > 1.0f ? "on" : "off",
+                a > 1.0f ? a : 1.0f);
+    }
+}
+
+/* Motion blur strength, 0 = off. The pass is built the first time. */
+int vkr_live_mblur(VkrContext *c, float strength)
+{
+    int was = c->scene;
+    if (strength > 0.0f && !c->sc_pipe && !make_scene(c))
+        return 0;
+    c->sc_p[0] = strength;
+    c->scene = strength > 0.0f && c->sc_pipe;
+    c->tags = c->scene && c->dual_src;
+    if (c->scene != was)
+        fprintf(stderr, "[VKR] live: motion blur %s\n", c->scene ? "on" : "off");
+    return c->scene != was;             /* its image comes with the target */
+}
+
+/* The CRT shader on or off. Built the first time. */
+int vkr_live_crt(VkrContext *c, int on)
+{
+    if (on && !c->crt_pipe && !make_crt(c))
+        return 0;
+    if ((on != 0) == (c->crt != 0))
+        return 0;
+    c->crt = on != 0;
+    fprintf(stderr, "[VKR] live: CRT %s\n", c->crt ? "on" : "off");
+    return 1;
 }
 
 uint32_t vkr_width(const VkrContext *c) { return c->w; }
