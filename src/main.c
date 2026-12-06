@@ -1069,9 +1069,51 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
+#if defined(__ANDROID__)
+    /* Bionic sends fd 2 nowhere, so every fprintf(stderr, ...) in this port and
+     * in the toolkit is discarded on device -- including the audio and thread
+     * diagnostics. Route it into the log before anything can write to it. */
+    log_pump_start();
+#endif
+
     /* The options screen's file first: everything below reads the variables
      * it sets, and the screen edits them while the game runs. */
     ssx3_SettingsLoad();
+#if defined(__ANDROID__)
+    /* recomp.cfg only exports the keys the settings table knows, so diagnostics
+     * that are not user settings need another door: KEY=VALUE lines in env.txt
+     * beside it. Dev only, read once, before anything looks at the environment. */
+    {
+        const char *f = ssx3_SettingsFile();
+        char p[512];
+        if (f && strlen(f) < sizeof p - 12) {
+            char *slash;
+            snprintf(p, sizeof p, "%s", f);
+            slash = strrchr(p, '/');
+            if (!slash) slash = strrchr(p, '\\');
+            if (slash) {
+                FILE *ef;
+                snprintf(slash + 1, sizeof p - (size_t)(slash + 1 - p), "env.txt");
+                ef = fopen(p, "r");
+                if (ef) {
+                    char line[256];
+                    while (fgets(line, sizeof line, ef)) {
+                        char *eq = strchr(line, '='), *v, *e2;
+                        if (!eq) continue;
+                        *eq = 0;
+                        v = eq + 1;
+                        e2 = v + strlen(v);
+                        while (e2 > v && (e2[-1] == '\n' || e2[-1] == '\r'))
+                            *--e2 = 0;
+                        setenv(line, v, 1);
+                    }
+                    fclose(ef);
+                }
+            }
+        }
+    }
+#endif
+
     ssx3_SettingsPageInstall();
 
     {   /* RECOMP_PROFILE=<path>: where the guest's own time goes (prof.c).

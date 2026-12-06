@@ -40,13 +40,32 @@
 
 #include "recomp/gen/recomp_types.h"
 extern void print_guest_stack(void);
+/* Bionic sends an app's stderr nowhere and log_pump_start() is Windows-only, so
+ * every line this file prints has to reach the log itself or it is lost. */
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <stdarg.h>
+static void wd_print(const char *fmt, ...)
+{
+    char b[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    __android_log_print(ANDROID_LOG_INFO, "SSX3", "%s", b);
+}
+#define WD_PRINT(...) wd_print(__VA_ARGS__)
+#else
+#define WD_PRINT(...) WD_PRINT(__VA_ARGS__)
+#endif
+
 
 #if defined(__EMSCRIPTEN__)
 /* Web: no per-thread signals or native backtraces of other threads. */
 void ssx3_ThreadDumpStart(void)
 {
     if (getenv("RECOMP_THREAD_DUMP_SECS"))
-        fprintf(stderr, "[THREADS] thread dumps are not available on the web build\n");
+        WD_PRINT("[THREADS] thread dumps are not available on the web build\n");
 }
 #else
 static volatile sig_atomic_t s_dump_done;
@@ -59,7 +78,7 @@ static void dump_handler(int sig)
 #endif
 
     (void)sig;
-    fprintf(stderr, "[THREAD %ld] eax=%08X ecx=%08X edx=%08X ebx=%08X esp=%08X esi=%08X edi=%08X\n",
+    WD_PRINT("[THREAD %ld] eax=%08X ecx=%08X edx=%08X ebx=%08X esp=%08X esi=%08X edi=%08X\n",
             (long)syscall(SYS_gettid), g_eax, g_ecx, g_edx, g_ebx, g_esp, g_esi, g_edi);
     print_guest_stack();
 #ifdef SSX3_HAVE_BACKTRACE
@@ -80,7 +99,7 @@ static void dump_all(const char *why)
     struct dirent *e;
     extern void ssx3_StreamDump(void);
 
-    fprintf(stderr, "[THREADS] ---- dump (%s) ----\n", why);
+    WD_PRINT("[THREADS] ---- dump (%s) ----\n", why);
     d = opendir("/proc/self/task");
     while (d && (e = readdir(d))) {
         long tid = atol(e->d_name);
@@ -93,19 +112,41 @@ static void dump_all(const char *why)
         while (!s_dump_done && waited++ < 100)
             usleep(10000);
         if (!s_dump_done)
-            fprintf(stderr, "[THREAD %ld] no response (blocked signals?)\n", tid);
+            WD_PRINT("[THREAD %ld] no response (blocked signals?)\n", tid);
     }
     if (d)
         closedir(d);
     ssx3_StreamDump();
-    fprintf(stderr, "[THREADS] ---- end ----\n");
+    WD_PRINT("[THREADS] ---- end ----\n");
     fflush(stderr);
+}
+
+/* A stalled DPC is the usual reason nothing moves: name it in the stall line. */
+static const char *dpc_note(void)
+{
+    static char buf[96];
+    extern int kernel_dpc_current(uint32_t *routine, double *run_ms);
+    uint32_t r = 0;
+    double run = 0;
+
+    if (!kernel_dpc_current(&r, &run))
+        return "";
+    snprintf(buf, sizeof buf, "; dpc %08X running %.0f ms", r, run);
+    return buf;
 }
 
 /* RECOMP_THREAD_DUMP_SECS=N: one dump after N s. Any time: kill -USR1 <pid>. */
 static void *dump_thread(void *arg)
 {
+    extern volatile unsigned long ssx3_JobsSubmitted, ssx3_FramesPresented;
     long secs = (long)(intptr_t)arg, t = 0;
+    const char *st = getenv("RECOMP_FRAME_STALL_SECS");
+    long stall = st ? atol(st) : 6;   /* recomp.cfg reaches this: load_env_file
+                                       * exports every KEY=VALUE in it */
+    unsigned long lj = 0, lf = 0;
+    long still = 0, pstill = 0, quiet = 0;
+
+    WD_PRINT("[THREADS] frame-stall watchdog armed at %ld s\n", stall);
 
     for (;;) {
         usleep(100000);
@@ -116,6 +157,45 @@ static void *dump_thread(void *arg)
         }
         if (secs > 0 && t == secs * 1000)
             dump_all("timer");
+
+        /* RECOMP_FRAME_STALL_SECS: dump every thread when nothing has been
+         * submitted or presented for that long. Separates a stuck guest from a
+         * stuck presenter without having to reproduce the hang by hand. */
+        if (stall > 0 && (t % 10000) == 0)
+            WD_PRINT("[THREADS] frames submitted %lu, presented %lu\n",
+                    ssx3_JobsSubmitted, ssx3_FramesPresented);
+        if (stall > 0) {
+            if (quiet > 0) {
+                quiet--;
+                lj = ssx3_JobsSubmitted; lf = ssx3_FramesPresented; still = 0; pstill = 0;
+            } else {
+                int moved_job = ssx3_JobsSubmitted != lj;
+                int moved_pres = ssx3_FramesPresented != lf;
+
+                if (!moved_job && !moved_pres) {
+                    if (++still == stall * 10 && ssx3_FramesPresented > 0) {
+                        WD_PRINT("[THREADS] no frames for %ld s (submitted %lu, presented %lu)%s\n",
+                                stall, ssx3_JobsSubmitted, ssx3_FramesPresented, dpc_note());
+                        dump_all("stalled");
+                        quiet = 300;
+                    }
+                } else if (moved_job && !moved_pres) {
+                    /* Frames handed over, none shown: the guest is still running
+                     * and the picture is frozen -- the presenter, not the game. */
+                    if (++pstill == stall * 10 && ssx3_FramesPresented > 0) {
+                        WD_PRINT("[THREADS] guest alive, nothing presented for %ld s "
+                                 "(submitted %lu, presented %lu)%s\n",
+                                 stall, ssx3_JobsSubmitted, ssx3_FramesPresented, dpc_note());
+                        dump_all("present-stalled");
+                        quiet = 300;
+                    }
+                    lj = ssx3_JobsSubmitted;
+                } else {
+                    lj = ssx3_JobsSubmitted; lf = ssx3_FramesPresented;
+                    still = 0; pstill = 0;
+                }
+            }
+        }
     }
     return NULL;
 }
@@ -299,10 +379,10 @@ void ssx3_StackOfThread(unsigned long tid, const char *why)
         ResumeThread(h);
     }
     CloseHandle(h);
-    fprintf(stderr, "[HOLDSTACK] %s %lu:", why, tid);
+    WD_PRINT("[HOLDSTACK] %s %lu:", why, tid);
     for (k = 0; k < n; k++)
-        fprintf(stderr, " 0x%llX", (unsigned long long)td_rebase(frames[k]));
-    fprintf(stderr, "\n");
+        WD_PRINT(" 0x%llX", (unsigned long long)td_rebase(frames[k]));
+    WD_PRINT("\n");
     fflush(stderr);
 }
 
@@ -369,18 +449,18 @@ static void td_dump(const char *why)
     }
     CloseHandle(snap);
 
-    fprintf(stderr, "[THREADS] %d threads (%s)\n", count, why);
+    WD_PRINT("[THREADS] %d threads (%s)\n", count, why);
     {   /* The indirect-call ring (all threads share it): what a spinning
          * interpreter or vtable loop keeps calling. Oldest first. */
         extern volatile uint32_t g_icall_trace[16];
         extern volatile uint32_t g_icall_trace_idx;
         extern volatile uint64_t g_icall_count;
         uint32_t k;
-        fprintf(stderr, "  [ICALLS] count=%llu recent:",
+        WD_PRINT("  [ICALLS] count=%llu recent:",
                 (unsigned long long)g_icall_count);
         for (k = 0; k < 16; k++)
-            fprintf(stderr, " %08X", g_icall_trace[(g_icall_trace_idx + k) & 15]);
-        fprintf(stderr, "\n");
+            WD_PRINT(" %08X", g_icall_trace[(g_icall_trace_idx + k) & 15]);
+        WD_PRINT("\n");
     }
     {   /* RECOMP_DUMP_MEM=<va>:<len>[,<va>:<len>...] -- guest memory too, as
          * dwords, so a table the stall is polling can be read at the moment
@@ -393,34 +473,34 @@ static void td_dump(const char *why)
                 len = (uint32_t)strtoul(end + 1, &end, 0);
             for (k = 0; k < len; k += 4) {
                 if (k % 32 == 0)
-                    fprintf(stderr, "%s  [MEM] %08X:", k ? "\n" : "", va + k);
+                    WD_PRINT("%s  [MEM] %08X:", k ? "\n" : "", va + k);
                 __try {
-                    fprintf(stderr, " %08X", MEM32(va + k));
+                    WD_PRINT(" %08X", MEM32(va + k));
                 } __except (EXCEPTION_EXECUTE_HANDLER) {
-                    fprintf(stderr, " ????????");
+                    WD_PRINT(" ????????");
                 }
             }
             if (len)
-                fprintf(stderr, "\n");
+                WD_PRINT("\n");
             spec = (*end == ',') ? end + 1 : NULL;
         }
     }
     for (i = 0; i < count; i++) {
-        fprintf(stderr, "[THREAD] tid=%lu start=0x%llX\n", stacks[i].tid,
+        WD_PRINT("[THREAD] tid=%lu start=0x%llX\n", stacks[i].tid,
                 (unsigned long long)td_rebase(stacks[i].start));
         if (stacks[i].has_regs)
-            fprintf(stderr, "    guest eax=%08X ecx=%08X edx=%08X ebx=%08X"
+            WD_PRINT("    guest eax=%08X ecx=%08X edx=%08X ebx=%08X"
                     " esp=%08X ebp=%08X esi=%08X edi=%08X\n",
                     stacks[i].regs[0], stacks[i].regs[1], stacks[i].regs[2],
                     stacks[i].regs[3], stacks[i].regs[4], stacks[i].regs[5],
                     stacks[i].regs[6], stacks[i].regs[7]);
         for (j = 0; j < stacks[i].n; j++)
-            fprintf(stderr, "    #%-2d 0x%llX\n", j,
+            WD_PRINT("    #%-2d 0x%llX\n", j,
                     (unsigned long long)td_rebase(stacks[i].rip[j]));
     }
-    fprintf(stderr, "[GUESTCPU] held by thread %lu for %lu ms, %ld waiting (at the start of the dump)\n",
+    WD_PRINT("[GUESTCPU] held by thread %lu for %lu ms, %ld waiting (at the start of the dump)\n",
             g_cpu_tid, g_cpu_ms, g_cpu_waiting);
-    fprintf(stderr, "[GPUDRAW] %s\n", g_draw_info);
+    WD_PRINT("[GPUDRAW] %s\n", g_draw_info);
     {
         /* EA job-queue ring (RECOMP_JOB_TRACE), streamer and STRM traces
          * (ssx3_overrides.c). After the snapshot: they take the stderr lock. */
@@ -431,7 +511,7 @@ static void td_dump(const char *why)
         ssx3_StreamDump();
         ssx3_StrmTraceDump();
     }
-    fprintf(stderr, "[THREADS-END]\n");   /* tools/race_test.ps1 waits for this */
+    WD_PRINT("[THREADS-END]\n");   /* tools/race_test.ps1 waits for this */
     fflush(stderr);
 }
 
@@ -468,10 +548,10 @@ static void td_profile_main(void)
     HANDLE h;
     int s, j, got = 0;
     if (!g_ssx3_main_tid || !(h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, g_ssx3_main_tid))) {
-        fprintf(stderr, "[PROFILE] main thread unknown\n");
+        WD_PRINT("[PROFILE] main thread unknown\n");
         return;
     }
-    fprintf(stderr, "[PROFILE] main thread %lu: %d samples every 3 ms\n", g_ssx3_main_tid, N);
+    WD_PRINT("[PROFILE] main thread %lu: %d samples every 3 ms\n", g_ssx3_main_tid, N);
     for (s = 0; s < N; s++) {
         CONTEXT ctx;
         DWORD64 all[TD_MAX_FRAMES];
@@ -493,12 +573,12 @@ static void td_profile_main(void)
     }
     CloseHandle(h);
     for (s = 0; s < got; s++) {
-        fprintf(stderr, "[PROF] %lu", g_ssx3_main_tid);
+        WD_PRINT("[PROF] %lu", g_ssx3_main_tid);
         for (j = 0; j < nrip[s]; j++)
-            fprintf(stderr, " 0x%llX", (unsigned long long)td_rebase(rips[s][j]));
-        fprintf(stderr, "\n");
+            WD_PRINT(" 0x%llX", (unsigned long long)td_rebase(rips[s][j]));
+        WD_PRINT("\n");
     }
-    fprintf(stderr, "[PROFILE] done\n");
+    WD_PRINT("[PROFILE] done\n");
     fflush(stderr);
 }
 
@@ -510,7 +590,7 @@ static void td_profile(int samples, int period_ms)
     DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
     int s, i, j;
 
-    fprintf(stderr, "[PROFILE] %d samples every %d ms\n", samples, period_ms);
+    WD_PRINT("[PROFILE] %d samples every %d ms\n", samples, period_ms);
     for (s = 0; s < samples; s++) {
         THREADENTRY32 te = { sizeof(te) };
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -552,14 +632,14 @@ static void td_profile(int samples, int period_ms)
         }
         CloseHandle(snap);
         for (i = 0; i < count; i++) {
-            fprintf(stderr, "[PROF] %lu", tids[i]);
+            WD_PRINT("[PROF] %lu", tids[i]);
             for (j = 0; j < nrip[i]; j++)
-                fprintf(stderr, " 0x%llX", (unsigned long long)td_rebase(rips[i][j]));
-            fprintf(stderr, "\n");
+                WD_PRINT(" 0x%llX", (unsigned long long)td_rebase(rips[i][j]));
+            WD_PRINT("\n");
         }
         Sleep(period_ms);
     }
-    fprintf(stderr, "[PROFILE] done\n");
+    WD_PRINT("[PROFILE] done\n");
     fflush(stderr);
 }
 
@@ -585,14 +665,14 @@ int ssx3_WatchHit(PEXCEPTION_POINTERS ep)
     c->Dr6 = 0;
     n = InterlockedIncrement(&s_watch_hits);
     if (n <= 40) {
-        fprintf(stderr, "[WATCH] #%ld tid %lu va %08X = %08X rip 0x%llX | eax %08X ecx %08X edx %08X"
+        WD_PRINT("[WATCH] #%ld tid %lu va %08X = %08X rip 0x%llX | eax %08X ecx %08X edx %08X"
                         " ebx %08X esi %08X edi %08X esp %08X | stack",
                 n, GetCurrentThreadId(), s_watch_va, *(const uint32_t *)s_watch_host,
                 (unsigned long long)td_rebase(c->Rip), g_eax, g_ecx, g_edx,
                 g_ebx, g_esi, g_edi, g_esp);
         for (i = 0; i < 12; i++)
-            fprintf(stderr, " %08X", *(const uint32_t *)(mem + g_esp + 4 * i));
-        fprintf(stderr, "\n");
+            WD_PRINT(" %08X", *(const uint32_t *)(mem + g_esp + 4 * i));
+        WD_PRINT("\n");
         fflush(stderr);
     }
     if (n >= 40)                        /* enough: disarm this thread */
@@ -635,7 +715,7 @@ static void td_watch(uint32_t va)
         CloseHandle(h);
     }
     CloseHandle(snap);
-    fprintf(stderr, "[WATCH] va %08X (host %p) armed on %d threads\n",
+    WD_PRINT("[WATCH] va %08X (host %p) armed on %d threads\n",
             va, (void *)s_watch_host, armed);
     fflush(stderr);
 }
@@ -728,7 +808,7 @@ static DWORD WINAPI cpu_stats_thread(LPVOID unused)
             CloseHandle(h);
         }
         CloseHandle(snap);
-        fprintf(stderr, "[CPU]");
+        WD_PRINT("[CPU]");
         for (k = 0; k < 6; k++) {
             int best = -1;
             for (i = 0; i < cn; i++)
@@ -736,11 +816,11 @@ static DWORD WINAPI cpu_stats_thread(LPVOID unused)
                     best = i;
             if (best < 0 || delta[best] == 0)
                 break;
-            fprintf(stderr, " %s%lu %.0f%%", ctid[best] == g_ssx3_main_tid ? "main:" : "",
+            WD_PRINT(" %s%lu %.0f%%", ctid[best] == g_ssx3_main_tid ? "main:" : "",
                     ctid[best], (double)delta[best] / 1e5 / wall);
             delta[best] = (ULONGLONG)-1;
         }
-        fprintf(stderr, "\n");
+        WD_PRINT("\n");
         for (i = 0; i < cn; i++) { tids[i] = ctid[i]; prev[i] = cur[i]; }
         n = cn;
     }

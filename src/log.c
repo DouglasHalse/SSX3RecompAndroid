@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #include <ctype.h>
 
 #ifdef _WIN32
@@ -233,7 +236,21 @@ static size_t s_have;
 
 static void out(const char *p, size_t n)
 {
-#ifdef _WIN32
+#if defined(__ANDROID__)
+    /* Bionic gives an app no usable fd 2, so the pump's sink is the log: this is
+     * what makes log_msg and every fprintf(stderr, ...) in the port and in the
+     * toolkit visible on device. */
+    while (n) {
+        const char *eol = memchr(p, '\n', n);
+        size_t len = eol ? (size_t)(eol - p) : n;
+        if (len)
+            __android_log_print(ANDROID_LOG_INFO, "SSX3", "%.*s", (int)len, p);
+        if (!eol)
+            break;
+        p = eol + 1;
+        n -= len + 1;
+    }
+#elif defined(_WIN32)
     DWORD w;
     WriteFile(s_pump_out, p, (DWORD)n, &w, NULL);
 #else

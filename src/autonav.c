@@ -31,6 +31,7 @@
 #include "platform/win32_compat.h"
 #endif
 #include "recomp/gen/recomp_types.h"
+#include "log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,41 @@ extern int xbox_PadInject(const char *line);
 extern volatile uint32_t g_ssx3_ui_screen_vt, g_ssx3_ui_screen_id, g_ssx3_ui_screen_ptr;
 
 static int s_rider, s_peak, s_mode, s_event, s_brief;
+/* RECOMP_AUTONAV=menu: press Start at the title, then leave the frontend alone
+ * so a screen can be watched (or left to wedge) without a pad. */
+static int s_menu_only, s_menu_done;
+static int s_loop_races;
+
+static int s_churn;
+
+static void press(const char *b, const char *why);
+
+/* RECOMP_AUTONAV=menu,churn: from the parked main menu, open and close the
+ * entries in turn. Music that stops and never comes back needs a transition
+ * to happen, and there is no pad here to make one. */
+static DWORD WINAPI churn_thread(LPVOID unused)
+{
+    int i;
+    (void)unused;
+    /* Title -> main menu -> first entry -> back out, repeatedly: the music
+     * changes on each of those, which is where it stops and does not come back. */
+    for (i = 0; i < 20; i++) {
+        press("start:120", "churn start");
+        Sleep(1800);
+        press("down:120", "churn down");
+        Sleep(900);
+        press("a:150", "churn enter");
+        Sleep(3200);
+        press("b:150", "churn back");
+        Sleep(1600);
+        press("b:150", "churn out");
+        Sleep(1600);
+    }
+    log_msg(LOG_INFO, "AUTONAV", "churn finished");
+    return 0;
+}
+
+extern volatile uint32_t g_ssx3_ui_screen_vt;
 static DWORD s_t0;
 /* Set when autonav reaches the briefing (RECOMP_VKR_TRACE_BRIEF times from it). */
 volatile int g_ssx3_at_briefing;
@@ -60,8 +96,8 @@ static int guest_ok(uint32_t va)
 
 static void press(const char *b, const char *why)
 {
-    fprintf(stderr, "[AUTONAV] t=%lu %s: %s\n", (unsigned long)(GetTickCount() - s_t0), why, b);
-    fflush(stderr);
+    log_msg(LOG_INFO, "AUTONAV", "t=%lu %s: %s",
+            (unsigned long)(GetTickCount() - s_t0), why, b);
     xbox_PadInject(b);
 }
 
@@ -177,7 +213,19 @@ static DWORD WINAPI autonav_thread(LPVOID unused)
             act_ptr = sp;
             act_since = now;
         }
+        /* A finished race parks the frontend machine, so an unattended run
+         * (and the soak) would sit on the results until someone presses A. */
+        if (s_loop_races && g_ssx3_ui_screen_vt == 0x00298448u) {
+            if (now - act_since >= 2000) {
+                press("a:150", "race end: continue");
+                act_since = now;
+            }
+            continue;
+        }
+
         if (now - act_since < 250)                  /* let it settle */
+            continue;
+        if (s_menu_only && s_menu_done)
             continue;
         if (id == 1)                    /* "Checking hard disk": goes on by itself */
             continue;
@@ -196,6 +244,12 @@ static DWORD WINAPI autonav_thread(LPVOID unused)
         switch (id) {
         case 0:                                     /* title */
             press("start:150", "title");
+            if (s_menu_only) {
+                s_menu_done = 1;
+                log_msg(LOG_INFO, "AUTONAV", "parked on the main menu");
+                if (s_churn)
+                    CloseHandle(CreateThread(NULL, 0, churn_thread, NULL, 0, NULL));
+            }
             break;
         case 9:                                     /* Select Character */
             presses("right:100", s_rider, 300, "rider");
@@ -232,13 +286,16 @@ static int opt(const char *spec, const char *key)
 void ssx3_AutonavStart(void)
 {
     const char *e = getenv("RECOMP_AUTONAV");
-    if (!e || strncmp(e, "race", 4) != 0)
+    if (!e || (strncmp(e, "race", 4) != 0 && strncmp(e, "menu", 4) != 0))
         return;
+    s_menu_only = strncmp(e, "menu", 4) == 0;
+    s_churn = s_menu_only && strstr(e, "churn") != NULL;
     s_rider = opt(e, "rider=");
     s_peak = opt(e, "peak=");
     s_mode = opt(e, "mode=");
     s_event = opt(e, "event=");
     s_brief = strstr(e, "brief") != NULL;
+    s_loop_races = strstr(e, "loop") != NULL;   /* keep racing after each finish */
     s_t0 = GetTickCount();
     fprintf(stderr, "[AUTONAV] to a race: rider %d, peak %d, mode %d, event %d%s\n",
             s_rider, s_peak, s_mode, s_event, s_brief ? ", stop at the briefing" : "");

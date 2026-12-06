@@ -64,6 +64,11 @@ static void stats_tick(void)
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern void *xbox_GuestToHost(uint32_t va);   /* any mapped guest range (also the web build) */
 extern void xbox_FramebufferPublishImage(const uint32_t *px, uint32_t w, uint32_t h);
+
+/* Diagnostic counters for the frame-stall watchdog in thread_dump.c: the first
+ * tells whether the guest is still submitting frames, the second whether the
+ * presenter is still publishing them. */
+volatile unsigned long ssx3_JobsSubmitted, ssx3_FramesPresented;
 extern int ssx3_WidescreenNow(void);
 extern int ssx3_InGame(void);
 extern int ssx3_InGameMenuUp(void);
@@ -388,6 +393,7 @@ static void *flip_thread(void *unused)
                     }
                 }
                 xbox_FramebufferPublishImage((const uint32_t *)full, fw, fh);
+                ssx3_FramesPresented++;
                 record_frame(full, fw, fh);
             }
             if (full && j.shot)
@@ -2452,6 +2458,7 @@ static void be_flip(const Nv2aTarget *t)
     pthread_mutex_lock(&s_job_lock);
     s_jobs[(s_job_head + s_job_n) % 4] = j;  /* <= VKR_FRAMES pending: never full */
     s_job_n++;
+    ssx3_JobsSubmitted++;
     pthread_cond_signal(&s_job_cond);
     pthread_mutex_unlock(&s_job_lock);
     s_dirty = 0;
