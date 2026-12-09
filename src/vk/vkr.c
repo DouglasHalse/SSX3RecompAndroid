@@ -240,6 +240,8 @@ struct VkrContext {
     VkFormat depth_fmt;             /* D32_SFLOAT_S8_UINT (or D24S8; D32 = no stencil) */
     /* No dynamic rendering and no synchronization2: the render pass path. */
     int legacy;
+    char apiver[16];   /* what the settings screen shows the driver gave */
+    char devname[256];
     /* The render passes and framebuffers the legacy path begins passes with: a
      * pass is keyed by its attachment formats and sample count, a framebuffer
      * by its pass and views (a target change makes new views). */
@@ -317,6 +319,23 @@ static VkFramebuffer framebuffer_for(VkrContext *c, VkRenderPass rp, VkImageView
                                      VkImageView depth, int color_only, VkExtent2D ex);
 static VkRenderPass pipeline_pass(VkrContext *c, VkFormat cf, VkFormat df,
                                   VkSampleCountFlagBits samples);
+
+/* What this driver gave us, for the settings screen: the process runs in the
+ * game folder, so a relative name lands beside recomp.cfg. A phone that cannot
+ * run the game still shows this, which is the point. */
+static void report_write(const char *path, const char *vulkan, const char *device,
+                         const char *why)
+{
+    FILE *f = fopen("vkr_report.txt", "w");
+
+    if (!f)
+        return;
+    fprintf(f, "path=%s\n", path);
+    if (vulkan) fprintf(f, "vulkan=%s\n", vulkan);
+    if (device) fprintf(f, "device=%s\n", device);
+    if (why) fprintf(f, "why=%s\n", why);
+    fclose(f);
+}
 
 static VkImageAspectFlags ds_aspect(const VkrContext *c)
 {
@@ -1220,6 +1239,11 @@ VkrContext *vkr_create(void)
                 VK_VERSION_PATCH(p.driverVersion), p.vendorID,
                 c->legacy ? ", render pass path" : ", dynamic rendering",
                 (e && *e) ? " (RECOMP_VK_LEGACY)" : "");
+        snprintf(c->apiver, sizeof c->apiver, "%u.%u", VK_VERSION_MAJOR(p.apiVersion),
+                 VK_VERSION_MINOR(p.apiVersion));
+        snprintf(c->devname, sizeof c->devname, "%s", p.deviceName);
+        report_write(c->legacy ? "render pass path" : "dynamic rendering",
+                     c->apiver, c->devname, NULL);
     }
     vkGetPhysicalDeviceMemoryProperties(c->phys, &c->mem);
     vkGetPhysicalDeviceQueueFamilyProperties(c->phys, &nq, NULL);
@@ -1297,10 +1321,14 @@ VkrContext *vkr_create(void)
                 push = 1;
         }
         if (!ok || !push) {
-            fprintf(stderr, "[VKR] this driver has neither Vulkan 1.3 nor %s%s%s\n",
-                    ok ? "" : "VK_EXT_extended_dynamic_state",
-                    (!ok && !push) ? " and " : "",
-                    push ? "" : "VK_KHR_push_descriptor");
+            char why[160];
+
+            snprintf(why, sizeof why, "%s%s%s",
+                     ok ? "" : "VK_EXT_extended_dynamic_state",
+                     (!ok && !push) ? " and " : "",
+                     push ? "" : "VK_KHR_push_descriptor");
+            fprintf(stderr, "[VKR] this driver has neither Vulkan 1.3 nor %s\n", why);
+            report_write("refused", c->apiver, c->devname, why);
             goto fail;
         }
 #ifdef SSX3_VK_PUSH_DESC_EXT
