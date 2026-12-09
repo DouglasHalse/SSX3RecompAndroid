@@ -313,12 +313,15 @@ public class LauncherActivity extends Activity {
         return 0;
     }
 
+    /* "15d" counts as 15: a dev suffix must not read as zero. */
     private static int piece(String s) {
-        try {
-            return Integer.parseInt(s);
-        } catch (Exception e) {
-            return 0;
+        int n = 0;
+        for (int i = 0; i < s.length() && i < 6; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') break;
+            n = n * 10 + (c - '0');
         }
+        return n;
     }
 
     /** <root>/recomp.cfg, so the game starts with what the settings screen says. */
