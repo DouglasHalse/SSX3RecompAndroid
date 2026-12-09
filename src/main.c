@@ -941,8 +941,29 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
     {
         int saved = dup(2);
         const char *home = getenv("HOME");
+        const char *logp = getenv("RECOMP_STDERR_LOG");
 
-        if (home) {
+        /* RECOMP_STDERR_LOG's directory first: HOME is unset on Android, which
+         * is why a crash there had no report at all. */
+        if (logp && *logp) {
+            char path[1200];
+            const char *slash;
+
+            snprintf(path, sizeof path, "%s", logp);
+            slash = strrchr(path, '/');
+            if (slash) {
+                int fd;
+
+                snprintf((char *)slash + 1, sizeof path - (size_t)(slash + 1 - path),
+                         "crash.txt");
+                fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                if (fd >= 0) {
+                    dup2(fd, 2);
+                    close(fd);
+                }
+            }
+            s_report_saved = saved;
+        } else if (home) {
             char path[600];
             int fd;
 
