@@ -131,6 +131,13 @@ void vkr_set_pillarbox(VkrContext *c, int on);
 /* Target shape, width / height (> 4:3 = widescreen); applies at the next
  * vkr_set_target. */
 void vkr_set_aspect(VkrContext *c, float aspect);
+/* Settings changed while running (render thread, between frames). Those
+ * returning int answer 1 when the target must be rebuilt (vkr_set_target). */
+int  vkr_live_height(VkrContext *c, uint32_t height);
+int  vkr_live_msaa(VkrContext *c, int samples);
+void vkr_live_aniso(VkrContext *c, float aniso);
+int  vkr_live_mblur(VkrContext *c, float strength);
+int  vkr_live_crt(VkrContext *c, int on);
 uint32_t vkr_width(const VkrContext *c);
 uint32_t vkr_height(const VkrContext *c);
 

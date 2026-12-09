@@ -928,7 +928,7 @@ static void controls_open(void)
         ctl_add("BUTTON", "", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_PAD + i, cx + 252, cy, 140, 24, s_font);
     }
     i = y0 + 24 + 12 * row + 6;
-    ctl_add("STATIC", "F3-F8, F11 and F12 keep their in-game jobs (FPS, HD textures, ...) even when bound. "
+    ctl_add("STATIC", "F1, F3-F8, F11 and F12 keep their in-game jobs (settings, FPS, ...) even when bound. "
             "The keyboard plays as player 1.", 0, -1, 20, i, 800, 20, s_font);
     i += 30;
     ctl_add("BUTTON", "Reset to defaults", BS_PUSHBUTTON | WS_TABSTOP, ID_CTL_DEFAULTS, 20, i, 130, 30, s_font);
@@ -1080,8 +1080,8 @@ static void build(void)
     yb += 36;
 
     y = (ya > yb ? ya : yb) + 8;
-    add("STATIC", "In game:  F3 FPS   F4 HD textures   F5 draw distance   F6 shadows   F7 boost cheat   "
-        "F8 autopilot   F11 fullscreen   F12 mark a problem (or both sticks)", 0, -1, 20, y, 820, 20, s_font);
+    add("STATIC", "In game:  F1 settings   F3 FPS   F4 HD textures   F5 draw distance   F6 shadows   F7 boost   "
+        "F8 autopilot   F11 fullscreen   F12 mark a problem", 0, -1, 20, y, 820, 20, s_font);
     y += 30;
     add("BUTTON", "Reset to defaults", BS_PUSHBUTTON | WS_TABSTOP, ID_RESET, 20, y, 130, 30, s_font);
     add("BUTTON", "Play", BS_DEFPUSHBUTTON | WS_TABSTOP, ID_PLAY, 720, y, 120, 30, s_bold);
