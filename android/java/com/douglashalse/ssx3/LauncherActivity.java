@@ -80,6 +80,12 @@ public class LauncherActivity extends Activity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         setContentView(home = new Home());
+        home.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets i = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            home.setInsets(i.left, i.top, i.right, i.bottom);
+            return insets;
+        });
         hideSystemBars();
         gameDir = new File(new File(getExternalFilesDir(null), "ssx3"), "game");
         refresh();
@@ -444,7 +450,9 @@ public class LauncherActivity extends Activity {
         private final ArrayList<RectF> zones = new ArrayList<>();
         private final ArrayList<Runnable> actions = new ArrayList<>();
         private final float d, s;
-        private float w, h;
+        private float w, h;          // content box, inside the cutout and bars
+        private float fw, fh;        // full surface, for the backdrop
+        private float insetL, insetT, insetR, insetB;
 
         Home() {
             super(LauncherActivity.this);
@@ -461,8 +469,23 @@ public class LauncherActivity extends Activity {
 
         @Override
         protected void onSizeChanged(int width, int height, int oldw, int oldh) {
-            w = width;
-            h = height;
+            fw = width;
+            fh = height;
+            relayout();
+        }
+
+        void setInsets(float l, float t, float r, float b) {
+            insetL = l;
+            insetT = t;
+            insetR = r;
+            insetB = b;
+            relayout();
+        }
+
+        private void relayout() {
+            w = fw - insetL - insetR;
+            h = fh - insetT - insetB;
+            invalidate();
         }
 
         private void hot(float l, float t, float r, float b, Runnable action) {
@@ -476,11 +499,15 @@ public class LauncherActivity extends Activity {
             zones.clear();
             actions.clear();
 
-            Art.plate(c, w, h, d);
+            /* The icefield runs under the cutout; the tiles do not. */
+            Art.plate(c, fw, fh, d);
+            c.save();
+            c.translate(insetL, insetT);
             header(c);
             state(c);
             bar(c);
             legal(c);
+            c.restore();
         }
 
         private void header(Canvas c) {

@@ -148,6 +148,15 @@ public final class Ui {
         return (t + b) / 2f - (fm.ascent + fm.descent) / 2f;
     }
 
+    /** fit() for tracked text, where the per-character advance counts too. */
+    public static String fitTracked(String s, float w, float size, Typeface tf, float track) {
+        if (s == null) return "";
+        if (trackedWidth(s, size, tf, track) <= w) return s;
+        int n = s.length();
+        while (n > 1 && trackedWidth(s.substring(0, n) + "…", size, tf, track) > w) n--;
+        return s.substring(0, n) + "…";
+    }
+
     /** Ellipsises s to width w, measuring in the given style. */
     public static String fit(String s, float w, float size, Typeface tf, float skew) {
         if (s == null) return "";
