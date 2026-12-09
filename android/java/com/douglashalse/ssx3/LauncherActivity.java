@@ -603,9 +603,9 @@ public class LauncherActivity extends Activity {
                 return;
             }
             accentFill(c, l, t, bw, bh);
-            Ui.text(c, "PLAY", l + dp(18), t + dp(60), sp(38), 0xFFFFFFFF, Ui.COND, -0.10f);
-            Ui.tracked(c, "PEAK 1 · READY", l + dp(20), t + dp(80), sp(8), 0xE6FFFFFF,
-                    Ui.MED, dp(1.2f));
+            /* One word, no status line: the tile's only claim is the action. */
+            Ui.text(c, "PLAY", l + dp(18), t + bh / 2f + sp(13), sp(38), 0xFFFFFFFF,
+                    Ui.COND, -0.10f);
 
             float r = dp(15);
             float ccx = l + bw - dp(30), ccy = t + bh / 2f;
