@@ -1,4 +1,5 @@
 #include "vkr.h"
+#include "vkr_compat.h"
 
 #if defined(__ANDROID__)
 # include <android/log.h>
@@ -237,6 +238,27 @@ struct VkrContext {
     VkDeviceMemory resolved_mem;
     VkImageView resolved_view;
     VkFormat depth_fmt;             /* D32_SFLOAT_S8_UINT (or D24S8; D32 = no stencil) */
+    /* No dynamic rendering and no synchronization2: the render pass path. */
+    int legacy;
+    /* The render passes and framebuffers the legacy path begins passes with: a
+     * pass is keyed by its attachment formats and sample count, a framebuffer
+     * by its pass and views (a target change makes new views). */
+    struct RpCache {
+        VkFormat cf, df;
+        VkSampleCountFlagBits samples;
+        int color_only, load;
+        VkRenderPass rp;
+    } rps[8];
+    int nrps;
+    struct FbCache {
+        VkRenderPass rp;
+        VkImageView v[2];
+        uint32_t w, h;
+        VkFramebuffer fb;
+        uint32_t last_use;
+    } fbs[32];
+    int nfbs;
+    uint32_t fb_serial;
     int has_stencil;
     VkImageView depth_sview;        /* depth only, for sampling (the scene pass) */
     int recording, in_pass;
@@ -288,6 +310,13 @@ struct VkrContext {
     VkDeviceMemory sc_in_mem;
     VkImageView sc_in_view;
 };
+
+static VkRenderPass renderpass_for(VkrContext *c, VkFormat cf, VkFormat df,
+                                   VkSampleCountFlagBits samples, int color_only, int load);
+static VkFramebuffer framebuffer_for(VkrContext *c, VkRenderPass rp, VkImageView color,
+                                     VkImageView depth, int color_only, VkExtent2D ex);
+static VkRenderPass pipeline_pass(VkrContext *c, VkFormat cf, VkFormat df,
+                                  VkSampleCountFlagBits samples);
 
 static VkImageAspectFlags ds_aspect(const VkrContext *c)
 {
@@ -447,6 +476,32 @@ static int make_image(VkrContext *c, VkFormat fmt, VkImageUsageFlags usage,
     return make_image_ex(c, fmt, usage, aspect, img, mem, view, width, height, 1);
 }
 
+/* One image's layout transition: a 1.3 dependency on a device with
+ * synchronization2, an ordinary image barrier on one without. */
+static void image_barrier2(VkrContext *c, VkImageMemoryBarrier2 *b)
+{
+    if (c->legacy) {
+        VkImageMemoryBarrier b1 = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+
+        b1.srcAccessMask = vkr_access1(b->srcAccessMask);
+        b1.dstAccessMask = vkr_access1(b->dstAccessMask);
+        b1.oldLayout = b->oldLayout; b1.newLayout = b->newLayout;
+        b1.srcQueueFamilyIndex = b->srcQueueFamilyIndex;
+        b1.dstQueueFamilyIndex = b->dstQueueFamilyIndex;
+        b1.image = b->image;
+        b1.subresourceRange = b->subresourceRange;
+        vkCmdPipelineBarrier(c->cmd, vkr_stage1(b->srcStageMask), vkr_stage1(b->dstStageMask), 0,
+                             0, NULL, 0, NULL, 1, &b1);
+        return;
+    }
+    {
+        VkDependencyInfo d = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+
+        d.imageMemoryBarrierCount = 1; d.pImageMemoryBarriers = b;
+        vkCmdPipelineBarrier2(c->cmd, &d);
+    }
+}
+
 /* Colour mip levels [base, base + n) of img. */
 static void barrier_mips(VkrContext *c, VkImage img, uint32_t base, uint32_t n,
                          VkImageLayout from, VkImageLayout to,
@@ -454,7 +509,6 @@ static void barrier_mips(VkrContext *c, VkImage img, uint32_t base, uint32_t n,
                          VkPipelineStageFlags2 ds, VkAccessFlags2 da)
 {
     VkImageMemoryBarrier2 b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    VkDependencyInfo d = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     b.srcStageMask = ss; b.srcAccessMask = sa; b.dstStageMask = ds; b.dstAccessMask = da;
     b.oldLayout = from; b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -462,8 +516,7 @@ static void barrier_mips(VkrContext *c, VkImage img, uint32_t base, uint32_t n,
     b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     b.subresourceRange.baseMipLevel = base;
     b.subresourceRange.levelCount = n; b.subresourceRange.layerCount = 1;
-    d.imageMemoryBarrierCount = 1; d.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(c->cmd, &d);
+    image_barrier2(c, &b);
 }
 
 static void barrier(VkrContext *c, VkImage img, VkImageAspectFlags aspect,
@@ -472,15 +525,13 @@ static void barrier(VkrContext *c, VkImage img, VkImageAspectFlags aspect,
                     VkPipelineStageFlags2 ds, VkAccessFlags2 da)
 {
     VkImageMemoryBarrier2 b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    VkDependencyInfo d = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     b.srcStageMask = ss; b.srcAccessMask = sa; b.dstStageMask = ds; b.dstAccessMask = da;
     b.oldLayout = from; b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = img;
     b.subresourceRange.aspectMask = aspect;
     b.subresourceRange.levelCount = 1; b.subresourceRange.layerCount = 1;
-    d.imageMemoryBarrierCount = 1; d.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(c->cmd, &d);
+    image_barrier2(c, &b);
 }
 
 static VkShaderModule shader(VkrContext *c, const unsigned char *code, size_t n)
@@ -650,7 +701,13 @@ static int make_crt(VkrContext *c)
     cb.attachmentCount = 1; cb.pAttachments = &cba;
     dy.dynamicStateCount = 2; dy.pDynamicStates = dyn;
     ri.colorAttachmentCount = 1; ri.pColorAttachmentFormats = &cf;
-    pi.pNext = &ri; pi.stageCount = 2; pi.pStages = stg;
+    pi.subpass = 0;
+    pi.renderPass = pipeline_pass(c, cf, VK_FORMAT_UNDEFINED, ms.rasterizationSamples);
+    if (c->legacy ? !pi.renderPass : 0)
+        return 0;
+    if (!c->legacy)
+        pi.pNext = &ri;
+    pi.stageCount = 2; pi.pStages = stg;
     pi.pVertexInputState = &vin; pi.pInputAssemblyState = &ia; pi.pViewportState = &vp;
     pi.pRasterizationState = &rs; pi.pMultisampleState = &ms;
     pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = c->crt_layout;
@@ -749,7 +806,13 @@ static int make_scene(VkrContext *c)
     cb.attachmentCount = 1; cb.pAttachments = &cba;
     dy.dynamicStateCount = 2; dy.pDynamicStates = dyn;
     ri.colorAttachmentCount = 1; ri.pColorAttachmentFormats = &cf;
-    pi.pNext = &ri; pi.stageCount = 2; pi.pStages = stg;
+    pi.subpass = 0;
+    pi.renderPass = pipeline_pass(c, cf, VK_FORMAT_UNDEFINED, ms.rasterizationSamples);
+    if (c->legacy ? !pi.renderPass : 0)
+        return 0;
+    if (!c->legacy)
+        pi.pNext = &ri;
+    pi.stageCount = 2; pi.pStages = stg;
     pi.pVertexInputState = &vin; pi.pInputAssemblyState = &ia; pi.pViewportState = &vp;
     pi.pRasterizationState = &rs; pi.pMultisampleState = &ms;
     pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = c->sc_layout;
@@ -894,7 +957,14 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     ri.depthAttachmentFormat = c->depth_fmt;
     if (c->has_stencil)
         ri.stencilAttachmentFormat = c->depth_fmt;
-    pi.pNext = &ri; pi.stageCount = 2; pi.pStages = stg;
+    pi.subpass = 0;
+    pi.renderPass = pipeline_pass(c, cf, c->depth_fmt,
+                                  (VkSampleCountFlagBits)(key[7] >> 8 ? key[7] >> 8 : 1));
+    if (c->legacy ? !pi.renderPass : 0)
+        return 0;
+    if (!c->legacy)
+        pi.pNext = &ri;
+    pi.stageCount = 2; pi.pStages = stg;
     pi.pVertexInputState = &vin; pi.pInputAssemblyState = &ia; pi.pViewportState = &vp;
     pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pDepthStencilState = &ds;
     pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = c->layout;
@@ -1083,6 +1153,7 @@ VkrContext *vkr_create(void)
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    static const char *s_both_ext[3];   /* push descriptors + the 1.1 dynamic state */
 #ifdef SSX3_VK_PUSH_DESC_EXT
     static const char *s_push_ext[] = { "VK_KHR_push_descriptor" };
 #else
@@ -1100,9 +1171,18 @@ VkrContext *vkr_create(void)
     c->tex_mips = -1;
     c->cur_off = -1;
     app.pApplicationName = "ssx3";
-#ifdef __ANDROID__
-    /* Devices here are 1.3 (push descriptors come from the extension). */
     app.apiVersion = VK_API_VERSION_1_3;
+#ifdef __ANDROID__
+    {
+        /* A 1.1 loader refuses the instance for asking 1.3, so ask for what it
+         * has; the physical device below decides which render path runs. */
+        PFN_vkEnumerateInstanceVersion pv = (PFN_vkEnumerateInstanceVersion)
+            vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceVersion");
+        uint32_t have = VK_API_VERSION_1_0;
+
+        if (pv && pv(&have) == VK_SUCCESS && have < app.apiVersion)
+            app.apiVersion = have;
+    }
 #else
     app.apiVersion = VK_API_VERSION_1_4;
 #endif
@@ -1122,17 +1202,24 @@ VkrContext *vkr_create(void)
     }
     {
         VkPhysicalDeviceProperties p;
+        VkPhysicalDeviceVulkan13Features have =
+            {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceFeatures2 fq = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        const char *e = getenv("RECOMP_VK_LEGACY");
+
         vkGetPhysicalDeviceProperties(c->phys, &p);
-        /* NVIDIA packs the driver version 10.8.8.6 bits, others like Vulkan */
-        if (p.vendorID == 0x10DE)
-            fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u)\n", p.deviceName,
-                    VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion),
-                    p.driverVersion >> 22, (p.driverVersion >> 14) & 0xFF);
-        else
-            fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u.%u, vendor %04X)\n", p.deviceName,
-                    VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion),
-                    VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
-                    VK_VERSION_PATCH(p.driverVersion), p.vendorID);
+        fq.pNext = &have;
+        vkGetPhysicalDeviceFeatures2(c->phys, &fq);
+        c->legacy = !(p.apiVersion >= VK_API_VERSION_1_3
+                      && have.dynamicRendering && have.synchronization2);
+        if (e && *e)
+            c->legacy = *e != '0';
+        fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u.%u, vendor %04X)%s%s\n",
+                p.deviceName, VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion),
+                VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
+                VK_VERSION_PATCH(p.driverVersion), p.vendorID,
+                c->legacy ? ", render pass path" : ", dynamic rendering",
+                (e && *e) ? " (RECOMP_VK_LEGACY)" : "");
     }
     vkGetPhysicalDeviceMemoryProperties(c->phys, &c->mem);
     vkGetPhysicalDeviceQueueFamilyProperties(c->phys, &nq, NULL);
@@ -1190,14 +1277,41 @@ VkrContext *vkr_create(void)
             c->bc7 = 0;
         di.pEnabledFeatures = &en;
     }
-    f13.dynamicRendering = VK_TRUE; f13.synchronization2 = VK_TRUE;
+    if (!c->legacy) {
+        f13.dynamicRendering = VK_TRUE;
+        f13.synchronization2 = VK_TRUE;
+    } else {
+        /* The depth and stencil state is set per draw, which Vulkan 1.1 only
+         * allows through this extension; without it a device cannot be used. */
+        VkExtensionProperties ex[512];
+        uint32_t have = 0, k, ok = 0;
+
+        vkEnumerateDeviceExtensionProperties(c->phys, NULL, &have, NULL);
+        if (have > (uint32_t)(sizeof ex / sizeof ex[0]))
+            have = (uint32_t)(sizeof ex / sizeof ex[0]);
+        vkEnumerateDeviceExtensionProperties(c->phys, NULL, &have, ex);
+        for (k = 0; k < have; k++)
+            if (!strcmp(ex[k].extensionName, "VK_EXT_extended_dynamic_state"))
+                ok = 1;
+if (!ok) {
+            fprintf(stderr, "[VKR] %s has neither Vulkan 1.3 nor VK_EXT_extended_dynamic_state\n",
+                    "this driver");
+            goto fail;
+        }
 #ifdef SSX3_VK_PUSH_DESC_EXT
-    /* Push descriptors through VK_KHR_push_descriptor (Android, Vulkan 1.3). */
-    di.enabledExtensionCount   = 1;
-    di.ppEnabledExtensionNames = s_push_ext;
+        s_both_ext[0] = "VK_KHR_push_descriptor";
+#endif
+        s_both_ext[1] = "VK_EXT_extended_dynamic_state";
+        s_both_ext[2] = NULL;
+    }
+#ifdef SSX3_VK_PUSH_DESC_EXT
+    /* Push descriptors through VK_KHR_push_descriptor (Android). */
+    di.enabledExtensionCount   = c->legacy ? 2u : 1u;
+    di.ppEnabledExtensionNames = c->legacy ? s_both_ext : s_push_ext;
 #else
     f14.pushDescriptor = VK_TRUE;
     f13.pNext = &f14;
+    (void)s_both_ext;
 #endif
     di.pNext = &f13; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi;
     if (vkCreateDevice(c->phys, &di, NULL, &c->dev) != VK_SUCCESS) goto fail;
@@ -1317,6 +1431,9 @@ static void free_target(VkrContext *c)
     int f;
     if (!c->color) return;
     wait_all_free(c);
+    for (int i = 0; i < c->nfbs; i++)
+        vkDestroyFramebuffer(c->dev, c->fbs[i].fb, NULL);
+    c->nfbs = 0;
     vkDeviceWaitIdle(c->dev);
     vkDestroyImageView(c->dev, c->color_view, NULL);
     vkDestroyImageView(c->dev, c->depth_view, NULL);
@@ -1660,7 +1777,10 @@ static void prof_mark(VkrContext *c, const VkrDrawState *st, uint32_t nidx, int 
             if (st->tex[k]) { m->tw[k] = st->tex[k]->w; m->th[k] = st->tex[k]->h; }
         m->scw = c->sc.extent.width; m->sch = c->sc.extent.height;
     }
-    vkCmdWriteTimestamp2(c->cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, fr->qp, fr->nq);
+    if (c->legacy)
+        vkCmdWriteTimestamp(c->cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, fr->qp, fr->nq);
+    else
+        vkCmdWriteTimestamp2(c->cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, fr->qp, fr->nq);
     fr->nq++;
 }
 
@@ -1755,27 +1875,204 @@ static int begin_cmd(VkrContext *c)
     return 1;
 }
 
+/* The render pass for one attachment set, built on first use. A target
+ * re-created at another size reuses it: formats and samples are the key. */
+static VkRenderPass renderpass_for(VkrContext *c, VkFormat cf, VkFormat df,
+                                   VkSampleCountFlagBits samples, int color_only, int load)
+{
+    struct RpCache *e;
+    VkAttachmentDescription at[2];
+    VkAttachmentReference cr, dr;
+    VkSubpassDescription sp = {0};
+    VkSubpassDependency dep = {0};
+    VkRenderPassCreateInfo ri = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    int i, n = 1;
+
+    for (i = 0; i < c->nrps; i++) {
+        e = &c->rps[i];
+        if (e->cf == cf && e->df == df && e->samples == samples
+                && e->color_only == color_only && e->load == load)
+            return e->rp;
+    }
+    if (c->nrps == (int)(sizeof c->rps / sizeof c->rps[0]))
+        return VK_NULL_HANDLE;
+    memset(at, 0, sizeof at);
+    at[0].format = cf;
+    at[0].samples = samples;
+    at[0].loadOp = load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    at[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    at[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    at[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[0].initialLayout = load ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                              : VK_IMAGE_LAYOUT_UNDEFINED;
+    at[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    cr.attachment = 0; cr.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sp.colorAttachmentCount = 1; sp.pColorAttachments = &cr;
+    if (!color_only) {
+        at[1].format = df;
+        at[1].samples = samples;
+        at[1].loadOp = at[0].loadOp;
+        at[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        at[1].stencilLoadOp = at[0].loadOp;
+        at[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+        at[1].initialLayout = load ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                                   : VK_IMAGE_LAYOUT_UNDEFINED;
+        at[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        dr.attachment = 1; dr.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        sp.pDepthStencilAttachment = &dr;
+        n = 2;
+    }
+    dep.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dep.dstSubpass = 0;
+    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                       | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+    dep.dstStageMask = dep.srcStageMask;
+    dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                        | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dep.dstAccessMask = dep.srcAccessMask | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                        | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    ri.attachmentCount = (uint32_t)n; ri.pAttachments = at;
+    ri.subpassCount = 1; ri.pSubpasses = &sp;
+    ri.dependencyCount = 1; ri.pDependencies = &dep;
+    e = &c->rps[c->nrps];
+    if (vkCreateRenderPass(c->dev, &ri, NULL, &e->rp) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    e->cf = cf; e->df = df; e->samples = samples;
+    e->color_only = color_only; e->load = load;
+    c->nrps++;
+    return e->rp;
+}
+
+/* The framebuffer for a pass and its views, on first use. A target change
+ * makes new views, so the oldest entry is the one to drop. */
+static VkFramebuffer framebuffer_for(VkrContext *c, VkRenderPass rp, VkImageView color,
+                                     VkImageView depth, int color_only, VkExtent2D ex)
+{
+    VkImageView at[2];
+    VkFramebufferCreateInfo fi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    struct FbCache *e;
+    int i, slot = -1;
+
+    at[0] = color; at[1] = depth;
+    for (i = 0; i < c->nfbs; i++) {
+        e = &c->fbs[i];
+        if (e->rp == rp && e->v[0] == color && (!color_only ? e->v[1] == depth : 1)
+                && e->w == ex.width && e->h == ex.height) {
+            e->last_use = ++c->fb_serial;
+            return e->fb;
+        }
+    }
+    if (c->nfbs < (int)(sizeof c->fbs / sizeof c->fbs[0]))
+        slot = c->nfbs++;
+    else {
+        uint32_t oldest = c->fbs[0].last_use;
+
+        slot = 0;
+        for (i = 1; i < c->nfbs; i++)
+            if (c->fbs[i].last_use < oldest) { oldest = c->fbs[i].last_use; slot = i; }
+        vkDestroyFramebuffer(c->dev, c->fbs[slot].fb, NULL);
+    }
+    fi.renderPass = rp;
+    fi.attachmentCount = color_only ? 1u : 2u;
+    fi.pAttachments = at;
+    fi.width = ex.width; fi.height = ex.height; fi.layers = 1;
+    e = &c->fbs[slot];
+    if (vkCreateFramebuffer(c->dev, &fi, NULL, &e->fb) != VK_SUCCESS) {
+        memset(e, 0, sizeof *e);
+        if (slot == c->nfbs - 1) c->nfbs--;
+        return VK_NULL_HANDLE;
+    }
+    e->rp = rp; e->v[0] = color; e->v[1] = color_only ? VK_NULL_HANDLE : depth;
+    e->w = ex.width; e->h = ex.height; e->last_use = ++c->fb_serial;
+    return e->fb;
+}
+
+/* Begins a pass into a colour view (and the depth view, unless color_only):
+ * the render pass path on a device without dynamic rendering, the same
+ * attachments as a VkRenderingInfo on one with it. */
+static int pass_begin(VkrContext *c, VkImageView color, VkImageView depth,
+                      int color_only, int load, VkSampleCountFlagBits samples,
+                      VkFormat df)
+{
+    VkRect2D area = {{0, 0}, {c->sw, c->sh}};
+
+    if (c->legacy) {
+        VkRenderPass rp = renderpass_for(c, VK_FORMAT_B8G8R8A8_UNORM,
+                                         color_only ? VK_FORMAT_UNDEFINED : df,
+                                         samples, color_only, load);
+        VkRenderPassBeginInfo bi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        VkClearValue cv[2];
+
+        if (!rp)
+            return 0;
+        bi.renderPass = rp;
+        bi.framebuffer = framebuffer_for(c, rp, color, depth, color_only,
+                                         (VkExtent2D){c->sw, c->sh});
+        if (!bi.framebuffer)
+            return 0;
+        memset(cv, 0, sizeof cv);
+        cv[0].color.float32[3] = 1.0f;
+        cv[1].depthStencil.depth = 1.0f;
+        bi.renderArea = area;
+        bi.clearValueCount = color_only ? 1u : 2u;
+        bi.pClearValues = cv;
+        vkCmdBeginRenderPass(c->cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+        return 1;
+    }
+    {
+        VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        VkRenderingAttachmentInfo da = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+
+        ca.imageView = color; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        ca.loadOp = load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+        ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        ca.clearValue.color.float32[3] = 1.0f;
+        ri.renderArea = area; ri.layerCount = 1;
+        ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
+        if (!color_only) {
+            da.imageView = depth;
+            da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            da.loadOp = ca.loadOp;
+            da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            da.clearValue.depthStencil.depth = 1.0f;
+            ri.pDepthAttachment = &da;
+            if (c->has_stencil)
+                ri.pStencilAttachment = &da;
+        }
+        vkCmdBeginRendering(c->cmd, &ri);
+        return 1;
+    }
+}
+
+static void pass_end(VkrContext *c)
+{
+    if (c->legacy)
+        vkCmdEndRenderPass(c->cmd);
+    else
+        vkCmdEndRendering(c->cmd);
+}
+
+/* On the render pass path a pipeline names the pass it will be used in, and
+ * the formats that would have gone into VkPipelineRenderingCreateInfo become
+ * the pass's attachments instead. */
+static VkRenderPass pipeline_pass(VkrContext *c, VkFormat cf, VkFormat df,
+                                  VkSampleCountFlagBits samples)
+{
+    if (!c->legacy)
+        return VK_NULL_HANDLE;
+    return renderpass_for(c, cf, df, samples, df == VK_FORMAT_UNDEFINED, 1);
+}
+
 static void begin_pass(VkrContext *c)
 {
-    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    VkRenderingAttachmentInfo da = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
     VkViewport vp = {0, 0, (float)c->sw, (float)c->sh, 0.0f, 1.0f};
-    VkRect2D sc = {{0, 0}, {c->sw, c->sh}};   /* render area: the whole target */
     if (c->in_pass) return;
     c->fr[c->cur].npass++;
-    ca.imageView = c->color_view; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    ca.loadOp = c->color_valid ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
-    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    da.imageView = c->depth_view; da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    da.loadOp = c->color_valid ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
-    da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    da.clearValue.depthStencil.depth = 1.0f;
-    ri.renderArea = sc; ri.layerCount = 1;
-    ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca; ri.pDepthAttachment = &da;
-    if (c->has_stencil)
-        ri.pStencilAttachment = &da;
-    vkCmdBeginRendering(c->cmd, &ri);
+    if (!pass_begin(c, c->color_view, c->depth_view, 0, c->color_valid,
+                    c->samples, c->depth_fmt))
+        return;
     vkCmdSetViewport(c->cmd, 0, 1, &vp);
     vkCmdSetScissor(c->cmd, 0, 1, &c->sc);
     c->in_pass = 1;
@@ -1784,7 +2081,7 @@ static void begin_pass(VkrContext *c)
 
 static void end_pass(VkrContext *c)
 {
-    if (c->in_pass) { vkCmdEndRendering(c->cmd); c->in_pass = 0; }
+    if (c->in_pass) { pass_end(c); c->in_pass = 0; }
 }
 
 /* Draws and clears stay inside the NV2A clip rectangle; the target stays the
@@ -2528,8 +2825,7 @@ uint32_t vkr_height(const VkrContext *c) { return c->h; }
 static void crt_pass(VkrContext *c, VkImage src)
 {
     VkImageCopy ic = {0};
-    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+
     VkDescriptorImageInfo dii = {c->crt_samp, c->crt_in_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     VkViewport vp;
@@ -2593,12 +2889,9 @@ static void crt_pass(VkrContext *c, VkImage src)
     pc.lines = (float)c->h;          /* the guest's scanlines */
     pc.flicker = c->crt_p[8]; pc.noise = c->crt_p[9];
 
-    ca.imageView = c->crt_out_view; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    ca.clearValue.color.float32[3] = 1.0f;
-    ri.renderArea = sc; ri.layerCount = 1;
-    ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
-    vkCmdBeginRendering(c->cmd, &ri);
+    if (!pass_begin(c, c->crt_out_view, VK_NULL_HANDLE, 1, 0,
+                    VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_UNDEFINED))
+        return;
     vp.x = pc.rect[0]; vp.y = 0.0f; vp.width = pc.rect[2]; vp.height = pc.rect[3];
     vp.minDepth = 0.0f; vp.maxDepth = 1.0f;
     vkCmdSetViewport(c->cmd, 0, 1, &vp);
@@ -2609,7 +2902,7 @@ static void crt_pass(VkrContext *c, VkImage src)
     vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->crt_layout, 0, 1, &w);
     vkCmdPushConstants(c->cmd, c->crt_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
     vkCmdDraw(c->cmd, 3, 1, 0, 0);
-    vkCmdEndRendering(c->cmd);
+    pass_end(c);
     barrier(c, c->crt_out, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -2626,8 +2919,7 @@ static void scene_pass(VkrContext *c)
     VkDescriptorBufferInfo bi;
     VkWriteDescriptorSet wr[3];
     VkImageCopy ic = {0};
-    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+
     VkViewport vp = {0, 0, (float)c->sw, (float)c->sh, 0.0f, 1.0f};
     VkRect2D sc = {{0, 0}, {c->sw, c->sh}};
     float u[68];
@@ -2705,17 +2997,15 @@ static void scene_pass(VkrContext *c)
                                      : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         if (k < 2) wr[k].pImageInfo = &ii[k]; else wr[k].pBufferInfo = &bi;
     }
-    ca.imageView = c->color_view; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    ri.renderArea = sc; ri.layerCount = 1;
-    ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
-    vkCmdBeginRendering(c->cmd, &ri);
+    if (!pass_begin(c, c->color_view, VK_NULL_HANDLE, 1, 0,
+                    VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_UNDEFINED))
+        return;
     vkCmdSetViewport(c->cmd, 0, 1, &vp);
     vkCmdSetScissor(c->cmd, 0, 1, &sc);
     vkCmdBindPipeline(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->sc_pipe);
     vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->sc_layout, 0, 3, wr);
     vkCmdDraw(c->cmd, 3, 1, 0, 0);
-    vkCmdEndRendering(c->cmd);
+    pass_end(c);
 
     barrier(c, c->depth, ds_aspect(c),
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
