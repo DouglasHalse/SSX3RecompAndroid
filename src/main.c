@@ -899,6 +899,52 @@ static int prev_slot(int sig)
 
 /* Trapped device registers are serviced here (src/mmio_posix.c); anything else
  * is a crash and gets reported. */
+/* Answers for guest space nothing backs: reads see zero, writes go nowhere. */
+static uint64_t unbacked_rd(uintptr_t addr, int size)
+{
+    (void)addr; (void)size;
+    return 0;
+}
+
+static void unbacked_wr(uintptr_t addr, uint64_t val, int size)
+{
+    (void)addr; (void)val; (void)size;
+}
+
+/* Every signal this handler is entered for, appended, before anything else
+ * runs. The report below is written once and a re-raised signal can arrive
+ * while a thread sits anywhere at all, so the first line here is the only
+ * record of what actually faulted. */
+static void signals_log(int sig, siginfo_t *si, uintptr_t pc)
+{
+    const char *sl = getenv("RECOMP_STDERR_LOG");
+    char path[1200];
+    char line[256];
+    const char *slash;
+    int fd, n, len = 0;
+    static int lines;
+
+    if (!sl || !*sl || lines > 300)
+        return;
+    lines++;
+    snprintf(path, sizeof path, "%s", sl);
+    slash = strrchr(path, '/');
+    if (!slash)
+        return;
+    snprintf((char *)slash + 1, sizeof path - (size_t)(slash + 1 - path),
+             "signals.log");
+    n = snprintf(line, sizeof line, "sig=%d code=%d addr=%p pc=%p esp=%08X\n",
+                 sig, si ? si->si_code : 0,
+                 si ? (void *)si->si_addr : (void *)0, (void *)pc,
+                 (unsigned)g_esp);
+    fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd < 0)
+        return;
+    (void)!write(fd, line, (size_t)(n > 0 ? n : 0));
+    close(fd);
+    (void)len;
+}
+
 static void segv_handler(int sig, siginfo_t *si, void *uc_)
 {
     ucontext_t *uc = (ucontext_t *)uc_;
@@ -915,6 +961,8 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
 
     uint32_t insn = 0;
 
+    signals_log(sig, si, pc);
+
     /* The toolkit protects the trapped hardware pages (APU, AC'97, USB OHCI)
      * and resumes the thread itself when a fault lands on one of its
      * registers; only an unclaimed fault is a crash. */
@@ -927,6 +975,25 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
     if (sig == SIGSEGV && g_xbox_mem_offset && mmio_owned(mmio_va(fault))
             && mmio_posix_step(uc, fault, mmio_read, mmio_write, &insn))
         return;
+    /* Last resort inside the guest window: space that nothing backs -- the gaps
+     * between the windows, a device page with no model behind it. Hardware
+     * leaves most of it unmapped, but a title that pokes at it would then end
+     * the run here over a register the port simply does not emulate. Answer the
+     * access as uninitialised memory and step over it; the first few are logged
+     * so a stall caused by an answer that never changes can be read back. */
+    if (sig == SIGSEGV && g_xbox_mem_offset
+            && fault >= (uintptr_t)g_xbox_mem_offset
+            && fault - (uintptr_t)g_xbox_mem_offset < 0x100000000ull
+            && mmio_posix_step(uc, fault, unbacked_rd, unbacked_wr, &insn)) {
+        static int logged;
+
+        if (logged < 24) {
+            logged++;
+            fprintf(stderr, "[GUEST] unbacked access at 0x%08X (pc %p) answered 0\n",
+                    mmio_va(fault), (void *)pc);
+        }
+        return;
+    }
 
     /* The word the faulting pc points at: the report then names the instruction,
      * not only an address. pc sits in an executable mapping, so this cannot
