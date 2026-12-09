@@ -1284,18 +1284,23 @@ VkrContext *vkr_create(void)
         /* The depth and stencil state is set per draw, which Vulkan 1.1 only
          * allows through this extension; without it a device cannot be used. */
         VkExtensionProperties ex[512];
-        uint32_t have = 0, k, ok = 0;
+        uint32_t have = 0, k, ok = 0, push = 0;
 
         vkEnumerateDeviceExtensionProperties(c->phys, NULL, &have, NULL);
         if (have > (uint32_t)(sizeof ex / sizeof ex[0]))
             have = (uint32_t)(sizeof ex / sizeof ex[0]);
         vkEnumerateDeviceExtensionProperties(c->phys, NULL, &have, ex);
-        for (k = 0; k < have; k++)
+        for (k = 0; k < have; k++) {
             if (!strcmp(ex[k].extensionName, "VK_EXT_extended_dynamic_state"))
                 ok = 1;
-if (!ok) {
-            fprintf(stderr, "[VKR] %s has neither Vulkan 1.3 nor VK_EXT_extended_dynamic_state\n",
-                    "this driver");
+            if (!strcmp(ex[k].extensionName, "VK_KHR_push_descriptor"))
+                push = 1;
+        }
+        if (!ok || !push) {
+            fprintf(stderr, "[VKR] this driver has neither Vulkan 1.3 nor %s%s%s\n",
+                    ok ? "" : "VK_EXT_extended_dynamic_state",
+                    (!ok && !push) ? " and " : "",
+                    push ? "" : "VK_KHR_push_descriptor");
             goto fail;
         }
 #ifdef SSX3_VK_PUSH_DESC_EXT
