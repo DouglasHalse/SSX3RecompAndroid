@@ -35,10 +35,15 @@ public class SettingsActivity extends Activity {
     private Options options;
     private File root;
 
+    /* What the renderer wrote on its last run, if it has run: the Graphics screen
+     * shows it so a report can name the path and the driver without a logcat. */
+    private String reportPath, reportVer, reportDev, reportWhy;
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         root = new File(getExternalFilesDir(null), "ssx3");
+        readReport();
         setContentView(options = new Options());
         options.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets i = insets.getInsets(
@@ -57,9 +62,37 @@ public class SettingsActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        readReport();
+        if (options != null) options.invalidate();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused) hideSystemBars();
+    }
+
+    private void readReport() {
+        File f = new File(root, "vkr_report.txt");
+
+        if (!f.isFile())
+            return;
+        try (java.io.BufferedReader r =
+                     new java.io.BufferedReader(new java.io.FileReader(f))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String k = line.substring(0, eq).trim();
+                String v = line.substring(eq + 1).trim();
+                if (k.equals("path")) reportPath = v;
+                else if (k.equals("vulkan")) reportVer = v;
+                else if (k.equals("device")) reportDev = v;
+                else if (k.equals("why")) reportWhy = v;
+            }
+        } catch (Exception ignored) { }
     }
 
     private void write() {
@@ -181,6 +214,16 @@ public class SettingsActivity extends Activity {
             back.r.set(dp(26), panelBottom + dp(6), dp(140), panelBottom + dp(40));
             back.tap = this::close;
             hits.add(back);
+
+            /* What the last run of the game got from its driver: the one thing a
+             * report about a device needs, and the reason this is on screen. */
+            float bw = railW - dp(16);
+            float y = panelBottom + dp(52);
+            Ui.tracked(c, "LAST RUN", dp(42), y, sp(7), 0xFF4E6172, Ui.MED, dp(1));
+            Ui.tracked(c, Ui.fitTracked(reportHead(), bw, sp(7.5f), Ui.MED, dp(0.9f)),
+                    dp(42), y + dp(15), sp(7.5f), reportColour(), Ui.MED, dp(0.9f));
+            Ui.tracked(c, Ui.fitTracked(reportTail(), bw, sp(7.5f), Ui.MED, dp(0.9f)),
+                    dp(42), y + dp(28), sp(7.5f), 0xFF8FA3B3, Ui.MED, dp(0.9f));
         }
 
         private void close() {
@@ -209,11 +252,29 @@ public class SettingsActivity extends Activity {
                 Ui.tracked(c, "THE GAME'S OWN OPTIONS ARE SEPARATE · THESE ARE READ WHEN IT STARTS",
                         l, hintY, sp(7), 0xFF4E6172, Ui.MED, dp(0.8f));
             }
-
             if (error != null) {
                 Ui.text(c, Ui.fit(error, r - l, sp(8), Ui.REG, 0), l, h - dp(38), sp(8),
                         0xFFFF8A6A, Ui.REG, 0);
             }
+        }
+
+        private String reportHead() {
+            if (reportPath == null)
+                return "NOT YET RUN";
+            if (reportPath.equals("refused"))
+                return "REFUSED · NO " + (reportWhy == null ? "DRIVER" : reportWhy.toUpperCase());
+            return "VULKAN " + (reportVer == null ? "?" : reportVer) + " · "
+                    + reportPath.toUpperCase();
+        }
+
+        private String reportTail() {
+            if (reportPath == null)
+                return "PRESS PLAY ONCE";
+            return reportDev == null ? "" : reportDev.toUpperCase();
+        }
+
+        private int reportColour() {
+            return reportPath != null && reportPath.equals("refused") ? 0xFFFF8A6A : 0xFF6FA8C8;
         }
 
         private void row(Canvas c, Settings.Opt o, float l, float y, float gw, float rowH) {
