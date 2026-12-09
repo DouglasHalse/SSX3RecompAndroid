@@ -100,6 +100,33 @@ static void logs_prune(const char *pattern, int keep)
 #endif
 #ifdef SSX3_VULKAN
 #include "vkr_backend.h"
+
+#if defined(__ANDROID__)
+/* Boot marking: append one line to <dir>/boot.trace for each step, because a
+ * run that exits early leaves no other record of how far it got. */
+static void boot_trace(const char *what)
+{
+    const char *sl = getenv("RECOMP_STDERR_LOG");
+    char path[1200];
+    const char *slash;
+    FILE *f;
+    if (!sl || !*sl)
+        return;
+    snprintf(path, sizeof path, "%s", sl);
+    slash = strrchr(path, '/');
+    if (!slash)
+        return;
+    snprintf((char *)slash + 1, sizeof path - (size_t)(slash + 1 - path), "boot.trace");
+    f = fopen(path, "a");
+    if (!f)
+        return;
+    fprintf(f, "%s\n", what);
+    fclose(f);
+}
+#else
+static void boot_trace(const char *what) { (void)what; }
+#endif
+
 #endif
 
 /*
@@ -598,6 +625,7 @@ void xbox_mmio_write(uint32_t va, uint32_t val, int size)
 }
 
 static void ac97_arm(void) {}
+
 static void install_crash_handler(void) {}
 
 #else /* !_WIN32 */
@@ -1312,6 +1340,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
 #endif
 
+
 #if defined(__ANDROID__)
     /* RECOMP_STDERR_LOG: send stderr to a file. The log pipe loses lines while
      * the layout is being set up, and a run that dies there leaves nothing to
@@ -1330,6 +1359,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
 #endif
 
+    boot_trace("step1: load XBE");
     /* Step 1: Load XBE */
     {
         char tried[2200], msg[2600];
@@ -1396,6 +1426,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     printf("XBE loaded: %zu bytes\n", xbe_size);
     journal_session_header(xbe_data, xbe_size, s_game_dir);
 
+    boot_trace("step2: memory layout");
     /* Step 2: Initialize Xbox memory layout */
     printf("Initializing Xbox memory layout...\n");
     if (!xbox_MemoryLayoutInit(xbe_data, xbe_size)) {
@@ -1406,6 +1437,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         return 1;
     }
 
+    boot_trace("step2: layout returned");
     g_xbox_mem_offset = xbox_GetMemoryOffset();
     printf("Xbox memory mapped. Offset: 0x%llX\n", (unsigned long long)g_xbox_mem_offset);
 
@@ -1425,10 +1457,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 #endif
     }
 
+    boot_trace("step3: kernel");
     /* Step 3: Initialize Xbox kernel */
     printf("Initializing Xbox kernel replacement...\n");
     xbox_kernel_init();
 
+    boot_trace("step4: path init");
     /* Step 4: Set game directory for file I/O path translation */
     {
         extern void xbox_path_init(const char *game_dir, const char *save_dir);
@@ -1455,6 +1489,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         }
     }
 
+    boot_trace("step5: kernel bridge");
     /* Step 5: Initialize kernel bridge (thunk table in Xbox memory) */
     printf("Initializing kernel bridge...\n");
     xbox_kernel_bridge_init();
@@ -1480,6 +1515,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         xbox_OhciInit();
     }
 
+    boot_trace("step6: stack");
     /* Step 6: Initialize stack */
     g_esp = XBOX_STACK_TOP;
 
@@ -1570,6 +1606,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         }
     }
 
+    boot_trace("step7: entry");
     /* Step 7: Call the recompiled entry point */
     printf("\nStarting game...\n");
     fflush(stdout);
