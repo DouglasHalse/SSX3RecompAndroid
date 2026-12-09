@@ -1515,6 +1515,22 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     journal_session_header(xbe_data, xbe_size, s_game_dir);
 
     boot_trace("step2: memory layout");
+#if defined(__ANDROID__)
+    /* DirectSound comes up through the AC'97 codec and then polls APU
+     * registers for the DSP handshake. With no model those reads answer zero
+     * for ever and the boot stops on the first poll, so the model is on by
+     * default here. Both halves -- the register trap in the layout and the
+     * model itself -- read this one variable, so it has to be set before the
+     * layout runs. RECOMP_AC97_READY=0 turns it off. */
+    {
+        const char *ac97 = getenv("RECOMP_AC97_READY");
+
+        if (!ac97)
+            setenv("RECOMP_AC97_READY", "1", 0);
+        else if (ac97[0] == '0')
+            unsetenv("RECOMP_AC97_READY");
+    }
+#endif
     /* Step 2: Initialize Xbox memory layout */
     printf("Initializing Xbox memory layout...\n");
     if (!xbox_MemoryLayoutInit(xbe_data, xbe_size)) {

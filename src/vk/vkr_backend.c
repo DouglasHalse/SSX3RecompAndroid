@@ -18,6 +18,7 @@
 #define F_OK 0
 #else
 #include <unistd.h>
+#include "platform/win32_compat.h"   /* LONG, InterlockedExchange */
 #endif
 
 /* RECOMP_VKR_STATS=1: where the backend's time goes, once a second. */

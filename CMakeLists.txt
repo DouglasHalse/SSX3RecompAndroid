@@ -281,7 +281,9 @@ endif()
 # ctest: the texture dump skips surfaces redrawn every frame (tests/hdtex_dump_test.c).
 if(UNIX AND SSX3_VULKAN)
     enable_testing()
-    add_executable(hdtex_dump_test tests/hdtex_dump_test.c src/vk/vkr_hdtex.c)
+    # vkr_hdtex.c opens game files through the mods layer, which the test needs to link.
+    add_executable(hdtex_dump_test tests/hdtex_dump_test.c src/vk/vkr_hdtex.c
+                   ${XBOXRECOMP_DIR}/src/kernel/kernel_mods.c)
     add_test(NAME hdtex_dump_test COMMAND hdtex_dump_test)
 endif()
 

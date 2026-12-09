@@ -17,9 +17,18 @@ speed (no GPU path), an intermittent black shadow wedge in races, the
 pink-lit start area. Details under "Known open items" below; the toolkit
 changes are all in `patches/xboxrecomp-local.patch` (base v0.18.0; the Android
 layer is branch `android-port-018` in `../xboxrecomp-018`, and the patch is
-`git -C ../xboxrecomp-018 diff 37b61d5 -- . ':!tests/iso_image'`). v0.18.0 builds
-and installs, but the guest faults at boot before the first frame; 0.1.15d (base
-193e299) is the last build that runs.
+`git -C ../xboxrecomp-018 diff 37b61d5 -- . ':!tests/iso_image'`).
+
+Upstream v0.2.10 builds, installs and starts on the S24 (settings, asset mods,
+the Vulkan device probe and the framebuffer window all run), and the guest then
+faults before the first frame at Xbox VA 0xFD001804, a read of the NV2A register
+page -- the same fault the v0.18.0 base died on, so the sync is at that parity and
+not worse. The kernel PE header page (0x80010000 + the memory offset) used to fault
+first, because a PROT_NONE placeholder from the window reservation sat on it and
+MAP_FIXED_NOREPLACE refused to put a mapping on top; the toolkit now takes the page
+over with MAP_FIXED. Next: the NV2A read trap on POSIX, which only the Win32 VEH
+has. 0.1.15e (the v0.18.0 renderer under the redesigned launcher) is the build that
+runs.
 
 **Vulkan renderer (2026-10-14, the default; `RECOMP_GPU=sw` = software):** replaces the software
 rasteriser with `src/vk/` (from the `linux` branch, docs/VULKAN.html, Linux
