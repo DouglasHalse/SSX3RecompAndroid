@@ -1,9 +1,9 @@
 # Options, in the game
 
 Every setting is a screen inside the game: while playing, the **OPTIONS** button
-at the top of the screen opens it (F10, or a pad's Back, on a desktop). The list
-is the one the launcher used to hold — the launcher is now only *Select game
-image* and *Play*.
+at the top of the screen opens it (F10, or a pad's Back, on a desktop). The same
+knobs live in the launcher's Options panel, which writes `recomp.cfg`; this
+screen writes `ssx3.cfg` inside the game, and that file wins over it.
 
 ![The OPTIONS button while playing](menu-android-closed.png)
 ![The options screen on a phone](menu-android.png)

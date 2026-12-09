@@ -228,13 +228,22 @@ connected, and press Play. The choices are kept in `launcher.ini`.
 `ssx3_recomp.exe`, a player README; no game files) for running it without
 a build environment: unzip, run `launcher.exe`, play.
 
-On Android the launcher's **Settings** screen carries the options a phone
-needs: aspect (fill or 4:3), modern camera, FPS counter, anti-aliasing,
+On Android the launcher is drawn like the game's own front end: the state of
+the game data on a scrim over an icefield, then one wide **PLAY** tile (which
+becomes **IMPORT** until your disc is in) and three smaller ones — import,
+options, and what this build is. Import, the update check and the storage
+behaviour are unchanged; only the screen is.
+
+**Options** is a section rail (Display, Graphics, Game, Advanced) with every
+value on screen: a switch for on/off, segments for a short list, a slider for a
+long one. Aspect (fill or 4:3), modern camera, FPS counter, anti-aliasing,
 anisotropic filtering, draw distance, shadows, HD textures, HUD edges, CRT
 filter, motion blur, intro and fast boot, debug menu, money cheat, and log
-level. There is no resolution row: the game renders at the display's short
-side. The choices live in `recomp.cfg` next to `game/`; see
+level, written to `recomp.cfg` next to `game/` as they change. There is no
+resolution row: the game renders at the display's short side. See
 [`docs/android/SETTINGS.md`](docs/android/SETTINGS.md).
+
+![The Android launcher](docs/screenshots/54-launcher-android-home.png)
 
 From a console, `tools\play.bat` does the same with the defaults, which
 follow your monitor.
