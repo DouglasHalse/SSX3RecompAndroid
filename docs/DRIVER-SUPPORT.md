@@ -18,6 +18,11 @@ The startup log says which path a device took:
 
 To read it: `adb logcat -s SSX3 | grep VKR`.
 
+The same two lines are written to `vkr_report.txt` in the game folder and shown
+on the Options screen, under BACK: `LAST RUN` / `VULKAN 1.3 · DYNAMIC RENDERING` /
+the device name, or `REFUSED · NO <extension>` when the driver is not enough. A
+report from a phone therefore only needs that screen, no logcat.
+
 To force the render pass path on a newer device, for testing, add this line to
 `recomp.cfg` in the game folder (or set the variable in the environment):
 
