@@ -3,19 +3,21 @@ package com.douglashalse.ssx3;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.ParcelFileDescriptor;
-import android.text.method.ScrollingMovementMethod;
-import android.view.Gravity;
-import android.view.ViewGroup;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.TextView;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 
 import java.io.File;
+import java.util.ArrayList;
 
 /**
  * The first screen: import the game from the player's own disc image, then play.
@@ -25,9 +27,12 @@ import java.io.File;
  * checks it against the PAL disc the port was recompiled from, and extracts it
  * into the app's own storage (no permission needed there) with a progress bar.
  *
- * The extraction itself is C (src/android/xiso.c) behind libssx3import.so: it
- * reads the image in place through the picked descriptor, so a 1.4 GB image
- * does not have to be copied first.
+ * The screen is drawn rather than inflated: it is shaped like the game's own
+ * front end -- art, a scrim, one wide PLAY tile and three smaller ones -- which
+ * a column of standard widgets cannot be in the ~380 dp a phone gives a
+ * landscape activity. The extraction itself is C (src/android/xiso.c) behind
+ * libssx3import.so: it reads the image in place through the picked descriptor,
+ * so a 1.4 GB image does not have to be copied first.
  */
 public class LauncherActivity extends Activity {
 
@@ -42,15 +47,21 @@ public class LauncherActivity extends Activity {
     private static final String LATEST_API =
             "https://api.github.com/repos/DouglasHalse/SSX3RecompAndroid/releases/latest";
 
-    private TextView buildLine;      // version + toolkit, with the update state after it
-    private String buildBase = "";
-    private String updateUrl = null; // set when there is a newer release to open
+    private static final int ORANGE = 0xFFFF7A12;
+    private static final int ORANGE_DEEP = 0xFFE94A00;
 
-    private TextView status;     // one line: ready or not
-    private TextView detail;     // what was found / what went wrong
-    private ProgressBar bar;
-    private Button pick;
-    private Button play;
+    private Home home;
+
+    private boolean installed;      // game data on the device
+    private boolean busy;           // extracting: the tiles are inert
+    private String statusText = "";
+    private String detailText = "";
+    private int progress = -1;      // 0..1000 while extracting, else -1
+
+    private String updateText = "checking…";
+    private int updateColor = 0xFF7F93A3;
+    private String updateUrl;       // set when there is a newer release to open
+    private String sizeText = "0 MB";   // game data size, measured when it changes
 
     private final Handler handler = new Handler();
     private Thread worker;
@@ -68,12 +79,14 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        setContentView(buildUi());
+        setContentView(home = new Home());
+        hideSystemBars();
         gameDir = new File(new File(getExternalFilesDir(null), "ssx3"), "game");
         refresh();
         /* A path to import straight away, for testing the extractor without
          * the picker:
-         *   adb shell am start -n com.douglashalse.ssx3/.LauncherActivity          *       -e import_path /sdcard/Download/game.iso
+         *   adb shell am start -n com.douglashalse.ssx3/.LauncherActivity
+         *       -e import_path /sdcard/Download/game.iso
          * Same code path as a picked descriptor; the only difference is who
          * opened the file. */
         String straight = getIntent().getStringExtra("import_path");
@@ -86,6 +99,22 @@ public class LauncherActivity extends Activity {
         String uriString = getIntent().getStringExtra("import_uri");
         if (uriString != null)
             importUri(Uri.parse(uriString));
+        checkForUpdate();
+    }
+
+    private void hideSystemBars() {
+        try {
+            getWindow().getInsetsController().hide(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            getWindow().getInsetsController().setSystemBarsBehavior(
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        } catch (Throwable ignored) { }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) hideSystemBars();
     }
 
     private void importUri(Uri uri) {
@@ -93,12 +122,12 @@ public class LauncherActivity extends Activity {
         try {
             ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
             if (pfd == null) {
-                status.setText("The picker gave no file for that image");
+                fail("The picker gave no file for that image");
                 return;
             }
             fd = pfd.detachFd();
         } catch (Exception e) {
-            status.setText("Cannot open that image: " + e.getMessage());
+            fail("Cannot open that image: " + e.getMessage());
             return;
         }
         onDescriptor(fd);
@@ -111,7 +140,7 @@ public class LauncherActivity extends Activity {
                     file, ParcelFileDescriptor.MODE_READ_ONLY);
             fd = pfd.detachFd();
         } catch (Exception e) {
-            status.setText("Cannot open " + file + ": " + e.getMessage());
+            fail("Cannot open " + file + ": " + e.getMessage());
             return;
         }
         onDescriptor(fd);
@@ -120,161 +149,95 @@ public class LauncherActivity extends Activity {
     /** Probe a descriptor, then import it: the one path every entry shares. */
     private void onDescriptor(long fd) {
         String probe = nativeProbe(fd);
-        detail.setText(probe);
+        setDetail(probe);
         if (!nativeProbeIsPal()) {
             nativeClose(fd);
-            status.setText("Not the disc this port needs");
+            fail("Not the disc this port needs");
             return;
         }
         if (getIntent().getBooleanExtra("probe_only", false)) {
-            status.setText("Probe only: this disc would be imported");
+            setStatus("Probe only: this disc would be imported");
             nativeClose(fd);
+            return;
+        }
+        if (installed) {
+            final long ffd = fd;
+            new AlertDialog.Builder(this)
+                    .setTitle("Replace the game data?")
+                    .setMessage("Your saves are kept. The installed game files are replaced.")
+                    .setPositiveButton("Replace", (d, w) -> startExtract(ffd))
+                    .setNegativeButton("Cancel", (d, w) -> nativeClose(ffd))
+                    .show();
             return;
         }
         startExtract(fd);
     }
 
-    private android.view.View buildUi() {
-        int pad = (int) (24 * getResources().getDisplayMetrics().density);
+    private void startExtract(final long fd) {
+        busy = true;
+        progress = 0;
+        setStatus("Importing the disc");
+        setDetail("Reading the image in place. This needs about 2.5 GB on the device.");
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad, pad, pad);
-        root.setBackgroundColor(0xFF101418);
-        root.setLayoutParams(new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        TextView title = new TextView(this);
-        title.setText("SSX3RecompAndroid");
-        title.setTextSize(24);
-        title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
-        title.setTextColor(0xFFEAF2FF);
-        root.addView(title);
-
-
-        TextView sub = new TextView(this);
-        sub.setText(REPO_URL.replace("https://", ""));
-        sub.setTextSize(14);
-        sub.setTextColor(0xFF6FB3FF);
-        sub.setPaintFlags(sub.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
-        sub.setPadding(0, pad / 8, 0, 0);
-        sub.setOnClickListener(new android.view.View.OnClickListener() {
-            @Override
-            public void onClick(android.view.View v) {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL)));
-                } catch (Exception e) {
-                    status.setText("No browser to open " + REPO_URL);
+        /* 8 MB of stack, not the ART default: what the reader recurses to
+         * depends on the image, and an 8 MB stack makes a pathological table
+         * a slow failure instead of a crash. */
+        worker = new Thread(null, () -> {
+            final int rc = nativeExtract(fd, gameDir.getAbsolutePath());
+            runOnUiThread(() -> {
+                busy = false;
+                progress = -1;
+                if (rc == 0) {
+                    refresh();
+                } else {
+                    setStatus("Import failed");
+                    setDetail(nativeError());
+                    refresh();
                 }
-            }
-        });
-        root.addView(sub);
+            });
+        }, "xiso-extract", 8L * 1024 * 1024);
+        worker.start();
+        pollProgress();
+    }
 
-        /* Stamped in by android/build_apk.sh. A release tag already names one game
-         * commit and one toolkit commit, so the hash would be detail a player cannot
-         * act on; a dev build has no tag to look up. */
-        TextView build = new TextView(this);
-        String toolkit = BuildInfo.TOOLKIT.isEmpty()
-                ? "" : " + toolkit " + BuildInfo.TOOLKIT;
-        build.setText(BuildInfo.RELEASE
-                ? "Version " + BuildInfo.VERSION
-                : "Build " + BuildInfo.COMMIT + toolkit + " \u00b7 " + BuildInfo.DATE);
-        build.setTextSize(12);
-        build.setTextColor(0xFF5E7183);
-        build.setPadding(0, pad / 6, 0, 0);
-        buildBase = build.getText().toString();
-        buildLine = build;
-        build.setOnClickListener(new android.view.View.OnClickListener() {
-            @Override
-            public void onClick(android.view.View v) {
-                if (updateUrl != null)
-                    openUrl(updateUrl);
-                else
-                    checkForUpdate();
-            }
-        });
-        root.addView(build);
+    private void pollProgress() {
+        long total = nativeTotal(), done = nativeDone();
+        if (total > 0) {
+            progress = (int) Math.min(1000, done * 1000 / total);
+            setDetail((done / (1024 * 1024)) + " / " + (total / (1024 * 1024)) + " MB");
+        }
+        if (worker != null && worker.isAlive())
+            handler.postDelayed(this::pollProgress, 250);
+    }
 
-        status = new TextView(this);
-        status.setTextSize(18);
-        status.setTextColor(0xFFEAF2FF);
-        status.setPadding(0, pad, 0, 0);
-        root.addView(status);
+    private void setStatus(String s) {
+        statusText = s;
+        if (home != null) home.invalidate();
+    }
 
-        detail = new TextView(this);
-        detail.setTextSize(13);
-        detail.setTextColor(0xFF8FA3B8);
-        detail.setPadding(0, pad / 3, 0, 0);
-        detail.setMovementMethod(new ScrollingMovementMethod());
-        root.addView(detail);
+    private void setDetail(String s) {
+        detailText = s == null ? "" : s;
+        if (home != null) home.invalidate();
+    }
 
-        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(1000);
-        bar.setVisibility(ProgressBar.GONE);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = pad / 2;
-        root.addView(bar, blp);
-
-        pick = new Button(this);
-        pick.setText("Select game image (.iso)");
-        pick.setOnClickListener(v -> chooseImage());
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.topMargin = pad;
-        root.addView(pick, plp);
-
-        play = new Button(this);
-        play.setText("Play");
-        play.setEnabled(false);
-        play.setOnClickListener(v -> {
-            writeSettings();
-            startActivity(new Intent(this, org.libsdl.app.SDLActivity.class));
-        });
-        LinearLayout.LayoutParams plpl = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plpl.topMargin = pad / 3;
-        root.addView(play, plpl);
-
-        TextView foot = new TextView(this);
-        foot.setText("SSX 3 is a trademark of its owners. No game data ships with this app: "
-                + "you need your own PAL disc image. Options are in the game: F10, or the "
-                + "OPTIONS button while playing.");
-        foot.setTextSize(11);
-        foot.setTextColor(0xFF5E7183);
-        foot.setGravity(Gravity.START);
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        flp.topMargin = pad;
-        root.addView(foot, flp);
-
-        /* A phone in landscape has less height than this column needs, and the
-         * buttons at the bottom are the ones that matter. */
-        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(0xFF101418);
-        scroll.addView(root, new android.widget.FrameLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
-        checkForUpdate();
-        return scroll;
+    private void fail(String s) {
+        setStatus(s);
+        if (home != null) home.invalidate();
     }
 
     private void openUrl(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Exception e) {
-            status.setText("No browser to open " + url);
+            fail("No browser to open " + url);
         }
     }
 
     /* One request per launch: GitHub's latest release against this build, shown
-     * as a coloured tail on the stamp line so a player who never opens a browser
-     * still learns the build is old. Tapping the line retries, or opens it. */
+     * on the header chip so a player who never opens a browser still learns the
+     * build is old. Tapping the chip retries, or opens it. */
     private void checkForUpdate() {
-        if (buildLine == null)
-            return;
-        setUpdate("checking…", 0xFF5E7183, null);
+        setUpdate("checking…", 0xFF7F93A3, null);
         final String mine = BuildInfo.VERSION;
         new Thread(new Runnable() {
             @Override
@@ -299,18 +262,13 @@ public class LauncherActivity extends Activity {
                         page = j.optString("html_url", "");
                     }
                 } catch (Exception e) {
-                    /* offline, no route, rate limited: the line says so */
+                    /* offline, no route, rate limited: the chip says so */
                 } finally {
                     if (c != null)
                         c.disconnect();
                 }
                 final String latestTag = tag, releasePage = page;
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        showUpdate(mine, latestTag, releasePage);
-                    }
-                });
+                runOnUiThread(() -> showUpdate(mine, latestTag, releasePage));
             }
         }, "update-check").start();
     }
@@ -323,20 +281,18 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (compareVersions(latest, mine) <= 0) {
-            setUpdate("up to date", 0xFF7FBF8F, null);
+            setUpdate("up to date", 0xFF77E0A0, null);
         } else {
-            setUpdate("update " + latest + " available", 0xFFE8B341,
-                      page != null && page.startsWith("http") ? page : REPO_URL + "/releases/latest");
+            setUpdate("update " + latest, 0xFFE8B341,
+                    page != null && page.startsWith("http") ? page : REPO_URL + "/releases/latest");
         }
     }
 
     private void setUpdate(String text, int colour, String url) {
-        android.text.SpannableString s =
-                new android.text.SpannableString(buildBase + "  ·  " + text);
-        s.setSpan(new android.text.style.ForegroundColorSpan(colour), buildBase.length(),
-                  s.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        buildLine.setText(s);
+        updateText = text;
+        updateColor = colour;
         updateUrl = url;
+        if (home != null) home.invalidate();
     }
 
     /* 0.1.10 sorts above 0.1.9; a dev build compares by its numeric part. */
@@ -364,7 +320,7 @@ public class LauncherActivity extends Activity {
         try {
             Settings.write(this, new File(getExternalFilesDir(null), "ssx3"));
         } catch (Exception e) {
-            status.setText("Cannot write settings: " + e.getMessage());
+            fail("Cannot write settings: " + e.getMessage());
         }
     }
 
@@ -372,19 +328,16 @@ public class LauncherActivity extends Activity {
     private void refresh() {
         File xbe = new File(gameDir, "default.xbe");
         File data = new File(gameDir, "data");
-        if (xbe.isFile() && data.isDirectory()) {
-            status.setText("Game data ready");
-            detail.setText("Installed in " + gameDir + "\n" + sizeOf(gameDir) + " on device.");
-            play.setEnabled(true);
-            pick.setText("Replace game image (.iso)");
+        installed = xbe.isFile() && data.isDirectory();
+        sizeText = installed ? sizeOf(gameDir) : "0 MB";
+        if (installed) {
+            setStatus("Game data ready");
+            setDetail("Installed in " + gameDir + " · " + sizeText + " on device.");
         } else {
-            status.setText("No game data yet");
-            detail.setText("Select your own SSX 3 PAL disc image (.iso). The game's files are "
-                    + "extracted to " + gameDir + ", which needs about 2.5 GB and belongs to this "
-                    + "app alone.");
-            play.setEnabled(false);
-            pick.setText("Select game image (.iso)");
+            setStatus("No game data yet");
+            setDetail("Select your own SSX 3 PAL disc image (.iso). The game needs about 2.5 GB.");
         }
+        if (home != null) home.invalidate();
     }
 
     private static String sizeOf(File f) {
@@ -392,12 +345,8 @@ public class LauncherActivity extends Activity {
         File[] kids = f.listFiles();
         if (kids == null)
             return "0 MB";
-        for (File k : kids) {
-            if (k.isDirectory())
-                total += k.getTotalSpace() == 0 ? 0 : dirSize(k);
-            else
-                total += k.length();
-        }
+        for (File k : kids)
+            total += k.isDirectory() ? dirSize(k) : k.length();
         return (total / (1024 * 1024)) + " MB";
     }
 
@@ -437,83 +386,265 @@ public class LauncherActivity extends Activity {
         super.onActivityResult(request, result, data);
         Uri uri = (request == PICK_IMAGE && result == RESULT_OK && data != null)
                 ? data.getData() : null;
-        if (uri == null)
-            return;
-
-        long fd;
-        try {
-            ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
-            if (pfd == null) {
-                status.setText("Cannot open that file");
-                return;
-            }
-            fd = pfd.detachFd();
-        } catch (Exception e) {
-            status.setText("Cannot open that file: " + e.getMessage());
-            return;
-        }
-
-        String probe = nativeProbe(fd);
-        boolean pal = nativeProbeIsPal();
-        detail.setText(probe);
-        if (!pal) {
-            nativeClose(fd);
-            status.setText("Not the disc this port needs");
-            return;
-        }
-        if (getIntent().getBooleanExtra("probe_only", false)) {
-            status.setText("Probe only: this disc would be imported");
-            nativeClose(fd);
-            return;
-        }
-        if (new File(gameDir, "default.xbe").isFile()) {
-            final long ffd = fd;
-            new AlertDialog.Builder(this)
-                    .setTitle("Replace the game data?")
-                    .setMessage("Your saves are kept. The installed game files are replaced.")
-                    .setPositiveButton("Replace", (d, w) -> startExtract(ffd))
-                    .setNegativeButton("Cancel", (d, w) -> nativeClose(ffd))
-                    .show();
-            return;
-        }
-        startExtract(fd);
+        if (uri != null)
+            importUri(uri);
     }
 
-    private void startExtract(final long fd) {
-        status.setText("Extracting...");
-        pick.setEnabled(false);
-        play.setEnabled(false);
-        bar.setVisibility(ProgressBar.VISIBLE);
-        bar.setProgress(0);
+    private void play() {
+        writeSettings();
+        startActivity(new Intent(this, org.libsdl.app.SDLActivity.class));
+    }
 
-        /* 8 MB of stack, not the ART default: what the reader recurses to
-         * depends on the image, and an 8 MB stack makes a pathological table
-         * a slow failure instead of a crash. */
-        worker = new Thread(null, () -> {
-            final int rc = nativeExtract(fd, gameDir.getAbsolutePath());
-            runOnUiThread(() -> {
-                bar.setVisibility(ProgressBar.GONE);
-                pick.setEnabled(true);
-                if (rc == 0) {
-                    refresh();
+    private void openOptions() {
+        startActivity(new Intent(this, SettingsActivity.class));
+    }
+
+    /** What this build is, where the data lives, and how to reach the releases. */
+    private void showLogs() {
+        String toolkit = BuildInfo.TOOLKIT.isEmpty() ? "" : " + toolkit " + BuildInfo.TOOLKIT;
+        String body = "Version " + BuildInfo.VERSION + "\n"
+                + "Build " + BuildInfo.COMMIT + toolkit + "\n"
+                + BuildInfo.DATE + "\n\n"
+                + "Game data: " + gameDir + "\n"
+                + (installed ? sizeText + " on device" : "not installed") + "\n\n"
+                + "Everything the game prints goes to logcat:\n"
+                + "adb logcat -s SSX3";
+        new AlertDialog.Builder(this)
+                .setTitle("This build")
+                .setMessage(body)
+                .setPositiveButton("Releases", (d, w) -> openUrl(REPO_URL + "/releases"))
+                .setNeutralButton("Check for updates", (d, w) -> checkForUpdate())
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    /** First run: what the port needs and why. */
+    private void showRequirements() {
+        new AlertDialog.Builder(this)
+                .setTitle("You need your own disc")
+                .setMessage("SSX 3's data is not shipped with this app. Use your own PAL disc "
+                        + "image (.iso, .xiso, or a redump image).\n\n"
+                        + "It is checked against the PAL disc this port was built from before "
+                        + "anything is extracted, then unpacked into this app's own folder, "
+                        + "which takes about 2.5 GB.")
+                .setPositiveButton("Select image", (d, w) -> chooseImage())
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * The home screen. One wide PLAY tile carries the primary action; the other
+     * three are the things a player needs before or around it. The game state
+     * sits on the scrim above them, where it stays readable over the art.
+     */
+    private class Home extends View {
+
+        private final ArrayList<RectF> zones = new ArrayList<>();
+        private final ArrayList<Runnable> actions = new ArrayList<>();
+        private final float d, s;
+        private float w, h;
+
+        Home() {
+            super(LauncherActivity.this);
+            d = getResources().getDisplayMetrics().density;
+            s = getResources().getDisplayMetrics().scaledDensity;
+            setBackgroundColor(0xFF050A0E);
+            setSystemUiVisibility(SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        }
+
+        private float dp(float v) { return v * d; }
+        private float sp(float v) { return v * s; }
+
+        @Override
+        protected void onSizeChanged(int width, int height, int oldw, int oldh) {
+            w = width;
+            h = height;
+        }
+
+        private void hot(float l, float t, float r, float b, Runnable action) {
+            zones.add(new RectF(l, t, r, b));
+            actions.add(action);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            zones.clear();
+            actions.clear();
+
+            Art.plate(c, w, h, d);
+            header(c);
+            state(c);
+            bar(c);
+            legal(c);
+        }
+
+        private void header(Canvas c) {
+            Ui.textGradient(c, "SSX", dp(26), dp(48), sp(34), Ui.COND, -0.09f,
+                    0xFFFFFFFF, 0xFF9FD2E8);
+            float w0 = Ui.width("SSX", sp(34), Ui.COND, -0.09f);
+            Ui.text(c, " 3", dp(26) + w0, dp(48), sp(34), ORANGE, Ui.COND, -0.09f);
+            Ui.tracked(c, "RECOMPILED FOR ANDROID", dp(28), dp(63), sp(7.5f), 0xCCC7DCEA,
+                    Ui.MED, dp(1.7f));
+            Ui.tracked(c, "XBOX · PAL · ARM64", dp(28), dp(74), sp(7), 0x8FA8BAC9, Ui.MED, dp(1.2f));
+
+            String label = shortBuild() + "  ·  " + updateText;
+            float tw = Ui.trackedWidth(label, sp(8), Ui.MED, dp(0.6f));
+            float cw = tw + dp(26);
+            float cx = w - dp(26) - cw;
+            Ui.rr(c, cx, dp(22), w - dp(26), dp(48), dp(13), 0x66040A0F);
+            Ui.rrLine(c, cx, dp(22), w - dp(26), dp(48), dp(13), 0x33FFFFFF, dp(0.7f));
+            Ui.disc(c, cx + dp(12), dp(35), dp(3f), updateColor);
+            Ui.tracked(c, label, cx + dp(20), Ui.centred(dp(22), dp(48), sp(8), Ui.MED),
+                    sp(8), 0xFFDCEAF4, Ui.MED, dp(0.6f));
+            hot(cx, dp(18), w - dp(22), dp(52), () -> {
+                if (updateUrl != null) {
+                    openUrl(updateUrl);
                 } else {
-                    status.setText("Extraction failed");
-                    detail.setText(nativeError());
-                    refresh();
+                    checkForUpdate();
                 }
             });
-        }, "xiso-extract", 8L * 1024 * 1024);
-        worker.start();
-        pollProgress();
+        }
+
+        private void state(Canvas c) {
+            float m = dp(26);
+            float barH = dp(104);
+            float barB = h - dp(22);
+            float barT = barB - barH;
+
+            String left = statusText == null ? "" : statusText;
+            Ui.tracked(c, left.toUpperCase(), m, barT - dp(34), sp(8.5f),
+                    installed ? 0xE6FFFFFF : 0xFFFFC466, Ui.MED, dp(1.5f));
+
+            String right = installed
+                    ? "PAL · " + sizeText + " ON DEVICE"
+                    : "YOUR OWN PAL DISC IMAGE IS REQUIRED";
+            float rw = Ui.trackedWidth(right, sp(8), Ui.MED, dp(1.2f));
+            Ui.tracked(c, right, w - m - rw, barT - dp(34), sp(8), 0xA6FFFFFF, Ui.MED, dp(1.2f));
+
+            if (detailText != null && detailText.length() > 0) {
+                String line = Ui.fit(detailText.replace('\n', ' '), w - 2 * m,
+                        sp(7.5f), Ui.REG, 0);
+                Ui.text(c, line, m, barT - dp(20), sp(7.5f), 0x99B7C9D6, Ui.REG, 0);
+            }
+
+            if (progress >= 0) {
+                float py = barT - dp(10);
+                Ui.rect(c, m, py, w - m, py + dp(2), 0x33FFFFFF);
+                Ui.rect(c, m, py, m + (w - 2 * m) * (progress / 1000f), py + dp(2), ORANGE);
+            }
+        }
+
+        private void bar(Canvas c) {
+            float m = dp(26);
+            float barH = dp(104);
+            float barB = h - dp(22);
+            float barT = barB - barH;
+            float gap = dp(12);
+            float total = w - 2 * m - 3 * gap;
+            float w1 = total * 0.40f, w2 = total * 0.23f, w3 = total * 0.19f, w4 = total * 0.18f;
+
+            float x = m;
+            if (installed) {
+                playTile(c, x, barT, w1, barH);
+            } else {
+                accentTile(c, x, barT, w1, barH, busy ? "IMPORTING" : "IMPORT",
+                        busy ? "reading the disc" : "select your PAL disc",
+                        busy ? null : LauncherActivity.this::chooseImage);
+            }
+            x += w1 + gap;
+            tile(c, x, barT, w2, barH, installed ? "IMPORT ISO" : "WHAT YOU NEED",
+                    installed ? "replace the game image" : "what the port needs",
+                    installed ? LauncherActivity.this::chooseImage : LauncherActivity.this::showRequirements);
+            x += w2 + gap;
+            tile(c, x, barT, w3, barH, "OPTIONS", "display · graphics", LauncherActivity.this::openOptions);
+            x += w3 + gap;
+            tile(c, x, barT, w4, barH, "LOGS", "this build", LauncherActivity.this::showLogs);
+        }
+
+        private void playTile(Canvas c, float l, float t, float bw, float bh) {
+            if (busy) {
+                accentTile(c, l, t, bw, bh, "IMPORTING",
+                        progress >= 0 ? (progress / 10) + "% written" : "reading the disc", null);
+                return;
+            }
+            accentFill(c, l, t, bw, bh);
+            Ui.text(c, "PLAY", l + dp(18), t + dp(60), sp(38), 0xFFFFFFFF, Ui.COND, -0.10f);
+            Ui.tracked(c, "PEAK 1 · READY", l + dp(20), t + dp(80), sp(8), 0xE6FFFFFF,
+                    Ui.MED, dp(1.2f));
+
+            float r = dp(15);
+            float ccx = l + bw - dp(30), ccy = t + bh / 2f;
+            c.drawCircle(ccx, ccy, r, Ui.stroke(0x33FFFFFF, r));
+            Path tri = new Path();
+            tri.moveTo(ccx - dp(4), ccy - dp(6.5f));
+            tri.lineTo(ccx + dp(7), ccy);
+            tri.lineTo(ccx - dp(4), ccy + dp(6.5f));
+            tri.close();
+            c.drawPath(tri, Ui.fill(0xFFFFFFFF));
+            hot(l, t, l + bw, t + bh, LauncherActivity.this::play);
+        }
+
+        private void accentTile(Canvas c, float l, float t, float bw, float bh,
+                                String title, String sub, Runnable action) {
+            accentFill(c, l, t, bw, bh);
+            float size = title.length() > 6 ? sp(26) : sp(38);
+            Ui.text(c, title, l + dp(18), t + dp(60), size, 0xFFFFFFFF, Ui.COND, -0.10f);
+            Ui.tracked(c, sub.toUpperCase(), l + dp(20), t + dp(80), sp(8), 0xE6FFFFFF,
+                    Ui.MED, dp(1.2f));
+            if (action != null) hot(l, t, l + bw, t + bh, action);
+        }
+
+        private void accentFill(Canvas c, float l, float t, float bw, float bh) {
+            Paint q = Ui.stroke(0xFFFFFFFF, 1);
+            q.setStyle(Paint.Style.FILL);
+            q.setShader(new android.graphics.LinearGradient(l, t, l + bw, t + bh,
+                    new int[]{ORANGE, ORANGE_DEEP}, null, android.graphics.Shader.TileMode.CLAMP));
+            c.drawRoundRect(l, t, l + bw, t + bh, dp(10), dp(10), q);
+            Ui.rrLine(c, l, t, l + bw, t + bh, dp(10), 0x33FFFFFF, dp(0.8f));
+        }
+
+        private void tile(Canvas c, float l, float t, float bw, float bh, String title,
+                          String sub, Runnable action) {
+            boolean on = !busy;
+            Ui.rr(c, l, t, l + bw, t + bh, dp(10), on ? 0xB3070D13 : 0x8C070D13);
+            Ui.rrLine(c, l, t, l + bw, t + bh, dp(10), on ? 0x2EFFFFFF : 0x1AFFFFFF, dp(0.8f));
+            Ui.text(c, title, l + dp(14), t + dp(36), sp(13),
+                    on ? 0xFFFFFFFF : 0x99FFFFFF, Ui.COND, -0.04f);
+            Ui.text(c, sub, l + dp(14), t + dp(51), sp(9),
+                    on ? 0xFFB9CBD9 : 0x77B9CBD9, Ui.REG, 0);
+            Ui.rr(c, l + dp(14), t + bh - dp(20), l + dp(32), t + bh - dp(18), dp(1),
+                    on ? 0x66FF7A12 : 0x33FF7A12);
+            if (action != null && on) hot(l, t, l + bw, t + bh, action);
+        }
+
+        private void legal(Canvas c) {
+            Ui.text(c, "SSX 3 is a trademark of its owners. No game data ships with this app.",
+                    dp(26), h - dp(7), sp(7), 0x66FFFFFF, Ui.REG, 0);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) return true;
+            if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                for (int i = zones.size() - 1; i >= 0; i--) {
+                    if (zones.get(i).contains(e.getX(), e.getY())) {
+                        actions.get(i).run();
+                        invalidate();
+                        return true;
+                    }
+                }
+            }
+            return super.onTouchEvent(e);
+        }
     }
 
-    private void pollProgress() {
-        long total = nativeTotal(), done = nativeDone();
-        if (total > 0) {
-            bar.setProgress((int) Math.min(1000, done * 1000 / total));
-            detail.setText((done / (1024 * 1024)) + " / " + (total / (1024 * 1024)) + " MB");
-        }
-        if (worker != null && worker.isAlive())
-            handler.postDelayed(this::pollProgress, 250);
+    /** Version alone on a release; a dev build has no tag to look up. */
+    private static String shortBuild() {
+        return BuildInfo.RELEASE ? "v" + BuildInfo.VERSION : "dev " + BuildInfo.COMMIT;
     }
 }

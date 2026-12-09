@@ -1,191 +1,340 @@
 package com.douglashalse.ssx3;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.DialogInterface;
-import android.graphics.Color;
-import android.graphics.Typeface;
+import android.graphics.Canvas;
+import android.graphics.RectF;
 import android.os.Bundle;
-import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 
 import java.io.File;
+import java.util.ArrayList;
 
 /**
- * Settings, one row per knob: tap a row, pick from a list, and the choice is
- * written to {@code <root>/recomp.cfg} before the game starts.
+ * Settings, one section at a time: a rail on the left, the rows of the chosen
+ * section on the right, every value on screen and editable in place.
  *
- * Rows rather than a switchboard because every option here is an enumeration
- * (the game reads strings like {@code RECOMP_MSAA=4}); a dialog keeps the
- * current value visible and is what Android does for the same job elsewhere.
+ * Rows rather than a switchboard, and no modal pickers: each option is an
+ * enumeration the game reads as a string ({@code RECOMP_MSAA=4}), and a control
+ * that shows all of its stops is both faster to use and honest about what the
+ * game will get. Two values are a switch, three or four are segments, longer
+ * lists are a slider over the same discrete stops.
  */
 public class SettingsActivity extends Activity {
 
-    private static final int BG = 0xFF101418;
-    private static final int FG = 0xFFEAF2FF;
-    private static final int MUTED = 0xFF8FA3B8;
-    private static final int ACCENT = 0xFF6FB3FF;
+    private static final int BG = 0xFF070C11;
+    private static final int FG = 0xFFF2F7FB;
+    private static final int MUTED = 0xFF7C93A6;
+    private static final int ACCENT = 0xFFFF7A12;
+    private static final int ICE = 0xFF6FD2FF;
 
-    private LinearLayout list;
-    private int pad;
+    private static final int ROW_DP = 52;
 
+    private Options options;
     private File root;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         root = new File(getExternalFilesDir(null), "ssx3");
-        setContentView(buildUi());
+        setContentView(options = new Options());
+        hideSystemBars();
     }
 
-    private ScrollView buildUi() {
-        pad = (int) (20 * getResources().getDisplayMetrics().density);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(pad, pad, pad, pad);
-        scroll.addView(list, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        rebuild();
-        return scroll;
+    private void hideSystemBars() {
+        try {
+            getWindow().getInsetsController().hide(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        } catch (Throwable ignored) { }
     }
 
-    private void rebuild() {
-        list.removeAllViews();
-
-        TextView title = new TextView(this);
-        title.setText("Settings");
-        title.setTextSize(24);
-        title.setTypeface(title.getTypeface(), Typeface.BOLD);
-        title.setTextColor(FG);
-        list.addView(title);
-
-        TextView note = new TextView(this);
-        note.setText("Applies the next time you press Play. Nothing here changes the "
-                + "game's own options.");
-        note.setTextSize(12);
-        note.setTextColor(MUTED);
-        note.setPadding(0, pad / 4, 0, pad / 2);
-        list.addView(note);
-
-        for (String group : Settings.groups()) {
-            TextView header = new TextView(this);
-            header.setText(group.toUpperCase());
-            header.setTextSize(11);
-            header.setTypeface(header.getTypeface(), Typeface.BOLD);
-            header.setTextColor(ACCENT);
-            header.setPadding(0, pad, 0, pad / 3);
-            list.addView(header);
-
-            for (final Settings.Opt o : Settings.in(group))
-                list.addView(row(o));
-        }
-
-        Button reset = new Button(this);
-        reset.setText("Reset to defaults");
-        reset.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Settings.reset(SettingsActivity.this);
-                write();
-                rebuild();
-            }
-        });
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.topMargin = pad;
-        list.addView(reset, rlp);
-
-        TextView where = new TextView(this);
-        where.setText("Written to " + new File(root, "recomp.cfg"));
-        where.setTextSize(11);
-        where.setTextColor(0xFF5E7183);
-        where.setPadding(0, pad / 2, 0, pad);
-        list.addView(where);
-    }
-
-    private LinearLayout row(final Settings.Opt o) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(pad / 3, pad / 3, pad / 3, pad / 3);
-        row.setBackgroundColor(0xFF171C22);
-        row.setClickable(true);
-        row.setFocusable(true);
-
-        LinearLayout text = new LinearLayout(this);
-        text.setOrientation(LinearLayout.VERTICAL);
-        text.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView name = new TextView(this);
-        name.setText(o.title);
-        name.setTextSize(16);
-        name.setTextColor(FG);
-        text.addView(name);
-
-        if (o.summary != null) {
-            TextView sub = new TextView(this);
-            sub.setText(o.summary);
-            sub.setTextSize(11);
-            sub.setTextColor(MUTED);
-            text.addView(sub);
-        }
-        row.addView(text);
-
-        final TextView value = new TextView(this);
-        value.setText(o.labels[Settings.index(this, o)]);
-        value.setTextSize(14);
-        value.setTextColor(ACCENT);
-        value.setPadding(pad / 2, 0, 0, 0);
-        row.addView(value);
-
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                /* The dark device dialog, so the choice list does not flash
-                 * white over the dark screen. */
-                new AlertDialog.Builder(SettingsActivity.this,
-                        android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                        .setTitle(o.title)
-                        .setSingleChoiceItems(o.labels, Settings.index(SettingsActivity.this, o),
-                                new DialogInterface.OnClickListener() {
-                                    @Override
-                                    public void onClick(DialogInterface dialog, int which) {
-                                        Settings.set(SettingsActivity.this, o, which);
-                                        value.setText(o.labels[which]);
-                                        write();
-                                        dialog.dismiss();
-                                    }
-                                })
-                        .setNegativeButton("Cancel", null)
-                        .show();
-            }
-        });
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = Math.max(2, pad / 12);
-        row.setLayoutParams(lp);
-        return row;
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) hideSystemBars();
     }
 
     private void write() {
         try {
             Settings.write(this, root);
+            options.error = null;
         } catch (Exception e) {
-            TextView where = new TextView(this);
-            where.setText("Cannot write recomp.cfg: " + e);
-            where.setTextColor(Color.RED);
-            where.setTextSize(12);
-            list.addView(where);
+            options.error = "Cannot write recomp.cfg: " + e.getMessage();
+        }
+        options.invalidate();
+    }
+
+    /* ------------------------------------------------------------------ */
+
+    /** A row's clickable area, plus the track geometry when it is a slider. */
+    private static final class Hit {
+        final RectF r = new RectF();
+        Runnable tap;
+        float trackL, trackR;
+        int stops;
+        Settings.Opt opt;
+    }
+
+    private class Options extends View {
+
+        private final ArrayList<Hit> hits = new ArrayList<>();
+        private final float d, s;
+        private float w, h;
+        private int group;
+        String error;
+
+        Options() {
+            super(SettingsActivity.this);
+            d = getResources().getDisplayMetrics().density;
+            s = getResources().getDisplayMetrics().scaledDensity;
+            setBackgroundColor(BG);
+        }
+
+        private float dp(float v) { return v * d; }
+        private float sp(float v) { return v * s; }
+
+        @Override
+        protected void onSizeChanged(int width, int height, int oldw, int oldh) {
+            w = width;
+            h = height;
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            hits.clear();
+
+            Ui.rect(c, 0, 0, w, h, BG);
+            Ui.vgrad(c, 0, 0, w, dp(120), 0xFF101B26, BG);
+
+            header(c);
+            rail(c);
+            content(c);
+            footer(c);
+        }
+
+        private void header(Canvas c) {
+            Ui.text(c, "OPTIONS", dp(26), dp(44), sp(21), FG, Ui.COND, -0.06f);
+            Ui.tracked(c, "APPLIED THE NEXT TIME YOU PRESS PLAY", dp(27), dp(58), sp(7),
+                    MUTED, Ui.MED, dp(1.1f));
+            String cfg = "RECOMP.CFG";
+            Ui.tracked(c, cfg, w - dp(26) - Ui.trackedWidth(cfg, sp(8), Ui.MONO, dp(0.8f)),
+                    dp(38), sp(8), ICE, Ui.MONO, dp(0.8f));
+        }
+
+        private void rail(Canvas c) {
+            float railW = dp(176);
+            float railT = dp(78);
+            float rh = dp(40);
+            ArrayList<String> groups = new ArrayList<>(Settings.groups());
+            float panelBottom = railT + dp(8) + groups.size() * (rh + dp(2)) + dp(4);
+            Ui.rect(c, dp(26), railT, dp(26) + railW, panelBottom, 0x0DFFFFFF);
+            for (int i = 0; i < groups.size(); i++) {
+                String name = groups.get(i);
+                float y = railT + dp(8) + i * (rh + dp(2));
+                boolean sel = i == group;
+                if (sel) Ui.rect(c, dp(26), y, dp(26) + railW, y + rh, 0x1AFF7A12);
+                if (sel) Ui.rect(c, dp(26), y, dp(26) + dp(3), y + rh, ACCENT);
+                Ui.text(c, name.toUpperCase(), dp(42), Ui.centred(y, y + rh, sp(11), Ui.MED),
+                        sp(11), sel ? FG : 0xFF8FA3B3, Ui.MED, 0);
+                String n = String.valueOf(Settings.in(name).size());
+                Ui.text(c, n, dp(26) + railW - dp(14) - Ui.width(n, sp(9), Ui.MONO, 0),
+                        Ui.centred(y, y + rh, sp(9), Ui.MONO), sp(9),
+                        sel ? 0xFFFFB078 : 0xFF4E6172, Ui.MONO, 0);
+                final int g = i;
+                Hit hit = new Hit();
+                hit.r.set(dp(26), y, dp(26) + railW, y + rh);
+                hit.tap = () -> { group = g; invalidate(); };
+                hits.add(hit);
+            }
+
+            Ui.text(c, "BACK", dp(42), panelBottom + dp(26), sp(10), 0xFF8FA3B3, Ui.MED, 0);
+            Hit back = new Hit();
+            back.r.set(dp(26), panelBottom + dp(6), dp(140), panelBottom + dp(40));
+            back.tap = this::close;
+            hits.add(back);
+        }
+
+        private void close() {
+            SettingsActivity.this.finish();
+        }
+
+        private void content(Canvas c) {
+            float l = dp(26) + dp(176) + dp(22);
+            float r = w - dp(26);
+            float top = dp(78);
+            ArrayList<String> groups = new ArrayList<>(Settings.groups());
+            ArrayList<Settings.Opt> opts = new ArrayList<>(Settings.in(groups.get(group)));
+
+            float gw = (r - l - dp(16)) / 2f;
+            float rowH = dp(ROW_DP);
+            for (int i = 0; i < opts.size(); i++) {
+                int col = i % 2, row = i / 2;
+                float x = l + col * (gw + dp(16));
+                float ry = top + dp(6) + row * (rowH + dp(8));
+                row(c, opts.get(i), x, ry, gw, rowH);
+            }
+
+            float rowsUsed = (opts.size() + 1) / 2;
+            float hintY = top + dp(6) + rowsUsed * (rowH + dp(8)) + dp(12);
+            if (hintY < h - dp(76)) {
+                Ui.tracked(c, "THE GAME'S OWN OPTIONS ARE SEPARATE · THESE ARE READ WHEN IT STARTS",
+                        l, hintY, sp(7), 0xFF4E6172, Ui.MED, dp(0.8f));
+            }
+
+            if (error != null) {
+                Ui.text(c, Ui.fit(error, r - l, sp(8), Ui.REG, 0), l, h - dp(38), sp(8),
+                        0xFFFF8A6A, Ui.REG, 0);
+            }
+        }
+
+        private void row(Canvas c, Settings.Opt o, float l, float y, float gw, float rowH) {
+            int idx = Settings.index(SettingsActivity.this, o);
+            Ui.rr(c, l, y, l + gw, y + rowH, dp(6), 0x0EFFFFFF);
+
+            if (o.labels.length == 2 && isOnOff(o)) {
+                Ui.text(c, o.title, l + dp(12), Ui.centred(y, y + rowH, sp(10.5f), Ui.MED),
+                        sp(10.5f), 0xFFE6EFF6, Ui.MED, 0);
+                float pw = dp(34), ph = dp(18);
+                float px = l + gw - dp(12) - pw, py = y + (rowH - ph) / 2f;
+                boolean on = idx == 1;
+                Ui.rr(c, px, py, px + pw, py + ph, ph / 2f, on ? ACCENT : 0x0FFFFFFF);
+                Ui.disc(c, on ? px + pw - ph / 2f : px + ph / 2f, py + ph / 2f,
+                        ph / 2f - dp(1.6f), on ? 0xFFFFFFFF : 0xFF7A8E9B);
+                Hit hit = new Hit();
+                hit.r.set(l, y, l + gw, y + rowH);
+                hit.tap = () -> {
+                    Settings.set(SettingsActivity.this, o, on ? 0 : 1);
+                    write();
+                };
+                hits.add(hit);
+                return;
+            }
+
+            Ui.text(c, o.title, l + dp(12), y + dp(17), sp(10), 0xFFE6EFF6, Ui.MED, 0);
+            if (o.labels.length <= 4) segment(c, o, idx, l, y, gw, rowH);
+            else slider(c, o, idx, l, y, gw, rowH);
+        }
+
+        /** Only a plain off/on pair is a switch; a two-value choice stays visible. */
+        private boolean isOnOff(Settings.Opt o) {
+            return o.labels[0].equalsIgnoreCase("off") && o.labels[1].equalsIgnoreCase("on");
+        }
+
+        private void segment(Canvas c, Settings.Opt o, int idx, float l, float y, float gw,
+                             float rowH) {
+            float sx = l + dp(12), sw = gw - dp(24), sh = dp(18), sy = y + rowH - dp(24);
+            float cw = sw / o.labels.length;
+            for (int i = 0; i < o.labels.length; i++) {
+                boolean on = i == idx;
+                Ui.rr(c, sx + i * cw + dp(1), sy, sx + (i + 1) * cw - dp(1), sy + sh, dp(3),
+                        on ? ACCENT : 0x12FFFFFF);
+                float size = sp(7.5f);
+                String label = o.labels[i].toUpperCase();
+                Ui.text(c, label, sx + i * cw + (cw - Ui.width(label, size, Ui.MED, 0)) / 2f,
+                        Ui.centred(sy, sy + sh, size, Ui.MED), size,
+                        on ? 0xFF130800 : 0xFF8FA3B3, Ui.MED, 0);
+                final int value = i;
+                Hit hit = new Hit();
+                hit.r.set(sx + i * cw, sy, sx + (i + 1) * cw, sy + sh);
+                hit.tap = () -> {
+                    Settings.set(SettingsActivity.this, o, value);
+                    write();
+                };
+                hits.add(hit);
+            }
+        }
+
+        private void slider(Canvas c, Settings.Opt o, int idx, float l, float y, float gw,
+                            float rowH) {
+            String value = o.labels[idx].toUpperCase();
+            Ui.text(c, value, l + gw - dp(12) - Ui.width(value, sp(8), Ui.MONO, 0), y + dp(16),
+                    sp(8), ICE, Ui.MONO, 0);
+            float sx = l + dp(12), ex = l + gw - dp(12), ty = y + rowH - dp(15);
+            Ui.rr(c, sx, ty - dp(1), ex, ty + dp(1), dp(1), 0x22FFFFFF);
+            float pos = idx / (float) (o.labels.length - 1);
+            Ui.rr(c, sx, ty - dp(1), sx + (ex - sx) * pos, ty + dp(1), dp(1), ACCENT);
+            for (int i = 0; i < o.labels.length; i++) {
+                float x = sx + (ex - sx) * i / (float) (o.labels.length - 1);
+                Ui.disc(c, x, ty, dp(1.4f), 0x66FFFFFF);
+            }
+            Ui.disc(c, sx + (ex - sx) * pos, ty, dp(4.5f), 0xFFFFFFFF);
+
+            Hit hit = new Hit();
+            hit.r.set(l, y, l + gw, y + rowH);
+            hit.trackL = sx;
+            hit.trackR = ex;
+            hit.stops = o.labels.length;
+            hit.opt = o;
+            hits.add(hit);
+        }
+
+        private void footer(Canvas c) {
+            String where = "WRITTEN TO " + new File(root, "recomp.cfg");
+            Ui.tracked(c, where.toUpperCase(), dp(26) + dp(176) + dp(22), h - dp(38), sp(7),
+                    0xFF4E6172, Ui.MED, dp(0.9f));
+
+            String reset = "RESET TO DEFAULTS";
+            float rw = Ui.trackedWidth(reset, sp(8), Ui.MED, dp(1));
+            float rx = w - dp(26) - rw;
+            Ui.tracked(c, reset, rx, h - dp(38), sp(8), 0xFFFFB078, Ui.MED, dp(1));
+            Hit hit = new Hit();
+            hit.r.set(rx - dp(12), h - dp(58), w - dp(20), h - dp(20));
+            hit.tap = () -> {
+                Settings.reset(SettingsActivity.this);
+                write();
+            };
+            hits.add(hit);
+        }
+
+        private void applySlider(Hit hit, float x) {
+            if (hit.opt == null || hit.stops < 2) return;
+            float f = (x - hit.trackL) / (hit.trackR - hit.trackL);
+            int i = Math.round(Math.max(0, Math.min(1, f)) * (hit.stops - 1));
+            if (i != Settings.index(SettingsActivity.this, hit.opt)) {
+                Settings.set(SettingsActivity.this, hit.opt, i);
+                write();
+            }
+        }
+
+        private Hit find(float x, float y) {
+            for (int i = hits.size() - 1; i >= 0; i--) {
+                Hit hit = hits.get(i);
+                if (hit.opt != null && hit.r.contains(x, y)) return hit;
+            }
+            for (int i = hits.size() - 1; i >= 0; i--)
+                if (hits.get(i).r.contains(x, y)) return hits.get(i);
+            return null;
+        }
+
+        private Hit active;
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                active = find(e.getX(), e.getY());
+                return true;
+            }
+            if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                if (active != null) applySlider(active, e.getX());
+                return true;
+            }
+            if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                if (active != null) {
+                    if (active.opt != null) {
+                        applySlider(active, e.getX());
+                    } else if (active.tap != null) {
+                        active.tap.run();
+                    }
+                }
+                active = null;
+                invalidate();
+                return true;
+            }
+            if (e.getActionMasked() == MotionEvent.ACTION_CANCEL) active = null;
+            return true;
         }
     }
 }
