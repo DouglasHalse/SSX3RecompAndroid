@@ -30,7 +30,7 @@ public class SettingsActivity extends Activity {
     private static final int ACCENT = 0xFFFF7A12;
     private static final int ICE = 0xFF6FD2FF;
 
-    private static final int ROW_DP = 52;
+    private static final int ROW_DP = 48;
 
     private Options options;
     private File root;
@@ -40,6 +40,12 @@ public class SettingsActivity extends Activity {
         super.onCreate(saved);
         root = new File(getExternalFilesDir(null), "ssx3");
         setContentView(options = new Options());
+        options.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets i = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            options.setInsets(i.left, i.top, i.right, i.bottom);
+            return insets;
+        });
         hideSystemBars();
     }
 
@@ -81,7 +87,9 @@ public class SettingsActivity extends Activity {
 
         private final ArrayList<Hit> hits = new ArrayList<>();
         private final float d, s;
-        private float w, h;
+        private float w, h;          // content box, inside the cutout and bars
+        private float fw, fh;        // full surface
+        private float insetL, insetT, insetR, insetB;
         private int group;
         String error;
 
@@ -97,8 +105,23 @@ public class SettingsActivity extends Activity {
 
         @Override
         protected void onSizeChanged(int width, int height, int oldw, int oldh) {
-            w = width;
-            h = height;
+            fw = width;
+            fh = height;
+            relayout();
+        }
+
+        void setInsets(float l, float t, float r, float b) {
+            insetL = l;
+            insetT = t;
+            insetR = r;
+            insetB = b;
+            relayout();
+        }
+
+        private void relayout() {
+            w = fw - insetL - insetR;
+            h = fh - insetT - insetB;
+            invalidate();
         }
 
         @Override
@@ -106,13 +129,16 @@ public class SettingsActivity extends Activity {
             super.onDraw(c);
             hits.clear();
 
-            Ui.rect(c, 0, 0, w, h, BG);
-            Ui.vgrad(c, 0, 0, w, dp(120), 0xFF101B26, BG);
+            Ui.rect(c, 0, 0, fw, fh, BG);
+            Ui.vgrad(c, 0, 0, fw, dp(120), 0xFF101B26, BG);
 
+            c.save();
+            c.translate(insetL, insetT);
             header(c);
             rail(c);
             content(c);
             footer(c);
+            c.restore();
         }
 
         private void header(Canvas c) {
@@ -173,12 +199,12 @@ public class SettingsActivity extends Activity {
             for (int i = 0; i < opts.size(); i++) {
                 int col = i % 2, row = i / 2;
                 float x = l + col * (gw + dp(16));
-                float ry = top + dp(6) + row * (rowH + dp(8));
+                float ry = top + dp(6) + row * (rowH + dp(6));
                 row(c, opts.get(i), x, ry, gw, rowH);
             }
 
             float rowsUsed = (opts.size() + 1) / 2;
-            float hintY = top + dp(6) + rowsUsed * (rowH + dp(8)) + dp(12);
+            float hintY = top + dp(6) + rowsUsed * (rowH + dp(6)) + dp(10);
             if (hintY < h - dp(76)) {
                 Ui.tracked(c, "THE GAME'S OWN OPTIONS ARE SEPARATE · THESE ARE READ WHEN IT STARTS",
                         l, hintY, sp(7), 0xFF4E6172, Ui.MED, dp(0.8f));
@@ -272,13 +298,17 @@ public class SettingsActivity extends Activity {
         }
 
         private void footer(Canvas c) {
-            String where = "WRITTEN TO " + new File(root, "recomp.cfg");
-            Ui.tracked(c, where.toUpperCase(), dp(26) + dp(176) + dp(22), h - dp(38), sp(7),
-                    0xFF4E6172, Ui.MED, dp(0.9f));
-
+            float l = dp(26) + dp(176) + dp(22);
             String reset = "RESET TO DEFAULTS";
             float rw = Ui.trackedWidth(reset, sp(8), Ui.MED, dp(1));
             float rx = w - dp(26) - rw;
+
+            /* The path is worth showing; it does not get to run into the button. */
+            String where = ("WRITTEN TO " + new File(root, "recomp.cfg")).toUpperCase();
+            float avail = rx - dp(26) - l;
+            Ui.tracked(c, Ui.fitTracked(where, avail, sp(7), Ui.MED, dp(0.9f)),
+                    l, h - dp(38), sp(7), 0xFF4E6172, Ui.MED, dp(0.9f));
+
             Ui.tracked(c, reset, rx, h - dp(38), sp(8), 0xFFFFB078, Ui.MED, dp(1));
             Hit hit = new Hit();
             hit.r.set(rx - dp(12), h - dp(58), w - dp(20), h - dp(20));
