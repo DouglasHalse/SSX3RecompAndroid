@@ -1216,6 +1216,86 @@ index bb42c28..30ff976 100644
  else()
      add_library(xbox_d3d8 STATIC
          d3d8_gl.c
+diff --git a/src/d3d/d3d8_swizzle.h b/src/d3d/d3d8_swizzle.h
+index 281b4d2..10a04a9 100644
+--- a/src/d3d/d3d8_swizzle.h
++++ b/src/d3d/d3d8_swizzle.h
+@@ -415,6 +415,75 @@ static inline int d3d8_dxt_decode_texel(const uint8_t *base, uint32_t fmt,
+     return 1;
+ }
+ 
++/* A whole DXT1/DXT3/DXT5 block, texel i (row-major, 4x4) into out[i]:
++ * exactly what d3d8_dxt_decode_texel gives for each, in one pass. */
++static inline int d3d8_dxt_decode_block(const uint8_t *b, uint32_t fmt, uint32_t out[16])
++{
++    uint32_t block_bytes = d3d8_format_dxt_block_bytes(fmt);
++    uint32_t alpha[16], c[4], c0, c1, i, idx;
++
++    if (!block_bytes)
++        return 0;
++    for (i = 0; i < 16; i++)
++        alpha[i] = 255u;
++    if (block_bytes == 16) {
++        if (fmt == 0x0E) {                 /* DXT3: 4 bits per texel, packed */
++            for (i = 0; i < 16; i++) {
++                uint32_t nib = b[i >> 1];
++                alpha[i] = d3d8_expand_channel((i & 1u) ? (nib >> 4) : (nib & 0x0Fu), 4);
++            }
++        } else {                           /* DXT5: two endpoints + 3-bit indices */
++            uint32_t a0 = b[0], a1 = b[1], a[8];
++            uint64_t bits = 0;
++            for (i = 0; i < 6; i++)
++                bits |= (uint64_t)b[2 + i] << (8 * i);
++            a[0] = a0; a[1] = a1;
++            if (a0 > a1)
++                for (i = 1; i < 7; i++)
++                    a[i + 1] = ((7 - i) * a0 + i * a1) / 7;
++            else {
++                for (i = 1; i < 5; i++)
++                    a[i + 1] = ((5 - i) * a0 + i * a1) / 5;
++                a[6] = 0; a[7] = 255;
++            }
++            for (i = 0; i < 16; i++)
++                alpha[i] = a[(bits >> (3 * i)) & 7u];
++        }
++        b += 8;
++    }
++
++    c0 = (uint32_t)b[0] | ((uint32_t)b[1] << 8);
++    c1 = (uint32_t)b[2] | ((uint32_t)b[3] << 8);
++    for (i = 0; i < 2; i++) {
++        uint32_t rgb = i ? c1 : c0;
++        c[i] = (d3d8_expand_channel((rgb >> 11) & 0x1Fu, 5) << 16)
++             | (d3d8_expand_channel((rgb >>  5) & 0x3Fu, 6) <<  8)
++             |  d3d8_expand_channel( rgb        & 0x1Fu, 5);
++    }
++    c[2] = c[3] = 0;
++    if (c0 > c1 || block_bytes == 16) {
++        for (i = 0; i < 3; i++) {
++            uint32_t sh = i * 8, m0 = (c[0] >> sh) & 0xFFu, m1 = (c[1] >> sh) & 0xFFu;
++            c[2] |= ((2 * m0 + m1) / 3) << sh;
++            c[3] |= ((m0 + 2 * m1) / 3) << sh;
++        }
++    } else {
++        for (i = 0; i < 3; i++) {
++            uint32_t sh = i * 8, m0 = (c[0] >> sh) & 0xFFu, m1 = (c[1] >> sh) & 0xFFu;
++            c[2] |= ((m0 + m1) / 2) << sh;
++        }
++    }
++
++    idx = (uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
++    for (i = 0; i < 16; i++) {
++        uint32_t k = (idx >> (2 * i)) & 3u, a = alpha[i];
++        if (block_bytes == 8 && c0 <= c1 && k == 3)
++            a = 0;                         /* DXT1's one bit of alpha */
++        out[i] = (a << 24) | (c[k] & 0x00FFFFFFu);
++    }
++    return 1;
++}
++
+ static inline int d3d8_format_is_swizzled(uint32_t fmt)
+ {
+     /* Linear formats (0x10-0x41 range excludes the non-LIN 0x19-0x3C range) */
 diff --git a/src/input/CMakeLists.txt b/src/input/CMakeLists.txt
 index ae6228d..18f6582 100644
 --- a/src/input/CMakeLists.txt
@@ -1280,7 +1360,7 @@ index 59eafd1..b089fc5 100644
  /* The pad the held keys make, through the one map, resolved by the mapping
   * rules (input_map.h). Moves the packet number on every call, as the title
 diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
-index 5175387..b7fbf0c 100644
+index 5175387..20638f5 100644
 --- a/src/input/xinput_device.c
 +++ b/src/input/xinput_device.c
 @@ -13,8 +13,257 @@
@@ -1550,7 +1630,28 @@ index 5175387..b7fbf0c 100644
          return;
      pState->Gamepad.wButtons |= kb.Gamepad.wButtons;
      for (i = 0; i < 8; i++)
-@@ -73,13 +322,13 @@ void xbox_InputInit(void)
+@@ -48,6 +297,20 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
+     pState->dwPacketNumber = kb.dwPacketNumber;
+ }
+ 
++/* xbox_InputSetBlocked: while a host-side menu is open (a title's settings
++ * overlay) the guest sees every pad at rest; the menu reads the devices
++ * itself. Pad injections (xbox_PadInject / xbox_PadAuto) are not affected.
++ * The backends' xbox_InputGetState is renamed here and wrapped at the end. */
++static volatile int s_input_blocked;
++
++void xbox_InputSetBlocked(int on)
++{
++    s_input_blocked = on != 0;
++}
++
++#define xbox_InputGetState input_get_state_impl
++DWORD input_get_state_impl(DWORD dwPort, XBOX_INPUT_STATE *pState);
++
+ /* ======================================================================== */
+ #if defined(_WIN32)
+ /* ====================  XInput backend  ================================== */
+@@ -73,13 +336,13 @@ void xbox_InputInit(void)
  
  DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  {
@@ -1566,7 +1667,7 @@ index 5175387..b7fbf0c 100644
      if (result != ERROR_SUCCESS) {
          g_controller_connected[dwPort] = FALSE;
          if (dwPort == 0) {
-@@ -87,7 +336,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -87,7 +350,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
               * playable with no controller plugged in. */
              int kb;
              memset(pState, 0, sizeof *pState);
@@ -1575,7 +1676,7 @@ index 5175387..b7fbf0c 100644
              if (mkb_merge(dwPort, pState))
                  g_controller_connected[dwPort] = TRUE;
              if (kb || mkb_enabled())
-@@ -101,27 +350,27 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -101,27 +364,27 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  
      memset(pState, 0, sizeof(XBOX_INPUT_STATE));
      pState->dwPacketNumber = xi_state.dwPacketNumber;
@@ -1624,7 +1725,7 @@ index 5175387..b7fbf0c 100644
  
      if (dwPort == 0)
          keyboard_merge(pState);
-@@ -140,6 +389,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
+@@ -140,6 +403,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
  
      if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
          return ERROR_DEVICE_NOT_CONNECTED;
@@ -1633,7 +1734,7 @@ index 5175387..b7fbf0c 100644
  
      xi_vib.wLeftMotorSpeed = pVibration->wLeftMotorSpeed;
      xi_vib.wRightMotorSpeed = pVibration->wRightMotorSpeed;
-@@ -175,7 +426,86 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+@@ -175,7 +440,86 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
  /* ====================  SDL2 GameController backend  ===================== */
  /* ======================================================================== */
  
@@ -1720,7 +1821,7 @@ index 5175387..b7fbf0c 100644
  
  static SDL_GameController *g_pads[XBOX_MAX_CONTROLLERS];
  static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS];
-@@ -297,10 +627,10 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -297,10 +641,10 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  
      update_controllers();
      SDL_LockJoysticks();
@@ -1733,7 +1834,7 @@ index 5175387..b7fbf0c 100644
              return ERROR_SUCCESS;
          return ERROR_DEVICE_NOT_CONNECTED;
      }
-@@ -308,44 +638,31 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -308,44 +652,31 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
      memset(pState, 0, sizeof(XBOX_INPUT_STATE));
      pState->dwPacketNumber = ++g_packet[dwPort];
  
@@ -1803,19 +1904,46 @@ index 5175387..b7fbf0c 100644
      SDL_UnlockJoysticks();
  
      if (dwPort == 0)
+@@ -409,3 +740,12 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+ }
+ 
+ #endif /* _WIN32 */
++
++#undef xbox_InputGetState
++DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
++{
++    DWORD r = input_get_state_impl(dwPort, pState);
++    if (r == ERROR_SUCCESS && s_input_blocked && pState)
++        memset(&pState->Gamepad, 0, sizeof pState->Gamepad);
++    return r;
++}
+diff --git a/src/input/xinput_xbox.h b/src/input/xinput_xbox.h
+index 260fa3f..024fe4a 100644
+--- a/src/input/xinput_xbox.h
++++ b/src/input/xinput_xbox.h
+@@ -93,6 +93,8 @@ void xbox_InputInit(void);
+  * Port: 0-3 (Xbox controller ports)
+  */
+ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState);
++/* While on, every pad reads at rest (a host menu has the input). */
++void xbox_InputSetBlocked(int on);
+ 
+ /**
+  * Set controller vibration.
 diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
-index 84634eb..b31b9af 100644
+index 84634eb..0cfeb81 100644
 --- a/src/kernel/CMakeLists.txt
 +++ b/src/kernel/CMakeLists.txt
-@@ -6,6 +6,7 @@ cmake_minimum_required(VERSION 3.20)
+@@ -6,6 +6,8 @@ cmake_minimum_required(VERSION 3.20)
  
  set(KERNEL_SOURCES
      kernel_path.c
 +    kernel_iso.c      # game data from an ISO image or a directory
++    kernel_mods.c
      kernel_pool.c
      kernel_rtl.c
      kernel_memory.c
-@@ -23,6 +24,7 @@ set(KERNEL_SOURCES
+@@ -23,6 +25,7 @@ set(KERNEL_SOURCES
      kernel_bridge.c
      xbox_memory_layout.c
      guest_vmem.c
@@ -1823,7 +1951,7 @@ index 84634eb..b31b9af 100644
      icall_feedback.c
      recomp_trace.c
      recomp_diff.c
-@@ -48,6 +50,9 @@ if(WIN32)
+@@ -48,6 +51,9 @@ if(WIN32)
      # platform is an INTERFACE target on Windows: it contributes the src/
      # include path that "platform/xbox_winnt.h" resolves against.
      target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt)
@@ -3298,11 +3426,223 @@ index 0000000..016d2b1
 +int xbox_iso_list(const char *host_dir, xbox_iso_ent_fn cb, void *user);
 +
 +#endif /* XBOX_KERNEL_ISO_H */
+diff --git a/src/kernel/kernel_mods.c b/src/kernel/kernel_mods.c
+new file mode 100644
+index 0000000..d44212d
+--- /dev/null
++++ b/src/kernel/kernel_mods.c
+@@ -0,0 +1,73 @@
++/* Asset mods: whole-file overrides of the game folder (kernel_mods.h). */
++#include "kernel_mods.h"
++
++#include <stdio.h>
++#include <string.h>
++
++static char s_dir[512];
++static char s_names[XBOX_MODS_MAX][128];
++static int s_count;
++
++/* A mod name is one folder inside the mods dir: no separators, no "..". */
++static int name_ok(const char *s)
++{
++    return *s && !strchr(s, '/') && !strchr(s, '\\') && !strstr(s, "..");
++}
++
++int xbox_mods_init(const char *mods_dir)
++{
++    char path[640], line[256];
++    FILE *f;
++
++    s_count = 0;
++    snprintf(s_dir, sizeof s_dir, "%s", mods_dir ? mods_dir : "");
++    if (!s_dir[0])
++        return 0;
++    snprintf(path, sizeof path, "%s/load-order.txt", s_dir);
++    if (!(f = fopen(path, "r")))
++        return 0;
++    while (s_count < XBOX_MODS_MAX && fgets(line, sizeof line, f)) {
++        char *s = line, *e;
++        while (*s == ' ' || *s == '\t')
++            s++;
++        e = s + strlen(s);
++        while (e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t'))
++            *--e = '\0';
++        if (*s == '#' || !name_ok(s) || (size_t)(e - s) >= sizeof s_names[0])
++            continue;
++        snprintf(s_names[s_count++], sizeof s_names[0], "%s", s);
++    }
++    fclose(f);
++    return s_count;
++}
++
++int xbox_mods_count(void)
++{
++    return s_count;
++}
++
++const char *xbox_mods_dir(void)
++{
++    return s_dir;
++}
++
++const char *xbox_mods_name(int i)
++{
++    return i >= 0 && i < s_count ? s_names[i] : NULL;
++}
++
++int xbox_mods_lookup(const char *rel, char *out, size_t out_size, int (*exists)(char *path))
++{
++    int i;
++    if (!s_count || !rel || !*rel || strstr(rel, ".."))
++        return 0;
++    while (*rel == '/')
++        rel++;
++    for (i = s_count - 1; i >= 0; i--) {
++        if ((size_t)snprintf(out, out_size, "%s/%s/%s", s_dir, s_names[i], rel) >= out_size)
++            continue;
++        if (exists(out))
++            return i + 1;
++    }
++    return 0;
++}
+diff --git a/src/kernel/kernel_mods.h b/src/kernel/kernel_mods.h
+new file mode 100644
+index 0000000..87483f7
+--- /dev/null
++++ b/src/kernel/kernel_mods.h
+@@ -0,0 +1,38 @@
++/*
++ * Asset mods: whole-file overrides of the game folder.
++ *
++ * <mods dir>/load-order.txt lists the enabled mods, one folder name per line
++ * (blank lines and lines starting with '#' are skipped); a later line wins
++ * over an earlier one. Each mod folder mirrors the game folder, so
++ * mods/<name>/data/x.big replaces game/data/x.big. Mods are only read.
++ */
++#ifndef XBOX_KERNEL_MODS_H
++#define XBOX_KERNEL_MODS_H
++
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define XBOX_MODS_MAX 64
++
++/* Reads <mods_dir>/load-order.txt. Returns the number of mods enabled (0 when
++ * the folder or the file is missing). Calling it again starts over. */
++int xbox_mods_init(const char *mods_dir);
++
++int xbox_mods_count(void);
++const char *xbox_mods_dir(void);        /* the folder given to xbox_mods_init */
++const char *xbox_mods_name(int i);      /* in load order, 0 = lowest priority */
++
++/* rel: a path relative to the game folder, '/' separators. Tries each enabled
++ * mod, last first. exists() gets a candidate host path, may fix its letter case
++ * in place, and returns nonzero when that file is there. On a hit the host
++ * path is in out and the return value is the mod's index + 1; 0 = no mod has it. */
++int xbox_mods_lookup(const char *rel, char *out, size_t out_size, int (*exists)(char *path));
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
 diff --git a/src/kernel/kernel_path.c b/src/kernel/kernel_path.c
-index b23dcb9..f7bd828 100644
+index b23dcb9..314d710 100644
 --- a/src/kernel/kernel_path.c
 +++ b/src/kernel/kernel_path.c
-@@ -663,6 +663,22 @@ translate:
+@@ -16,6 +16,39 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <ctype.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include "kernel_mods.h"
++
++/* Asset mods (kernel_mods.h): RECOMP_MODS_DIR, default "mods" in the working
++ * directory. Read when the paths are set up; game-folder opens look there first. */
++static void mods_setup(void)
++{
++    const char *d = getenv("RECOMP_MODS_DIR");
++    int n = xbox_mods_init(d && *d ? d : "mods");
++    for (int i = 0; i < n; i++)
++        xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "asset mod %d of %d: %s", i + 1, n, xbox_mods_name(i));
++}
++
++/* Logs a replaced file the first time only: the streamer reopens archives. */
++static void mods_log_hit(const char *rel, int mod)
++{
++    static uint32_t seen[1024];
++    uint32_t h = 2166136261u;
++    for (const char *s = rel; *s; s++)
++        h = (h ^ (uint32_t)tolower((unsigned char)*s)) * 16777619u;
++    h |= 1;                                     /* 0 marks an empty slot */
++    for (uint32_t i = 0; i < 1024; i++) {
++        uint32_t *slot = &seen[(h + i) & 1023];
++        if (*slot == h)
++            return;
++        if (!*slot) {
++            *slot = h;
++            break;
++        }
++    }
++    xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "asset mod %s replaces %s", xbox_mods_name(mod - 1), rel);
++}
+ #include <stdlib.h>
+ 
+ /* A project may set this to watch every guest path the kernel translates (for
+@@ -421,6 +454,8 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
+ {
+     WCHAR save_base[MAX_PATH];
+ 
++    mods_setup();
++
+     /* The fallbacks used to name Burnout 3 specifically, so any other title
+      * that passed NULL silently pointed its game dir and its saves at another
+      * game's folders. Generic now -- a caller that wants a title-specific
+@@ -579,6 +614,16 @@ static void xbox_remember_host_path(const wchar_t *p)
+ 
+ 
+ 
++/* For xbox_mods_lookup: Windows paths are case-insensitive already. */
++static int win_file_exists(char *path)
++{
++    WCHAR w[MAX_PATH];
++    DWORD a;
++    MultiByteToWideChar(CP_UTF8, 0, path, -1, w, MAX_PATH);
++    a = GetFileAttributesW(w);
++    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
++}
++
+ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, DWORD buf_size)
+ {
+     const char*  remainder = NULL;
+@@ -632,6 +677,22 @@ translate:
+             if (*p == L'/') *p = L'\\';
+         }
+ 
++        if (!sub_dir && base_dir == s_game_dir) {   /* a game file: an asset mod may replace it */
++            char rel[MAX_PATH], mod_path[MAX_PATH];
++            int mod;
++            snprintf(rel, sizeof(rel), "%s", remainder);
++            for (char* p = rel; *p; p++)
++                if (*p == '\\') *p = '/';
++            if ((mod = xbox_mods_lookup(rel, mod_path, sizeof(mod_path), win_file_exists)) != 0) {
++                mods_log_hit(rel, mod);
++                MultiByteToWideChar(CP_UTF8, 0, mod_path, -1, host_path_buf, buf_size);
++                for (WCHAR* p = host_path_buf; *p; p++)
++                    if (*p == L'/') *p = L'\\';
++                xbox_remember_host_path(host_path_buf);
++                return TRUE;
++            }
++        }
++
+         if (sub_dir) {
+             WCHAR sub_wide[MAX_PATH];
+             MultiByteToWideChar(CP_ACP, 0, sub_dir, -1, sub_wide, MAX_PATH);
+@@ -663,6 +724,22 @@ translate:
  }
  
  /* ======================================================================== */
@@ -3325,7 +3665,56 @@ index b23dcb9..f7bd828 100644
  #else /* !_WIN32  -- POSIX / Linux */
  /* ======================================================================== */
  
-@@ -980,4 +996,10 @@ translate:
+@@ -777,8 +854,31 @@ static void fold_case(char *path, size_t keep)
+         comp = end + 1;
+     }
+ }
++/* The mods candidate is <mods dir>/<mod>/<path the title asked for>; only the
++ * title's spelling can differ from the disc, so fold from after the mods dir
++ * (upstream's patch declared this function without defining it). */
++static void fix_path_case(char *path)
++{
++    const char *dir = xbox_mods_dir();
++    size_t keep = dir ? strlen(dir) : 0;
++
++    if (keep && !strncmp(path, dir, keep) && path[keep] == '/')
++        fold_case(path, keep);
++    else if (path[0] == '/')
++        fold_case(path, 1);
++}
++
++/* For xbox_mods_lookup: the candidate's case fixed as for game files, then a file test. */
++static int posix_file_exists(char *path)
++{
++    struct stat st;
++    fix_path_case(path);
++    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
++}
++
+ void xbox_path_init(const char* game_dir, const char* save_dir)
+ {
++    mods_setup();
+     if (game_dir) {
+         snprintf(s_game_dir, sizeof(s_game_dir), "%s", game_dir);
+     } else {
+@@ -945,6 +1045,16 @@ translate:
+         for (char* p = remainder_posix; *p; p++)
+             if (*p == '\\') *p = '/';
+ 
++        if (!sub_dir && base_dir == s_game_dir) {   /* a game file: an asset mod may replace it */
++            char mod_path[MAX_PATH];
++            int mod = xbox_mods_lookup(remainder_posix, mod_path, sizeof(mod_path), posix_file_exists);
++            if (mod) {
++                mods_log_hit(remainder_posix, mod);
++                snprintf(host_path_buf, buf_size, "%s", mod_path);
++                return TRUE;
++            }
++        }
++
+         if (sub_dir) {
+             snprintf(host_path_buf, buf_size, "%s%s/%s",
+                      base_dir, sub_dir, remainder_posix);
+@@ -980,4 +1090,10 @@ translate:
      }
  }
  
@@ -3586,7 +3975,7 @@ index 0000000..b3253b3
 +
 +#endif
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 57e8f8e..f2c3ad8 100644
+index 57e8f8e..a50c94b 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -25,6 +25,7 @@
@@ -4927,7 +5316,7 @@ index 57e8f8e..f2c3ad8 100644
                      s_unhandled[i].method, s_unhandled[i].count,
                      v.u, v.f);
          }
-@@ -5015,3 +5886,150 @@ void nv2a_pb_exec_report(void)
+@@ -5015,3 +5886,193 @@ void nv2a_pb_exec_report(void)
          s_unhandled_slot[(s_unhandled[i].method & 0x1FFC) / 4] = (uint16_t)(i + 1);
      fflush(stderr);
  }
@@ -5012,12 +5401,55 @@ index 57e8f8e..f2c3ad8 100644
 +static const Texture *s_dec_tex;
 +static uint32_t *s_dec_out;
 +
++/* RECOMP_DXT_BLOCK_DECODE=0: decode DXT textures texel by texel as before. */
++static int getenv_fast_dxt_off(void)
++{
++    static int off = -1;
++    if (off < 0) {
++        const char *e = getenv("RECOMP_DXT_BLOCK_DECODE");
++        off = e && e[0] == '0';
++    }
++    return off;
++}
++
++/* A DXT texture, block rows k, k+n, ...: each 4x4 block decoded once
++ * (d3d8_dxt_decode_block) straight into the image. Through sample_tex every
++ * texel looked its block up and a miss decoded it texel by texel -- 76 ms
++ * of CPU for the ~470 textures a race start brings in at once, most of a
++ * 132 ms frame. */
++static void tex_decode_dxt_job(int k, int n)
++{
++    const Texture *t = s_dec_tex;
++    uint32_t bb = d3d8_format_dxt_block_bytes(t->color);
++    uint32_t bw = (t->width + 3) >> 2, bh = (t->height + 3) >> 2;
++    uint32_t faces = t->cube ? 6 : 1, stride = t->cube ? tex_face_stride(t) : 0;
++    uint32_t r, bx, i, px[16];
++    for (r = (uint32_t)k; r < bh * faces; r += (uint32_t)n) {
++        uint32_t face = r / bh, by = r % bh;
++        const uint8_t *row = XBOX_HOST(t->offset + face * stride) + (size_t)by * bw * bb;
++        for (bx = 0; bx < bw; bx++) {
++            if (!d3d8_dxt_decode_block(row + (size_t)bx * bb, t->color, px))
++                for (i = 0; i < 16; i++)
++                    px[i] = 0xFFFF00FFu;
++            for (i = 0; i < 16; i++) {
++                uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
++                if (x < t->width && y < t->height)
++                    s_dec_out[((size_t)face * t->height + y) * t->width + x] = px[i];
++            }
++        }
++    }
++}
++
 +/* Rows k, k+n, ... of the texture being decoded. */
 +static void tex_decode_job(int k, int n)
 +{
 +    const Texture *t = s_dec_tex;
 +    uint32_t x, y, rows = t->cube ? t->height * 6 : t->height;
 +    uint32_t stride = t->cube ? tex_face_stride(t) : 0;
++    if (d3d8_format_dxt_block_bytes(t->color) && !getenv_fast_dxt_off()) {
++        tex_decode_dxt_job(k, n);
++        return;
++    }
 +    for (y = (uint32_t)k; y < rows; y += (uint32_t)n)
 +        for (x = 0; x < t->width; x++) {
 +            uint32_t argb = 0xFFFF00FFu;
@@ -6092,7 +6524,7 @@ index 0b2d723..f612ac4 100644
      fflush(stderr);
  }
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index 0f1c02e..b370707 100644
+index 0f1c02e..962db88 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
 @@ -450,11 +450,11 @@ static const struct { uint32_t offset; uint32_t busy_mask; } NV2A_ACK[] = {
@@ -6255,7 +6687,7 @@ index 0f1c02e..b370707 100644
      n = (s_fb_pitch * s_fb_height) / 4;
      for (i = 0; i < n; i++) {
          sum = sum * 33u + p[i];
-@@ -1449,6 +1500,147 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
+@@ -1449,6 +1500,151 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
      return (volatile uint32_t *)((char *)g_nv2a_memory + offset);
  }
  
@@ -6368,6 +6800,10 @@ index 0f1c02e..b370707 100644
 +    QueryPerformanceFrequency(&freq);
 +    idle_ticks = freq.QuadPart * (e ? atoi(e) : 2000) / 1000000;
 +    QueryPerformanceCounter(&last);
++    /* D3D's kickoff spins until this thread clears the flush bit; after a
++     * quiet spell it Sleep(1)-polls, and at normal priority a busy PC woke
++     * it 15-30 ms late (CLAUDE.md "FPS DROPS"). */
++    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 +
 +    while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
 +        /* Only the PFB flush bit (NV2A_ACK[0]). The interrupt status
@@ -6403,7 +6839,7 @@ index 0f1c02e..b370707 100644
  static DWORD WINAPI nv2a_ack_thread(LPVOID param)
  {
      volatile uint32_t *regs = (volatile uint32_t *)param;
-@@ -1515,6 +1707,49 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1515,6 +1711,49 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
              DWORD now_ms = GetTickCount();
              uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
@@ -6453,7 +6889,7 @@ index 0f1c02e..b370707 100644
              if (!flip_held
                      && (put != last_put || (now_ms - last_put_ms) > 2000)) {
                  /* Survey the segment the title just submitted, once. */
-@@ -1627,8 +1862,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1627,8 +1866,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              static uint32_t last_start = 0xFFFFFFFFu;
              uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);
              if (start != last_start) {
@@ -6465,7 +6901,7 @@ index 0f1c02e..b370707 100644
                  fflush(stderr);
              }
          }
-@@ -1647,21 +1884,59 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1647,21 +1888,64 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
           * up XNet. A live clock is also just the truth -- KeTickCount ticks on
           * hardware whether or not anyone is asleep. GetTickCount() shares the
           * millisecond unit, so the rate matches. */
@@ -6497,6 +6933,11 @@ index 0f1c02e..b370707 100644
 +    volatile uint32_t *pcrtc = (volatile uint32_t *)((char *)param + 0x600100);
 +    volatile uint32_t *pmc   = (volatile uint32_t *)((char *)param + 0x000100);
 +
++    /* The title spins on what this thread clears (D3D's vblank DPC holds the
++     * guest CPU meanwhile): at normal priority a busy PC left it unwoken for
++     * 15-30 ms at a time. It sleeps almost always, so time-critical costs
++     * nothing. */
++    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 +    while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
 +        if (*pcrtc == 1u)                       /* acknowledged: marker gone */
 +            *pcrtc = 0;
@@ -6527,7 +6968,7 @@ index 0f1c02e..b370707 100644
      if (g_nv2a_ack_thread) {
          fprintf(stderr, "  NV2A busy-bit ack: %zu register(s) acknowledged\n",
                  sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]));
-@@ -1837,15 +2112,15 @@ int recomp_guest_longjmp(uint32_t buf_va, uint32_t value)
+@@ -1837,15 +2121,15 @@ int recomp_guest_longjmp(uint32_t buf_va, uint32_t value)
          /* The callee-saved registers and the stack, exactly as the CRT's
           * longjmp restores them: esp is the setjmp-time esp plus the return
           * address that setjmp's own ret would have popped. */
@@ -6548,7 +6989,7 @@ index 0f1c02e..b370707 100644
          g_ebp     = g_seh_ebp;
  
          s_jmp_used = i + 1;   /* the inner buffers died with their frames */
-@@ -1944,7 +2219,7 @@ static int watch_is_code(uint32_t va)
+@@ -1944,7 +2228,7 @@ static int watch_is_code(uint32_t va)
  static void watch_report(void)
  {
      const uint8_t *mem = (const uint8_t *)g_memory_offset;
@@ -6557,7 +6998,7 @@ index 0f1c02e..b370707 100644
      uint32_t esp = g_esp, i, shown = 0;
  
      if (now == g_watch_last)
-@@ -1962,7 +2237,7 @@ static void watch_report(void)
+@@ -1962,7 +2246,7 @@ static void watch_report(void)
          uint32_t v;
          if (!peek_readable(slot))
              break;
@@ -6566,7 +7007,7 @@ index 0f1c02e..b370707 100644
          if (watch_is_code(v)) {
              fprintf(stderr, "         [esp+%-4u] %08X\n", i * 4u, v);
              shown++;
-@@ -1979,7 +2254,7 @@ static void watch_report(void)
+@@ -1979,7 +2263,7 @@ static void watch_report(void)
              if (!peek_readable(slot))
                  break;
              fprintf(stderr, "         raw[esp+%-4u] %08X\n", i * 4u,
@@ -6575,7 +7016,7 @@ index 0f1c02e..b370707 100644
          }
      }
      fflush(stderr);
-@@ -2226,7 +2501,7 @@ static int watch_resolve(uint32_t *out)
+@@ -2226,7 +2510,7 @@ static int watch_resolve(uint32_t *out)
      for (k = 0; k < g_watch_derefs; k++) {
          if (!peek_readable(a))
              return 0;
@@ -6584,7 +7025,7 @@ index 0f1c02e..b370707 100644
          if (!a)
              return 0;
      }
-@@ -2295,8 +2570,7 @@ static int watch_arm(uint32_t va)
+@@ -2295,8 +2579,7 @@ static int watch_arm(uint32_t va)
                          "not armed\n", g_watch_va);
          return 0;
      }
@@ -6594,7 +7035,7 @@ index 0f1c02e..b370707 100644
      /* The page holding the guest dword, in host terms. */
      g_watch_page = (void *)(((uintptr_t)((const uint8_t *)g_memory_offset
                                           + g_watch_va)) & ~(uintptr_t)4095);
-@@ -2363,13 +2637,13 @@ void xbox_PeekSample(const char *label)
+@@ -2363,13 +2646,13 @@ void xbox_PeekSample(const char *label)
              end++;
          a = (uint32_t)va;
          for (k = 0; k < derefs && ok; k++) {
@@ -6610,7 +7051,7 @@ index 0f1c02e..b370707 100644
          else
              fprintf(stderr, " [%08X]=??", a);
          q = (*end == ',') ? end + 1 : end;
-@@ -2450,7 +2724,7 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+@@ -2450,7 +2733,7 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
          uint32_t a = esp + i * 4;
          if (a < XBOX_STACK_BASE || a >= XBOX_STACK_TOP) break;
          fprintf(stderr, "    GS %08X %08X\n", a,
@@ -6619,7 +7060,7 @@ index 0f1c02e..b370707 100644
      }
      fflush(stderr);
      /* Counts only, without the report's lock: the thread being reported
-@@ -2766,7 +3040,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2766,7 +3049,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       * Helper macro: convert Xbox VA to actual mapped address.
       * When g_memory_offset == 0 (ideal case), this is identity.
       */
@@ -6628,7 +7069,7 @@ index 0f1c02e..b370707 100644
  
      /*
       * Copy XBE header to base address.
-@@ -2989,7 +3263,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2989,7 +3272,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
               * slots, and kernel.h notes 366 is short by 12. A title importing
               * a high ordinal would have had its table truncated here. */
              for (uint32_t t = 0; t < XBOX_KERNEL_THUNK_TABLE_SIZE; t++) {
@@ -6637,7 +7078,7 @@ index 0f1c02e..b370707 100644
                  if (entry == 0) break;
                  thunk_count++;
              }
-@@ -3044,7 +3318,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3044,7 +3327,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       * We use free space in the BSS area for the fake structures.
       */
      {
@@ -6646,7 +7087,7 @@ index 0f1c02e..b370707 100644
          #define MEM32_INIT(va, val) (*(uint32_t *)XBOX_VA(va) = (uint32_t)(val))
  
          /* Fake TIB at address 0x0 */
-@@ -3335,7 +3609,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3335,7 +3618,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                      |= MCPX_AC97_CODEC_READY;
                  /* Before the trap is armed: this write would otherwise be
                   * the first thing to fault. */
@@ -6655,7 +7096,7 @@ index 0f1c02e..b370707 100644
                  fprintf(stderr, "  AC97: codec reported ready at 0x%08X"
                                  " (DirectSound will initialise)\n",
                          XBOX_MCPX_BASE + MCPX_AC97_CODEC_STATUS);
-@@ -3584,11 +3858,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3584,11 +3867,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                          " contiguous window is not mapped\n");
              } else {
                  volatile uint32_t *via_tiled =
@@ -6669,7 +7110,7 @@ index 0f1c02e..b370707 100644
                  uint32_t saved = *via_contig;
  
                  *via_tiled = 0xA5C30F17u;
-@@ -3796,6 +4068,19 @@ ptrdiff_t xbox_GetMemoryOffset(void)
+@@ -3796,6 +4077,19 @@ ptrdiff_t xbox_GetMemoryOffset(void)
      return g_memory_offset;
  }
  
@@ -6689,7 +7130,7 @@ index 0f1c02e..b370707 100644
  /* ── Dynamic heap allocator ────────────────────────────────
   *
   * Simple bump allocator for MmAllocateContiguousMemory and similar.
-@@ -3945,7 +4230,7 @@ static int g_thread_stacks_used = 0;
+@@ -3945,7 +4239,7 @@ static int g_thread_stacks_used = 0;
  uint32_t xbox_AllocThreadTib(void)
  {
      /* XBOX_VA is scoped to the loader; the same arithmetic, spelled here. */
@@ -6698,7 +7139,7 @@ index 0f1c02e..b370707 100644
      const uint32_t tib_size = 0x40;
      uint32_t tib, block, thread_data, total;
  
-@@ -4636,7 +4921,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
+@@ -4636,7 +4930,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
              }
              g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
              result = g_heap_blocks[i].addr;
@@ -6707,7 +7148,7 @@ index 0f1c02e..b370707 100644
              return result;
          }
      }
-@@ -4683,7 +4968,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
+@@ -4683,7 +4977,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
      g_heap_next = result + size;
  
      /* Zero-fill the allocated block (Xbox memory is always zeroed) */
@@ -7303,7 +7744,7 @@ index 0000000..165eab0
 +    return s_lut_serial;
 +}
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index cee70c0..e33d49d 100644
+index cee70c0..491c40a 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
 @@ -23,6 +23,8 @@
@@ -7399,7 +7840,7 @@ index cee70c0..e33d49d 100644
  
  /* Title bar, the way ps3recomp's window shows it. Written by the flip,
   * read once a second by the window thread; a torn read shows one stale
-@@ -235,15 +307,96 @@ void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
+@@ -235,15 +307,100 @@ void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
          s_title[i] = 0;
  }
  
@@ -7494,14 +7935,31 @@ index cee70c0..e33d49d 100644
   * (DXGI's own Alt+Enter, exclusive mode at the frame's 640x480, is off --
 - * gpu_present.c; both presenters letterbox to any size.) */
 + * gpu_present.c; the presenter letterboxes to any size.) */
++static volatile int s_fullscreen;       /* xbox_FramebufferIsFullscreen */
++static HWND s_fb_hwnd;                  /* for requests from other threads */
++#define WM_FB_REQUEST (WM_APP + 0x51)   /* wParam 1: fullscreen on/off (lParam) */
++
  static void fb_toggle_fullscreen(HWND h)
  {
      static int full;
-@@ -267,15 +420,176 @@ static void fb_toggle_fullscreen(HWND h)
+@@ -267,36 +424,312 @@ static void fb_toggle_fullscreen(HWND h)
                       saved.bottom - saved.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW);
          full = 0;
      }
++    s_fullscreen = full;
 +    fprintf(stderr, "[FBWIN] fullscreen %s\n", full ? "on" : "off");
++}
++
++/* From any thread: the window thread switches (WM_FB_REQUEST). */
++void xbox_FramebufferSetFullscreen(int on)
++{
++    if (s_fb_hwnd && (on != 0) != (s_fullscreen != 0))
++        PostMessageA(s_fb_hwnd, WM_FB_REQUEST, 1, on);
++}
++
++int xbox_FramebufferIsFullscreen(void)
++{
++    return s_fullscreen;
 +}
 +
 +/* FPS overlay (F3, or RECOMP_FPS_OVERLAY=1 to start with it on): drawn
@@ -7512,11 +7970,6 @@ index cee70c0..e33d49d 100644
 + * flips. A 5x7 pixel font, scaled with the image. */
 +static volatile LONG s_overlay = -1;
 +
-+/* A port's own screen turns the counter on and off (ui_overlay.h). */
-+void xbox_FramebufferSetFpsOverlay(int on)
-+{
-+    InterlockedExchange(&s_overlay, on ? 1 : 0);
-+}
 +static LONG s_pres_shown, s_pres_loops;  /* window thread only */
 +static double s_pres_work, s_pres_work_max, s_pres_present;
 +
@@ -7540,6 +7993,11 @@ index cee70c0..e33d49d 100644
 +    InterlockedExchange(&s_overlay, !s_overlay);
 +}
 +
++void xbox_FramebufferSetFpsOverlay(int on)
++{
++    InterlockedExchange(&s_overlay, on != 0);
++}
++
 +static int fps_overlay_on(void)
 +{
 +    if (s_overlay < 0) {
@@ -7547,6 +8005,11 @@ index cee70c0..e33d49d 100644
 +        s_overlay = e && *e && *e != '0';
 +    }
 +    return s_overlay > 0;
++}
++
++int xbox_FramebufferFpsOverlayOn(void)
++{
++    return fps_overlay_on();
 +}
 +
 +/* 5x7 glyphs, one byte per row, bit 4 = leftmost column. */
@@ -7575,7 +8038,11 @@ index cee70c0..e33d49d 100644
 +        {'.', {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}}, {':', {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00}},
 +        {'-', {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}}, {'/', {0x01,0x01,0x02,0x04,0x08,0x10,0x10}},
 +        {'(', {0x02,0x04,0x08,0x08,0x08,0x04,0x02}}, {')', {0x08,0x04,0x02,0x02,0x02,0x04,0x08}},
-+        {'%', {0x18,0x19,0x02,0x04,0x08,0x13,0x03}}};
++        {'%', {0x18,0x19,0x02,0x04,0x08,0x13,0x03}}, {'>', {0x08,0x04,0x02,0x01,0x02,0x04,0x08}},
++        {'<', {0x02,0x04,0x08,0x10,0x08,0x04,0x02}}, {'+', {0x00,0x04,0x04,0x1F,0x04,0x04,0x00}},
++        {',', {0x00,0x00,0x00,0x00,0x0C,0x04,0x08}}, {'=', {0x00,0x00,0x1F,0x00,0x1F,0x00,0x00}},
++        {'\'', {0x04,0x04,0x08,0x00,0x00,0x00,0x00}}, {'!', {0x04,0x04,0x04,0x04,0x04,0x00,0x04}},
++        {'?', {0x0E,0x11,0x01,0x02,0x04,0x00,0x04}}, {'&', {0x0C,0x12,0x14,0x08,0x15,0x12,0x0D}}};
 +    size_t i;
 +    if (ch >= '0' && ch <= '9')
 +        return g_digits[ch - '0'];
@@ -7623,6 +8090,95 @@ index cee70c0..e33d49d 100644
 +{
 +    snprintf(s_osd_text, sizeof s_osd_text, "%s", text ? text : "");
 +    InterlockedExchange(&s_osd_until, (LONG)GetTickCount() + 3000);
++}
++
++/* xbox_FramebufferMenu: a menu over the frame (a title's settings menu).
++ * Lines separated by '\n'; the first is the title; a line starting with
++ * '>' is the selected one (drawn highlighted, without the '>'). NULL or ""
++ * takes it away. */
++static char s_menu_text[2048];
++static volatile LONG s_menu_on;
++static SRWLOCK s_menu_lock = SRWLOCK_INIT;
++
++void xbox_FramebufferMenu(const char *text)
++{
++    AcquireSRWLockExclusive(&s_menu_lock);
++    snprintf(s_menu_text, sizeof s_menu_text, "%s", text ? text : "");
++    ReleaseSRWLockExclusive(&s_menu_lock);
++    InterlockedExchange(&s_menu_on, text && *text);
++}
++
++static void menu_text_at(uint32_t *px, uint32_t w, uint32_t h, const char *t, int len,
++                         int x0, int y0, int sc, uint32_t color)
++{
++    int i, r, cx, x, y;
++    for (i = 0; i < len; i++) {
++        const unsigned char *g = glyph(t[i]);
++        int gx = x0 + i * 6 * sc;
++        if (!g)
++            continue;
++        for (r = 0; r < 7; r++)
++            for (cx = 0; cx < 5; cx++)
++                if (g[r] & (0x10 >> cx))
++                    for (y = y0 + r * sc; y < y0 + (r + 1) * sc && y < (int)h; y++)
++                        for (x = gx + cx * sc; x < gx + (cx + 1) * sc && x < (int)w; x++)
++                            if (x >= 0 && y >= 0)
++                                px[(size_t)y * w + x] = color;
++    }
++}
++
++static void menu_draw(uint32_t *px, uint32_t w, uint32_t h)
++{
++    char text[2048];
++    const char *lines[64];
++    int lens[64], n = 0, maxlen = 0, sc, lh, bw, bh, bx, by, i, x, y;
++    char *p;
++    if (!s_menu_on || !px || w < 160 || h < 120)
++        return;
++    AcquireSRWLockShared(&s_menu_lock);
++    memcpy(text, s_menu_text, sizeof text);
++    ReleaseSRWLockShared(&s_menu_lock);
++    text[sizeof text - 1] = 0;
++    for (p = text; *p && n < 64; ) {
++        char *e = strchr(p, '\n');
++        if (e) *e = 0;
++        lines[n] = p;
++        lens[n] = (int)strlen(p);
++        if (lens[n] > maxlen) maxlen = lens[n];
++        n++;
++        if (!e) break;
++        p = e + 1;
++    }
++    if (!n)
++        return;
++    sc = (int)(h / 300u);
++    if (sc < 2) sc = 2;
++    while (sc > 1 && ((maxlen + 4) * 6 * sc > (int)w || (n + 2) * 11 * sc > (int)h))
++        sc--;
++    lh = 11 * sc;
++    bw = (maxlen + 4) * 6 * sc;
++    bh = (n + 1) * lh + lh / 2;
++    bx = ((int)w - bw) / 2; by = ((int)h - bh) / 2;
++    if (bx < 0) bx = 0;
++    if (by < 0) by = 0;
++    for (y = by; y < by + bh && y < (int)h; y++)            /* darkened panel */
++        for (x = bx; x < bx + bw && x < (int)w; x++) {
++            uint32_t q = px[(size_t)y * w + x];
++            px[(size_t)y * w + x] = ((q >> 4) & 0x0F0F0F) + 0x0E121A;
++        }
++    for (i = 0; i < n; i++) {
++        int sel = lines[i][0] == '>';
++        const char *t = lines[i] + sel;
++        int len = lens[i] - sel, ty = by + lh / 2 + i * lh + (i ? lh / 2 : 0);
++        uint32_t col = i == 0 ? 0x80D0FF : 0xE8E8E8;
++        if (sel) {
++            for (y = ty - sc * 2; y < ty + 9 * sc && y < (int)h; y++)
++                for (x = bx + sc * 3; x < bx + bw - sc * 3 && x < (int)w; x++)
++                    px[(size_t)y * w + x] = 0x24507A;
++            col = 0xFFE060;
++        }
++        menu_text_at(px, w, h, t, len, bx + 2 * 6 * sc, ty, sc, col);
++    }
 +}
 +
 +static void fps_overlay_draw(uint32_t *px, uint32_t w, uint32_t h)
@@ -7676,7 +8232,12 @@ index cee70c0..e33d49d 100644
          return 0;
      }
      if (m == WM_SYSKEYDOWN && w == VK_RETURN)
-@@ -283,20 +597,19 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+         return 0;                       /* auto-repeat of Alt+Enter */
++    if (m == WM_FB_REQUEST) {
++        if (w == 1 && (l != 0) != (s_fullscreen != 0))
++            fb_toggle_fullscreen(h);
++        return 0;
++    }
      switch (m) {
      case WM_CLOSE:
      case WM_DESTROY:
@@ -7705,7 +8266,7 @@ index cee70c0..e33d49d 100644
              TerminateProcess(GetCurrentProcess(), 0);
          }
          return 0;
-@@ -368,7 +681,12 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -368,7 +801,12 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
      /* Alt-tabbing away with a key held would leave it held for ever. */
      case WM_KILLFOCUS:
          xbox_InputKeysClear();
@@ -7718,7 +8279,7 @@ index cee70c0..e33d49d 100644
      }
      return DefWindowProcA(h, m, w, l);
  }
-@@ -415,32 +733,55 @@ static void fb_convert(const uint8_t *src, uint32_t bpp)
+@@ -415,32 +853,55 @@ static void fb_convert(const uint8_t *src, uint32_t bpp)
   * A black window is ambiguous: it means either that the read path is wrong or
   * that the title really did render black. Dumping the same converted pixels
   * the window draws settles which, and does it without a screenshot. */
@@ -7782,7 +8343,7 @@ index cee70c0..e33d49d 100644
              line[x * 3 + 0] = (uint8_t)(src[x] & 0xFF);
              line[x * 3 + 1] = (uint8_t)((src[x] >> 8) & 0xFF);
              line[x * 3 + 2] = (uint8_t)((src[x] >> 16) & 0xFF);
-@@ -448,13 +789,138 @@ int xbox_FramebufferDumpBmp(const char *path)
+@@ -448,13 +909,138 @@ int xbox_FramebufferDumpBmp(const char *path)
          fwrite(line, 1, row, f);
      }
      free(line);
@@ -7924,7 +8485,7 @@ index cee70c0..e33d49d 100644
   * presenter; the borders are cleared when the size changes. */
  static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
  {
-@@ -511,23 +977,34 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -511,23 +1097,34 @@ static DWORD WINAPI fb_thread(LPVOID unused)
          RegisterClassA(&wc);
      }
      {
@@ -7970,16 +8531,18 @@ index cee70c0..e33d49d 100644
                  break;
          }
          hwnd = CreateWindowExA(0, "XboxRecompFramebuffer", "Xbox Recomp - Framebuffer",
-@@ -543,6 +1020,8 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -542,7 +1139,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+         return 0;
      }
      hdc = GetDC(hwnd);
++    s_fb_hwnd = hwnd;
      {
 +        /* RECOMP_FULLSCREEN=1: start in borderless fullscreen (F11 /
 +         * Alt+Enter still toggle) -- the launcher's "Fullscreen" box. */
          const char *fs = getenv("RECOMP_FULLSCREEN");
          if (fs && *fs && *fs != '0')
              fb_toggle_fullscreen(hwnd);
-@@ -564,6 +1043,8 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -564,6 +1164,8 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              s_fb_width, s_fb_height);
      if (gpu_present_enabled())
          gpu_present_init(hwnd, s_fb_width, s_fb_height);
@@ -7988,7 +8551,7 @@ index cee70c0..e33d49d 100644
  
      while (InterlockedCompareExchange(&s_fb_running, 1, 1)) {
          MSG msg;
-@@ -572,23 +1053,71 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -572,23 +1174,73 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              TranslateMessage(&msg);
              DispatchMessageA(&msg);
          }
@@ -8015,6 +8578,7 @@ index cee70c0..e33d49d 100644
 +                LONG k = s_hi_front;
 +                double tw0 = pres_now_ms(), tw1;
 +                fps_overlay_draw(s_hi[k], s_hi_w[k], s_hi_h[k]);
++                menu_draw(s_hi[k], s_hi_w[k], s_hi_h[k]);
 +                if (s_seq_want)
 +                    seq_frame(s_hi[k], s_hi_w[k], s_hi_h[k]);
 +                tw1 = pres_now_ms();
@@ -8042,6 +8606,7 @@ index cee70c0..e33d49d 100644
 +            xbox_FramebufferApplyGamma(s_rgb, (size_t)s_fb_width * s_fb_height);
 +            if (gpu_present_active()) {
 +                fps_overlay_draw(s_rgb, s_fb_width, s_fb_height);
++                menu_draw(s_rgb, s_fb_width, s_fb_height);
 +                if (!gpu_present_frame_size(s_rgb, s_fb_width, s_fb_height))  /* vsync-paced, unless occluded */
 +                    Sleep(16);
 +            }
@@ -8067,7 +8632,7 @@ index cee70c0..e33d49d 100644
          {
              /* One dump a few seconds in, so the title has had time to render
               * something rather than catching the first blank frame.
-@@ -619,6 +1148,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -619,6 +1271,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              if (now - t0 >= 1000) {
                  LONG f = s_flips;
                  wchar_t tb[128];
@@ -8078,7 +8643,7 @@ index cee70c0..e33d49d 100644
                  _snwprintf(tb, 127, L"%ls | FPS: %.1f | draws: %ld", s_title,
                             t0 ? (f - f0) * 1000.0 / (now - t0) : 0.0,
                             (long)s_frame_draws);
-@@ -627,8 +1160,9 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -627,8 +1283,9 @@ static DWORD WINAPI fb_thread(LPVOID unused)
                  t0 = now; f0 = f;
              }
          }
@@ -8091,10 +8656,10 @@ index cee70c0..e33d49d 100644
  
      gpu_present_shutdown();
 diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
-index b9b8c3e..55ddaf3 100644
+index b9b8c3e..979ae79 100644
 --- a/src/video/fb_present_sdl.c
 +++ b/src/video/fb_present_sdl.c
-@@ -1,466 +1,513 @@
+@@ -1,466 +1,549 @@
  /**
 - * Show the guest framebuffer in a window: the POSIX half of fb_present.c.
 - *
@@ -8164,6 +8729,12 @@ index b9b8c3e..55ddaf3 100644
 -#define FB_H 480u
 -
 -/* ── Handoff: three slots, one each for writer, reader and the ready frame ── */
+-
+-struct fb_slot {
+-    uint8_t *px;
+-    size_t   cap;
+-    uint32_t bpp;
+-};
 +static volatile int  s_fb_running;
 +static uint32_t      s_fb_va, s_fb_pitch, s_fb_width = 640, s_fb_height = 480;
 +static uint32_t     *s_rgb;
@@ -8172,19 +8743,11 @@ index b9b8c3e..55ddaf3 100644
 +static char          s_title[48] = "Xbox Recomp";
 +static volatile int  s_flips, s_frame_draws;
  
--struct fb_slot {
--    uint8_t *px;
--    size_t   cap;
--    uint32_t bpp;
--};
-+/* The window's client area in pixels (see fb_present.c). */
-+static volatile int s_client_w, s_client_h;
- 
 -/* What the window takes from SDL, and gives back on every way out. */
 -#define FBWIN_SDL_SUBSYSTEMS \
 -    (SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER)
-+/* No frame counter in this presenter; the port's setting is still accepted. */
-+void xbox_FramebufferSetFpsOverlay(int on) { (void)on; }
++/* The window's client area in pixels (see fb_present.c). */
++static volatile int s_client_w, s_client_h;
  
 -static struct fb_slot  s_slot[3];
 -static int             s_back = 0, s_ready = 1, s_front = 2;
@@ -8313,13 +8876,13 @@ index b9b8c3e..55ddaf3 100644
  
 -    if (bpp != 2 && bpp != 4)
 +    if (!s_fb_running || !fb_va || !pitch)
-+        return;
-+    if (getenv("RECOMP_FB_VA"))
          return;
 -    need = (size_t)FB_W * FB_H * bpp;
 -    if (s->cap < need) {
 -        uint8_t *n = (uint8_t *)realloc(s->px, need);
 -        if (!n)
++    if (getenv("RECOMP_FB_VA"))
++        return;
 +    next = (s_present_idx == 0) ? 1 : 0;
 +    if (!s_present[next]) {
 +        s_present[next] = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
@@ -8606,12 +9169,8 @@ index b9b8c3e..55ddaf3 100644
  }
  
 -/* ── The window, on the process main thread ───────────────────────────── */
--
--static int env_on(const char *name)
 +void xbox_FramebufferSnapshot(const char *path)
- {
--    const char *e = getenv(name);
--    return e && *e && *e != '0';
++{
 +    /* The image the window shows: a renderer's published frame (Vulkan, at
 +     * the internal resolution and in widescreen) when there is a current
 +     * one, else the guest framebuffer, which that renderer leaves unused. */
@@ -8625,6 +9184,24 @@ index b9b8c3e..55ddaf3 100644
 +    s_dump_quiet = 1;
 +    xbox_FramebufferDumpBmp(path);
 +    s_dump_quiet = 0;
++}
+ 
+-static int env_on(const char *name)
++/* Borderless fullscreen (SDL_WINDOW_FULLSCREEN_DESKTOP): F11 or Alt+Enter in
++ * the window, RECOMP_FULLSCREEN=1 at start, xbox_FramebufferSetFullscreen
++ * from any thread (applied by the window thread). From SSX3-recomp PR #29. */
++static volatile int s_fullscreen, s_fs_request = -1;
++
++static void fb_set_fullscreen(SDL_Window *win, int on)
+ {
+-    const char *e = getenv(name);
+-    return e && *e && *e != '0';
++    if (SDL_SetWindowFullscreen(win, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0) {
++        fprintf(stderr, "  [FBWIN] fullscreen toggle failed: %s\n", SDL_GetError());
++        return;
++    }
++    s_fullscreen = on;
++    fprintf(stderr, "  [FBWIN] fullscreen %s\n", on ? "on" : "off");
  }
  
 -int xbox_HostWindowMain(int (*guest_main)(void))
@@ -8657,7 +9234,17 @@ index b9b8c3e..55ddaf3 100644
 -        fprintf(stderr, "  [FBWIN] SDL video unavailable (%s); running headless\n",
 -                SDL_GetError());
 -        return guest_main();
--    }
++    SDL_Texture *tex, *hi_tex = NULL;
++    uint32_t *hi_rgb = NULL, hi_w = 0, hi_h = 0;
++    double t0 = 0;
++    int f0 = 0;
++
++    (void)unused;
++    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
++        fprintf(stderr, "  [FBWIN] SDL video init failed: %s\n", SDL_GetError());
++        s_fb_running = 0;
++        return NULL;
+     }
 -    /* Honor the same fullscreen environment setting as the Windows presenter. */
 -    Uint32 window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 -    if (env_on("RECOMP_FULLSCREEN"))
@@ -8676,26 +9263,35 @@ index b9b8c3e..55ddaf3 100644
 -            SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
 -        return guest_main();
--    }
++    win = SDL_CreateWindow("Xbox Recomp - Framebuffer",
++                           SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
++                           (int)s_fb_width, (int)s_fb_height,
++                           SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
++    ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
++    tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
++                                  SDL_TEXTUREACCESS_STREAMING,
++                                  (int)s_fb_width, (int)s_fb_height) : NULL;
++    if (!tex) {
++        fprintf(stderr, "  [FBWIN] window setup failed: %s\n", SDL_GetError());
++        s_fb_running = 0;
++        return NULL;
+     }
 -    SDL_RenderSetLogicalSize(ren, (int)FB_W, (int)FB_H);
--    {
++    SDL_RenderSetLogicalSize(ren, (int)s_fb_width, (int)s_fb_height);
++    s_rgb = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
++    fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
++            s_fb_width, s_fb_height);
+     {
 -        SDL_RendererInfo ri;
 -        if (SDL_GetRendererInfo(ren, &ri) == 0)
 -            fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u, SDL %s renderer,"
 -                    " vsync %s); guest runs on a pthread\n",
 -                    FB_W, FB_H, ri.name, vsync ? "on" : "off");
-+    SDL_Texture *tex, *hi_tex = NULL;
-+    uint32_t *hi_rgb = NULL, hi_w = 0, hi_h = 0;
-+    double t0 = 0;
-+    int f0 = 0;
-+
-+    (void)unused;
-+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
-+        fprintf(stderr, "  [FBWIN] SDL video init failed: %s\n", SDL_GetError());
-+        s_fb_running = 0;
-+        return NULL;
++        const char *fs = getenv("RECOMP_FULLSCREEN");
++        if (fs && *fs && *fs != '0')
++            fb_set_fullscreen(win, 1);
      }
--
+ 
 -    s_guest_done_event = SDL_RegisterEvents(2);
 -    if (s_guest_done_event == (Uint32)-1) {
 -        fprintf(stderr, "  [FBWIN] SDL_RegisterEvents failed; running headless\n");
@@ -8719,20 +9315,11 @@ index b9b8c3e..55ddaf3 100644
 -        SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
 -        return guest_main();
-+    win = SDL_CreateWindow("Xbox Recomp - Framebuffer",
-+                           SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-+                           (int)s_fb_width, (int)s_fb_height,
-+                           SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
-+    ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
-+    tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
-+                                  SDL_TEXTUREACCESS_STREAMING,
-+                                  (int)s_fb_width, (int)s_fb_height) : NULL;
-+    if (!tex) {
-+        fprintf(stderr, "  [FBWIN] window setup failed: %s\n", SDL_GetError());
-+        s_fb_running = 0;
-+        return NULL;
-     }
--
+-    }
++    while (s_fb_running) {
++        SDL_Event e;
++        int idx;
+ 
 -    while (!quit && !guest_done) {
 -        SDL_Event ev;
 -        uint64_t seq, now;
@@ -8758,7 +9345,12 @@ index b9b8c3e..55ddaf3 100644
 -                             || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED))
 -                    dirty = 1;
 -            } while (SDL_PollEvent(&ev));
--        }
++        if (s_fs_request >= 0) {
++            int want = s_fs_request;
++            s_fs_request = -1;
++            if (want != s_fullscreen)
++                fb_set_fullscreen(win, want);
+         }
 -
 -        pthread_mutex_lock(&s_lock);
 -        seq = s_ready_seq;
@@ -8766,15 +9358,6 @@ index b9b8c3e..55ddaf3 100644
 -            int t = s_front;
 -            s_front = s_ready;
 -            s_ready = t;
-+    SDL_RenderSetLogicalSize(ren, (int)s_fb_width, (int)s_fb_height);
-+    s_rgb = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
-+    fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
-+            s_fb_width, s_fb_height);
-+
-+    while (s_fb_running) {
-+        SDL_Event e;
-+        int idx;
-+
 +        while (SDL_PollEvent(&e)) {
 +            if (e.type == SDL_QUIT) {
 +                /* Window close, and SDL turns SIGINT/SIGTERM into this too.
@@ -8784,6 +9367,13 @@ index b9b8c3e..55ddaf3 100644
 +                _exit(0);
 +            }
 +            xbox_InputSdlEvent(&e);           /* keys, mouse buttons, focus */
++            if (e.type == SDL_KEYDOWN && !e.key.repeat
++                && (e.key.keysym.sym == SDLK_F11
++                    || ((e.key.keysym.mod & KMOD_ALT) && (e.key.keysym.sym == SDLK_RETURN
++                                                          || e.key.keysym.sym == SDLK_KP_ENTER)))) {
++                fb_set_fullscreen(win, !s_fullscreen);
++                continue;
++            }
 +            if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
 +                int vk = sdl_to_vk(e.key.keysym.sym);
 +                /* RECOMP_KEY_TRACE: each key as it arrives, as in fb_present.c,
@@ -8947,9 +9537,14 @@ index b9b8c3e..55ddaf3 100644
      SDL_DestroyWindow(win);
 -    if (!xbox_InputAnyOpen())
 -        SDL_Quit();
+-    else
+-        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
+-    if (quit)
+-        exit(0);
+-    return s_guest_rc;
 +    return NULL;
-+}
-+
+ }
+ 
 +void xbox_FramebufferWindowStart(void)
 +{
 +    pthread_t th;
@@ -8966,15 +9561,17 @@ index b9b8c3e..55ddaf3 100644
 +        return;
 +    if (pthread_create(&th, NULL, fb_thread, NULL) == 0)
 +        pthread_detach(th);
-     else
--        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
--    if (quit)
--        exit(0);
--    return s_guest_rc;
++    else
 +        s_fb_running = 0;
 +#endif
- }
- 
++}
++/* The menu overlay and FPS counter: Windows window only for now. */
++void xbox_FramebufferMenu(const char *text) { (void)text; }
++void xbox_FramebufferSetFpsOverlay(int on) { (void)on; }
++int  xbox_FramebufferFpsOverlayOn(void) { return 0; }
++void xbox_FramebufferSetFullscreen(int on) { s_fs_request = on != 0; }
++int  xbox_FramebufferIsFullscreen(void) { return s_fullscreen; }
++
 +#if defined(__ANDROID__)
 +/* Run the window/event/blit loop on the calling thread (src/android/sdl_main.c
 + * calls this from SDL_main's thread after starting the game). */
@@ -10696,10 +11293,10 @@ index 0000000..7b9977e
 +
 +#endif /* XBOX_UI_OVERLAY_H */
 diff --git a/src/video/video_player.h b/src/video/video_player.h
-index a5b912c..e465c00 100644
+index a5b912c..9089e1d 100644
 --- a/src/video/video_player.h
 +++ b/src/video/video_player.h
-@@ -63,10 +63,21 @@ void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
+@@ -63,10 +63,29 @@ void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
  /* Rows per displayed row: 2 for a 2x2 anti-aliased surface, else 1. */
  void xbox_FramebufferWindowSetAA(uint32_t sy);
  int  xbox_FramebufferDumpBmp(const char *path);
@@ -10711,6 +11308,14 @@ index a5b912c..e465c00 100644
 +void xbox_FramebufferSnapshot(const char *path);
 +/* A short message on screen for ~3 s (a setting changed with a key). */
 +void xbox_FramebufferOsd(const char *text);
++/* A menu drawn over the frame: lines separated by '\n', the first is the
++ * title, one starting with '>' is highlighted; NULL or "" removes it. */
++void xbox_FramebufferMenu(const char *text);
++/* The FPS counter (F3) and borderless fullscreen (F11), from any thread. */
++void xbox_FramebufferSetFpsOverlay(int on);
++int  xbox_FramebufferFpsOverlayOn(void);
++void xbox_FramebufferSetFullscreen(int on);
++int  xbox_FramebufferIsFullscreen(void);
  /* Title bar: "<XBE title> | FPS: n | draws: n". The name is the certificate's
   * UTF-16 title (40 chars max); the stats come from each flip. */
  void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars);
@@ -10843,6 +11448,193 @@ index 2a8437c..06177e9 100644
  /* ================================================================
   * Register name aliases for generated code
   *
+diff --git a/tests/dxt_block/CMakeLists.txt b/tests/dxt_block/CMakeLists.txt
+new file mode 100644
+index 0000000..c3a7f3d
+--- /dev/null
++++ b/tests/dxt_block/CMakeLists.txt
+@@ -0,0 +1,8 @@
++cmake_minimum_required(VERSION 3.20)
++project(dxt_block_test C)
++# Header-only (src/d3d/d3d8_swizzle.h): no runtime to link.
++set(CMAKE_C_STANDARD 11)
++add_executable(dxt_block_test test_main.c)
++target_include_directories(dxt_block_test PRIVATE ../../src/d3d)
++enable_testing()
++add_test(NAME dxt_block_test COMMAND dxt_block_test)
+diff --git a/tests/dxt_block/test_main.c b/tests/dxt_block/test_main.c
+new file mode 100644
+index 0000000..d12b91b
+--- /dev/null
++++ b/tests/dxt_block/test_main.c
+@@ -0,0 +1,54 @@
++/*
++ * dxt_block test: d3d8_dxt_decode_block (a whole 4x4 block in one pass, for
++ * decoding full textures) gives exactly what sixteen d3d8_dxt_decode_texel
++ * calls give, for DXT1, DXT3 and DXT5 blocks of every kind: random bytes,
++ * DXT1's three-colour mode (c0 <= c1), DXT5's six- and eight-step alpha.
++ */
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include "d3d8_swizzle.h"
++
++static uint32_t s_rng = 12345;
++static uint8_t rnd(void) { s_rng = s_rng * 1103515245u + 12345u; return (uint8_t)(s_rng >> 16); }
++
++static int same_block(const uint8_t *blk, uint32_t fmt)
++{
++    uint32_t by_texel[16], by_block[16], i;
++    for (i = 0; i < 16; i++)
++        d3d8_dxt_decode_texel(blk, fmt, i & 3, i >> 2, 4, &by_texel[i]);
++    memset(by_block, 0xCD, sizeof by_block);
++    if (!d3d8_dxt_decode_block(blk, fmt, by_block))
++        return 0;
++    return !memcmp(by_texel, by_block, sizeof by_texel);
++}
++
++int main(void)
++{
++    static const uint32_t fmts[3] = {0x0C, 0x0E, 0x0F};   /* DXT1, DXT3, DXT5 */
++    static const char *names[3] = {"DXT1", "DXT3", "DXT5"};
++    int f, n, fail = 0;
++    printf("dxt_block\n");
++    for (f = 0; f < 3; f++) {
++        int bad = 0;
++        for (n = 0; n < 20000; n++) {
++            uint8_t blk[16];
++            uint32_t i;
++            for (i = 0; i < 16; i++)
++                blk[i] = rnd();
++            /* every other block forced into the less common modes */
++            if (n & 1) {
++                uint8_t *col = blk + (fmts[f] == 0x0C ? 0 : 8);
++                uint8_t t0 = col[0], t1 = col[1];
++                col[0] = col[2]; col[1] = col[3]; col[2] = t0; col[3] = t1;   /* swap c0/c1 */
++                if (fmts[f] == 0x0F) { uint8_t a = blk[0]; blk[0] = blk[1]; blk[1] = a; }
++            }
++            if (!same_block(blk, fmts[f]))
++                bad++;
++        }
++        printf("  %s  %s: 20000 blocks, %d differ\n", bad ? "FAIL" : "ok  ", names[f], bad);
++        fail |= bad != 0;
++    }
++    printf(fail ? "FAILED\n" : "all passed\n");
++    return fail;
++}
+diff --git a/tests/kernel_mods/CMakeLists.txt b/tests/kernel_mods/CMakeLists.txt
+new file mode 100644
+index 0000000..7262e70
+--- /dev/null
++++ b/tests/kernel_mods/CMakeLists.txt
+@@ -0,0 +1,8 @@
++cmake_minimum_required(VERSION 3.20)
++project(kernel_mods_test C)
++set(CMAKE_C_STANDARD 11)
++# kernel_mods.c is plain C with no runtime dependencies: build it alone.
++add_executable(kernel_mods_test test_main.c ../../src/kernel/kernel_mods.c)
++target_include_directories(kernel_mods_test PRIVATE ../../src/kernel)
++enable_testing()
++add_test(NAME kernel_mods_test COMMAND kernel_mods_test)
+diff --git a/tests/kernel_mods/test_main.c b/tests/kernel_mods/test_main.c
+new file mode 100644
+index 0000000..7d95d82
+--- /dev/null
++++ b/tests/kernel_mods/test_main.c
+@@ -0,0 +1,93 @@
++/* kernel_mods: load order, name checks and lookup order. */
++#include "kernel_mods.h"
++
++#include <ctype.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#ifdef _WIN32
++#include <direct.h>
++#define MKDIR(p) _mkdir(p)
++#else
++#define MKDIR(p) mkdir(p, 0755)
++#endif
++
++static int fails;
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
++
++static char root[256];
++
++static void put(const char *rel, const char *text)
++{
++    char p[512];
++    FILE *f;
++    snprintf(p, sizeof p, "%s/%s", root, rel);
++    f = fopen(p, "wb");
++    if (!f) { perror(p); exit(2); }
++    fputs(text, f);
++    fclose(f);
++}
++
++static void dir(const char *rel)
++{
++    char p[512];
++    snprintf(p, sizeof p, "%s/%s", root, rel);
++    MKDIR(p);
++}
++
++static int file_exists(char *path)
++{
++    FILE *f = fopen(path, "rb");
++    if (f) fclose(f);
++    return f != NULL;
++}
++
++/* Stands in for a case-insensitive lookup: the files on "disk" are lower case. */
++static int lower_then_exists(char *path)
++{
++    char *base = strrchr(path, '/');
++    for (char *p = base ? base : path; *p; p++)
++        *p = (char)tolower((unsigned char)*p);
++    return file_exists(path);
++}
++
++int main(void)
++{
++    char out[512];
++    const char *tmp = getenv("TMPDIR");
++    snprintf(root, sizeof root, "%s/kernel_mods_test_%d", tmp && *tmp ? tmp : "/tmp", (int)(size_t)&out % 100000);
++    MKDIR(root);
++    dir("a"); dir("a/data"); dir("b"); dir("b/data");
++    put("a/data/both.big", "a");
++    put("a/data/only_a.big", "a");
++    put("b/data/both.big", "b");
++    put("b/data/upper.big", "b");
++    put("load-order.txt", "# comment\r\n\r\n  a  \r\n../escape\r\nx/y\r\nb\r\n");
++
++    CHECK(xbox_mods_init(root) == 2);
++    CHECK(xbox_mods_count() == 2);
++    CHECK(strcmp(xbox_mods_dir(), root) == 0);
++    CHECK(strcmp(xbox_mods_name(0), "a") == 0);
++    CHECK(strcmp(xbox_mods_name(1), "b") == 0);
++    CHECK(xbox_mods_name(2) == NULL);
++
++    CHECK(xbox_mods_lookup("data/both.big", out, sizeof out, file_exists) == 2);   /* later line wins */
++    CHECK(strstr(out, "/b/data/both.big") != NULL);
++    CHECK(xbox_mods_lookup("data/only_a.big", out, sizeof out, file_exists) == 1);
++    CHECK(xbox_mods_lookup("/data/only_a.big", out, sizeof out, file_exists) == 1);
++    CHECK(xbox_mods_lookup("data/none.big", out, sizeof out, file_exists) == 0);
++    CHECK(xbox_mods_lookup("data/../load-order.txt", out, sizeof out, file_exists) == 0);
++    CHECK(xbox_mods_lookup("data/UPPER.BIG", out, sizeof out, lower_then_exists) == 2);
++
++    CHECK(xbox_mods_init(NULL) == 0);
++    CHECK(xbox_mods_lookup("data/both.big", out, sizeof out, file_exists) == 0);
++    {
++        char missing[300];
++        snprintf(missing, sizeof missing, "%s/nope", root);
++        CHECK(xbox_mods_init(missing) == 0);
++    }
++    if (!fails)
++        printf("kernel_mods: all checks passed\n");
++    return fails != 0;
++}
 diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
 index 87cb3b8..31bc8c5 100644
 --- a/tools/recomp/translator.py
