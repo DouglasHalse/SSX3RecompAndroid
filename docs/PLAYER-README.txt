@@ -26,6 +26,14 @@ Controls
   press the key or controller button, trigger or stick direction to use.
   Any input can be used for any control (saved as keys.ini).
   F11 or Alt+Enter: fullscreen.  F3: FPS counter.
+  F1 (or Back + Start on a controller): settings menu. Change the launcher's
+  settings while playing: resolution, anti-aliasing, texture filtering, draw
+  distance, shadows, HD textures, motion blur, CRT filter, camera, HUD,
+  FPS counter, fullscreen, log detail, boost cheat, autopilot. Up/Down to
+  choose, Left/Right to change, Esc/B or F1 to close. Opening it in a race
+  pauses the game. "Save as launcher defaults" keeps the choices for the
+  next start (launcher.ini). Shadow quality and audio output change from
+  the next start.
   F12 (or both thumbsticks clicked together): mark a problem, see below.
   While playing, to try a setting on a problem as it happens (shown on
   screen and written to the log; the next start uses the launcher's again):

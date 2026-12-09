@@ -315,6 +315,14 @@ float ssx3_LiveDrawDistNext(void)
     return s_dd_mul;
 }
 
+/* The settings menu (settings_menu.c): set it outright. */
+void ssx3_LiveDrawDistSet(float mul)
+{
+    dd_init();
+    s_dd_mul = mul;
+    s_dd_eff = s_dd_mul < 1.0f ? s_dd_mul : 1.0f;
+}
+
 void sub_001EAB40(void)
 {
     float mul;
@@ -2775,6 +2783,33 @@ void sub_0023BA20(void)
 }
 
 /*
+ * D3D's vblank DPC (sub_0023B490, thiscall, [this] = the NV2A register
+ * base), wrapped so its acknowledge does not wait on a polling thread. At
+ * 0x0023B540 it writes 1 to PCRTC_INTR_0 and spins until PMC_INTR_0 bit 24
+ * drops. On hardware that write clears it at once; here nv2a_intr_thread
+ * (toolkit) sees the write on its next Sleep(1) poll -- and when Windows
+ * does not wake that thread for a quantum or two, the DPC spins 26-29 ms on
+ * the timer thread holding the guest CPU, and the game stops (17 times in a
+ * 90 s race, CLAUDE.md "FPS DROPS"). The interrupt is already being
+ * serviced, so its PMC bit is cleared before the DPC runs.
+ * RECOMP_VBLANK_FAST_ACK=0 = the old wait.
+ */
+extern void sub_0023B490_gen(void);
+
+void sub_0023B490(void)
+{
+    static int on = -1;
+    uint32_t regs = MEM32(g_ecx);
+    if (on < 0) {
+        const char *e = getenv("RECOMP_VBLANK_FAST_ACK");
+        on = !(e && e[0] == '0');
+    }
+    if (on && regs >= 0xFD000000u && regs < 0xFE000000u)
+        ST32(regs + 0x100, MEM32(regs + 0x100) & ~0x01000000u);
+    sub_0023B490_gen();
+}
+
+/*
  * EA's allocator (sub_001A9BD0, ~300 direct callers), wrapped to report
  * failures. The race load (Snow Jam) ends up using a NULL script register
  * array allocated in sub_0016B4F0; this says whether the heap -- a fixed
@@ -3233,6 +3268,12 @@ int ssx3_BoostCheatToggle(void)
     if (!on)
         InterlockedExchange(&s_cheat_off_req, 1);
     return on;
+}
+
+/* The setting (kept on through every event), for the settings menu. */
+int ssx3_BoostCheatKept(void)
+{
+    return cheat_keep();
 }
 
 int ssx3_BoostCheatOn(void)
