@@ -56,7 +56,7 @@ static void wd_print(const char *fmt, ...)
 }
 #define WD_PRINT(...) wd_print(__VA_ARGS__)
 #else
-#define WD_PRINT(...) WD_PRINT(__VA_ARGS__)
+#define WD_PRINT(...) fprintf(stderr, __VA_ARGS__)
 #endif
 
 
@@ -309,6 +309,10 @@ void ssx3_StackOfThread(unsigned long tid, const char *why)
 #include <stdint.h>
 #include <string.h>
 #include "recomp/gen/recomp_types.h"   /* the thread-local guest registers */
+
+/* The POSIX half routes every line itself (logcat on Android); here stderr is
+ * already behind the async log pump. */
+#define WD_PRINT(...) fprintf(stderr, __VA_ARGS__)
 
 extern ULONG _tls_index;
 

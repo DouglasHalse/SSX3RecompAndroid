@@ -310,11 +310,10 @@ static void record_frame(const uint8_t *px, uint32_t w, uint32_t h)
 static double dump_clock(void)
 {
     static double t0;
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    double t = now_ms() / 1e3;
     if (t0 == 0.0)
-        t0 = (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
-    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9 - t0;
+        t0 = t;
+    return t - t0;
 }
 
 static void *flip_thread(void *unused)
