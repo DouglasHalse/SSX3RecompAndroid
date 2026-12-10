@@ -7956,10 +7956,19 @@ index 8aa0b35..3b6b3b5 100644
  /* Report counts at exit, so a run says whether the driver ever looked. */
  void xbox_OhciReport(void);
 diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
-index bd00f3f..c5d269b 100644
+index bd00f3f..06ed0f1 100644
 --- a/src/usb/usb_gamepad.c
 +++ b/src/usb/usb_gamepad.c
-@@ -442,6 +442,55 @@ static void pad_script_compact(unsigned long t)
+@@ -17,6 +17,8 @@
+ #include <stdlib.h>
+ 
+ #include <string.h>
++#include <time.h>
++#include <android/log.h>
+ #include <ctype.h>
+ 
+ /* ---- descriptors ------------------------------------------------------- */
+@@ -442,6 +444,55 @@ static void pad_script_compact(unsigned long t)
      s_script_len = n;
  }
  
@@ -8015,7 +8024,7 @@ index bd00f3f..c5d269b 100644
  /* Read whatever has been appended to RECOMP_PAD_LIVE since last time, and
   * schedule each complete line at t. Polled at most every 50 ms. */
  static void pad_live_poll(unsigned long t)
-@@ -452,10 +501,14 @@ static void pad_live_poll(unsigned long t)
+@@ -452,10 +503,14 @@ static void pad_live_poll(unsigned long t)
      static unsigned long last_poll;
      static char pending[512];
      static size_t npending;
@@ -8031,7 +8040,7 @@ index bd00f3f..c5d269b 100644
      if (!checked) {
          checked = 1;
          path = getenv("RECOMP_PAD_LIVE");
-@@ -478,26 +531,8 @@ static void pad_live_poll(unsigned long t)
+@@ -478,26 +533,8 @@ static void pad_live_poll(unsigned long t)
          consumed++;
          if (c == '\n' || c == '\r') {
              if (npending) {
@@ -8059,7 +8068,7 @@ index bd00f3f..c5d269b 100644
                  npending = 0;
              }
          } else if (npending < sizeof pending - 1) {
-@@ -556,6 +591,46 @@ static void pad_script_apply(int pad, uint8_t *out)
+@@ -556,8 +593,72 @@ static void pad_script_apply(int pad, uint8_t *out)
      }
  }
  
@@ -8105,8 +8114,34 @@ index bd00f3f..c5d269b 100644
 +
  int usb_gamepad_report(int pad, uint8_t *out, int max)
  {
++#if defined(__ANDROID__)
++    /* RECOMP_PAD_TRACE: how often the guest asks the emulated pad for a
++     * report. A screen that stops asking is a different fault from one that
++     * asks and ignores the answer. */
++    {
++        static int on = -1;
++        static unsigned long calls, last_sec;
++        unsigned long now;
++
++        if (on < 0)
++            on = getenv("RECOMP_PAD_TRACE") != NULL;
++        if (on) {
++            calls++;
++            now = (unsigned long)time(NULL);
++            if (now != last_sec) {
++                if (last_sec)
++                    __android_log_print(ANDROID_LOG_INFO, "SSX3PAD",
++                                        "%lu reports/s pad=%d", calls, pad);
++                calls = 0;
++                last_sec = now;
++            }
++        }
++    }
++#endif
      XBOX_INPUT_STATE state;
-@@ -611,6 +686,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+     const XBOX_GAMEPAD *g;
+     uint8_t synth = synthetic_buttons();
+@@ -611,6 +712,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      if (xbox_InputGetState((DWORD)pad, &state) != 0) {
          out[2] = synth;
          pad_script_apply(pad, out);
@@ -8115,7 +8150,7 @@ index bd00f3f..c5d269b 100644
          return 20;
      }
  
-@@ -628,5 +705,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+@@ -628,5 +731,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      out[18] = (uint8_t)(g->sThumbRY & 0xFF);
      out[19] = (uint8_t)((g->sThumbRY >> 8) & 0xFF);
      pad_script_apply(pad, out);
