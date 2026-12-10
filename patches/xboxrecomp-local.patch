@@ -178,7 +178,7 @@ index 545fb9b..63f50dd 100644
      uint16_t idle_trap_last;   /* the idle voice trapped last; see mcpx_apu_vp_frame */
  
 diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
-index c366f49..d9986cb 100644
+index c366f49..825aaec 100644
 --- a/src/apu/apu_vp.c
 +++ b/src/apu/apu_vp.c
 @@ -20,7 +20,6 @@
@@ -346,7 +346,24 @@ index c366f49..d9986cb 100644
  }
  
  /* ============================================================
-@@ -251,6 +231,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+@@ -220,6 +200,16 @@ static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
+                                int8_t value)
+ {
+     int entry = d->vp.hrtf.current_entry;
++
++    /* The entry comes straight from SET_CURRENT_HRTF_ENTRY, and the tap from
++     * the coefficient methods that follow it: a value the model does not
++     * check is a write past the table, into the rest of the state and then
++     * off the end of it. The guest reached this while the title booted and
++     * the process died later in an unrelated allocation. */
++    if (entry < 0 || entry >= HRTF_ENTRY_COUNT)
++        return;
++    if (channel < 0 || channel > 1 || coeff_idx < 0 || coeff_idx >= HRTF_NUM_TAPS)
++        return;
+     d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] = int8_to_float(value);
+ }
+ 
+@@ -251,6 +241,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
          if (!locked) voice_lock(d, (uint16_t)selected_handle, true);
  
          list = GET_MASK(d->regs[NV_PAPU_FEAV], NV_PAPU_FEAV_LST);
@@ -356,7 +373,59 @@ index c366f49..d9986cb 100644
          if (list != NV1BA0_PIO_SET_ANTECEDENT_VOICE_LIST_INHERIT) {
              unsigned int top_reg = voice_list_regs[list - 1].top;
              voice_set_mask(d, (uint16_t)selected_handle,
-@@ -541,11 +524,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+@@ -367,8 +360,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+         break;
+ 
+     case NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY:
+-        d->vp.hrtf.current_entry =
+-            GET_MASK(argument, NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY_HANDLE);
++        slot = GET_MASK(argument, NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY_HANDLE);
++        if (slot < HRTF_ENTRY_COUNT)
++            d->vp.hrtf.current_entry = (int)slot;
+         break;
+ 
+     case NV1BA0_PIO_SET_CURRENT_VOICE:
+@@ -411,8 +405,8 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+                        NV_PAVS_VOICE_CFG_HRTF_TARGET,
+                        NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE, handle);
+         if (current_voice < MCPX_HW_MAX_3D_VOICES &&
++            handle >= 0 && handle < HRTF_ENTRY_COUNT &&
+             handle != HRTF_NULL_HANDLE) {
+-            assert(handle < HRTF_ENTRY_COUNT);
+             hrtf_filter_set_target_params(&d->vp.filters[current_voice].hrtf,
+                                           d->vp.hrtf.entries[handle].hrir,
+                                           d->vp.hrtf.entries[handle].itd);
+@@ -499,7 +493,13 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+     case NV1BA0_PIO_SET_VOICE_SSL_A: {
+         int ssl = 0;
+         int current_voice = d->regs[NV_PAPU_FECV];
+-        assert(current_voice < MCPX_HW_MAX_VOICES);
++
++        /* FECV is whatever the guest last wrote, and the name it
++         * indexes is an array in this struct: assert() is gone in a
++         * release build, so anything past it is a write of the
++         * guest's choosing over the model's own state. */
++        if (current_voice < 0 || current_voice >= MCPX_HW_MAX_VOICES)
++            break;
+         d->vp.ssl[current_voice].base[ssl] =
+             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
+         d->vp.ssl[current_voice].count[ssl] =
+@@ -509,7 +509,13 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+     case NV1BA0_PIO_SET_VOICE_SSL_B: {
+         int ssl = 1;
+         int current_voice = d->regs[NV_PAPU_FECV];
+-        assert(current_voice < MCPX_HW_MAX_VOICES);
++
++        /* FECV is whatever the guest last wrote, and the name it
++         * indexes is an array in this struct: assert() is gone in a
++         * release build, so anything past it is a write of the
++         * guest's choosing over the model's own state. */
++        if (current_voice < 0 || current_voice >= MCPX_HW_MAX_VOICES)
++            break;
+         d->vp.ssl[current_voice].base[ssl] =
+             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
+         d->vp.ssl[current_voice].count[ssl] =
+@@ -541,11 +547,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
              d->regs[NV_PAPU_FECTL] |= NV_PAPU_FECTL_FEMETHMODE_TRAPPED;
              d->regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FETRAPREASON;
              d->regs[NV_PAPU_FECTL] |= NV_PAPU_FECTL_FETRAPREASON_REQUESTED;
@@ -368,7 +437,7 @@ index c366f49..d9986cb 100644
          }
          break;
  
-@@ -776,339 +755,6 @@ static float voice_step_envelope(MCPXAPUState *d, uint16_t v, uint32_t reg_0,
+@@ -776,339 +778,6 @@ static float voice_step_envelope(MCPXAPUState *d, uint16_t v, uint32_t reg_0,
      }
  }
  
@@ -708,7 +777,17 @@ index c366f49..d9986cb 100644
  /* ============================================================
   * Sample fetching from voice buffers
   * ============================================================ */
-@@ -1153,9 +799,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1116,7 +785,8 @@ static void vp_ring_report(unsigned secs)
+ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+                        int num_samples_requested)
+ {
+-    assert(v < MCPX_HW_MAX_VOICES);
++    if (v >= MCPX_HW_MAX_VOICES)
++        return 0;
+     bool stereo = voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_CFG_FMT,
+                                  NV_PAVS_VOICE_CFG_FMT_STEREO) != 0;
+     unsigned int channels = stereo ? 2 : 1;
+@@ -1153,9 +823,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
      size_t block_size;
  
      int adpcm_block_index = -1;
@@ -720,7 +799,7 @@ index c366f49..d9986cb 100644
  
      voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
                     NV_PAVS_VOICE_PAR_STATE_NEW_VOICE, 0);
-@@ -1178,24 +823,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1178,24 +847,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
          page = d->vp.ssl[v].base[ssl_index] + ssl_seg;
          count = d->vp.ssl[v].count[ssl_index];
  
@@ -745,7 +824,7 @@ index c366f49..d9986cb 100644
          if (count == 0) {
              voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_OFFSET,
                             NV_PAVS_VOICE_PAR_OFFSET_CBO, 0);
-@@ -1232,17 +859,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1232,17 +883,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
          (container_size_index == NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE_ADPCM);
  
      if (adpcm) {
@@ -763,7 +842,7 @@ index c366f49..d9986cb 100644
          block_size = 36;
      } else {
          block_size = container_size;
-@@ -1250,16 +866,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1250,16 +890,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
      block_size *= samples_per_block;
  
      int sample_count = 0;
@@ -780,7 +859,7 @@ index c366f49..d9986cb 100644
          if (adpcm) {
              unsigned int block_index = cbo / ADPCM_SAMPLES_PER_BLOCK;
              unsigned int block_position = cbo % ADPCM_SAMPLES_PER_BLOCK;
-@@ -1335,13 +943,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1335,13 +967,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
          }
      }
  
@@ -794,7 +873,7 @@ index c366f49..d9986cb 100644
      if (cbo >= ebo) {
          if (stream) {
              d->vp.ssl[v].ssl_seg += 1;
-@@ -1350,8 +951,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1350,8 +975,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  /* Move to next segment */
              } else {
                  int next_index = (ssl_index + 1) % 2;
@@ -803,7 +882,7 @@ index c366f49..d9986cb 100644
                  d->vp.ssl[v].ssl_index = next_index;
                  d->vp.ssl[v].ssl_seg = 0;
                  set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
-@@ -1373,94 +972,32 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1373,94 +996,32 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
  }
  
  /* ============================================================
@@ -915,7 +994,13 @@ index c366f49..d9986cb 100644
  }
  
  /* ============================================================
-@@ -1476,7 +1013,6 @@ static void voice_process(MCPXAPUState *d,
+@@ -1472,11 +1033,11 @@ static void voice_process(MCPXAPUState *d,
+                           float sample_buf[NUM_SAMPLES_PER_FRAME][2],
+                           uint16_t v, int voice_list)
+ {
+-    assert(v < MCPX_HW_MAX_VOICES);
++    if (v >= MCPX_HW_MAX_VOICES)
++        return;
      bool stereo = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
                                   NV_PAVS_VOICE_CFG_FMT_STEREO) != 0;
      unsigned int channels = stereo ? 2 : 1;
@@ -923,7 +1008,7 @@ index c366f49..d9986cb 100644
      bool paused = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                   NV_PAVS_VOICE_PAR_STATE_PAUSED) != 0;
  
-@@ -1591,12 +1127,6 @@ static void voice_process(MCPXAPUState *d,
+@@ -1591,12 +1152,6 @@ static void voice_process(MCPXAPUState *d,
          dbg->bin[i] = (uint8_t)bin[i];
          dbg->vol[i] = vol[i];
      }
@@ -936,7 +1021,7 @@ index c366f49..d9986cb 100644
  
      if (voice_should_mute(v)) return;
  
-@@ -1628,20 +1158,13 @@ static void voice_process(MCPXAPUState *d,
+@@ -1628,20 +1183,13 @@ static void voice_process(MCPXAPUState *d,
          }
      }
  
@@ -959,7 +1044,7 @@ index c366f49..d9986cb 100644
          }
      }
  
-@@ -1655,21 +1178,10 @@ static void voice_process(MCPXAPUState *d,
+@@ -1655,21 +1203,10 @@ static void voice_process(MCPXAPUState *d,
              hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
          }
          g *= attenuate(vol[b]) / hr;
@@ -982,7 +1067,7 @@ index c366f49..d9986cb 100644
  
      /* VP monitor mix */
      if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
-@@ -1695,45 +1207,9 @@ static void voice_process(MCPXAPUState *d,
+@@ -1695,45 +1232,9 @@ static void voice_process(MCPXAPUState *d,
   * Simplified single-threaded version (no worker threads initially)
   * ============================================================ */
  
@@ -1028,7 +1113,7 @@ index c366f49..d9986cb 100644
      memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
  
      for (int list = 0; list < 3; list++) {
-@@ -1756,46 +1232,15 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1756,46 +1257,15 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
  
              if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                  NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
@@ -1076,7 +1161,7 @@ index c366f49..d9986cb 100644
      /* VP monitor output */
      if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
          int16_t isamp[NUM_SAMPLES_PER_FRAME * 2];
-@@ -1821,30 +1266,9 @@ void mcpx_apu_vp_init(MCPXAPUState *d)
+@@ -1821,30 +1291,9 @@ void mcpx_apu_vp_init(MCPXAPUState *d)
      (void)d;
  }
  
@@ -1107,7 +1192,7 @@ index c366f49..d9986cb 100644
  }
  
  void mcpx_apu_vp_reset(MCPXAPUState *d)
-@@ -1854,8 +1278,7 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
+@@ -1854,8 +1303,7 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
      memset(d->vp.ssl, 0, sizeof(d->vp.ssl));
      memset(d->vp.hrtf_submix, 0, sizeof(d->vp.hrtf_submix));
      memset(d->vp.submix_headroom, 0, sizeof(d->vp.submix_headroom));
@@ -6490,7 +6575,7 @@ index 0b2d723..f612ac4 100644
      fflush(stderr);
  }
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index 0f1c02e..e602290 100644
+index 0f1c02e..9b16419 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
 @@ -26,6 +26,27 @@
@@ -7137,7 +7222,7 @@ index 0f1c02e..e602290 100644
      }
      fflush(stderr);
      /* Counts only, without the report's lock: the thread being reported
-@@ -2522,6 +2875,72 @@ volatile uint64_t g_icall_count = 0;
+@@ -2522,6 +2875,76 @@ volatile uint64_t g_icall_count = 0;
  
  static void xbox_heap_reset_base(void);
  
@@ -7174,6 +7259,10 @@ index 0f1c02e..e602290 100644
 +        return;
 +    m = fopen("/proc/self/maps", "r");
 +    fprintf(out, "memory offset %p\n", (void *)g_memory_offset);
++    /* The span a fault address has to be read against: without it the guest VA
++     * printed beside a fault cannot be told from host memory near it. */
++    fprintf(out, "span    : base %p size %#llx whole-window %d\n", (void *)g_span_base,
++            (unsigned long long)g_span_size, (int)g_span_whole_window);
 +    for (i = 0; i < sizeof w / sizeof w[0]; i++) {
 +        uintptr_t want = (uintptr_t)w[i].mapped;
 +        int shown = 0;
@@ -7210,7 +7299,7 @@ index 0f1c02e..e602290 100644
  BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
  {
      g_force_return = getenv("RECOMP_FORCE_RETURN") != NULL;
-@@ -2766,7 +3185,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2766,7 +3189,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       * Helper macro: convert Xbox VA to actual mapped address.
       * When g_memory_offset == 0 (ideal case), this is identity.
       */
@@ -7219,7 +7308,7 @@ index 0f1c02e..e602290 100644
  
      /*
       * Copy XBE header to base address.
-@@ -2989,7 +3408,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2989,7 +3412,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
               * slots, and kernel.h notes 366 is short by 12. A title importing
               * a high ordinal would have had its table truncated here. */
              for (uint32_t t = 0; t < XBOX_KERNEL_THUNK_TABLE_SIZE; t++) {
@@ -7228,7 +7317,7 @@ index 0f1c02e..e602290 100644
                  if (entry == 0) break;
                  thunk_count++;
              }
-@@ -3044,7 +3463,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3044,7 +3467,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       * We use free space in the BSS area for the fake structures.
       */
      {
@@ -7237,7 +7326,7 @@ index 0f1c02e..e602290 100644
          #define MEM32_INIT(va, val) (*(uint32_t *)XBOX_VA(va) = (uint32_t)(val))
  
          /* Fake TIB at address 0x0 */
-@@ -3176,6 +3595,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3176,6 +3599,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       */
      {
          uintptr_t contig_native = XBOX_CONTIG_BASE + g_memory_offset;
@@ -7245,7 +7334,7 @@ index 0f1c02e..e602290 100644
          g_contig_mapping = CreateFileMappingW(
              INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
              0, (DWORD)XBOX_CONTIG_SIZE, NULL);
-@@ -3186,6 +3606,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3186,6 +3610,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          if (!g_contig_memory)
              g_contig_memory = layout_commit_at((LPVOID)contig_native,
                                                 XBOX_CONTIG_SIZE);
@@ -7255,7 +7344,7 @@ index 0f1c02e..e602290 100644
          if (g_contig_memory) {
              fprintf(stderr, "  Contiguous window: %u MB at Xbox VA 0x%08X\n",
                      XBOX_CONTIG_SIZE / (1024 * 1024), XBOX_CONTIG_BASE);
-@@ -3227,6 +3650,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3227,6 +3654,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      {
          uintptr_t nv2a_native = XBOX_NV2A_BASE + g_memory_offset;
          g_nv2a_memory = layout_commit_at((LPVOID)nv2a_native, XBOX_NV2A_SIZE);
@@ -7265,7 +7354,7 @@ index 0f1c02e..e602290 100644
          /* The pushbuffer survey rides on the same poll, so either
           * variable arms it. */
          s_nv2a_trace_kicks = getenv("RECOMP_NV2A_TRACE") != NULL;
-@@ -3268,6 +3694,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3268,6 +3698,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      {
          uintptr_t mcpx_native = XBOX_MCPX_BASE + g_memory_offset;
          g_mcpx_memory = layout_commit_at((LPVOID)mcpx_native, XBOX_MCPX_SIZE);
@@ -7275,7 +7364,7 @@ index 0f1c02e..e602290 100644
          g_mcpx_regs = g_mcpx_memory;
          if (g_mcpx_memory) {
              /* AC'97 codec ready.
-@@ -3335,7 +3764,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3335,7 +3768,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                      |= MCPX_AC97_CODEC_READY;
                  /* Before the trap is armed: this write would otherwise be
                   * the first thing to fault. */
@@ -7284,7 +7373,7 @@ index 0f1c02e..e602290 100644
                  fprintf(stderr, "  AC97: codec reported ready at 0x%08X"
                                  " (DirectSound will initialise)\n",
                          XBOX_MCPX_BASE + MCPX_AC97_CODEC_STATUS);
-@@ -3356,6 +3785,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3356,6 +3789,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
  
          g_flash_memory = layout_commit_at((LPVOID)flash_native,
                                            XBOX_FLASH_SIZE);
@@ -7294,7 +7383,7 @@ index 0f1c02e..e602290 100644
          if (g_flash_memory) {
              fprintf(stderr, "  Flash ROM aperture: %u MB at Xbox VA "
                      "0x%08X (zeroed, not a real BIOS image)\n",
-@@ -3397,6 +3829,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3397,6 +3833,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          g_kernel_memory = g_contig_memory
              ? (void *)kernel_native
              : layout_commit_at((LPVOID)kernel_native, KERNEL_ALLOC_SIZE);
@@ -7304,7 +7393,7 @@ index 0f1c02e..e602290 100644
          if (g_kernel_memory) {
              /* Zero-fill then set e_lfanew = 0x80 (offset to PE header).
               * With the rest zeroed, NumberOfSections = 0 and the INIT
-@@ -3584,11 +4019,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3584,11 +4023,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                          " contiguous window is not mapped\n");
              } else {
                  volatile uint32_t *via_tiled =
@@ -7318,7 +7407,7 @@ index 0f1c02e..e602290 100644
                  uint32_t saved = *via_contig;
  
                  *via_tiled = 0xA5C30F17u;
-@@ -3618,8 +4051,12 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3618,8 +4055,12 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      if (g_win_window_size)
          win_settle_placeholders();
  #endif
@@ -7331,7 +7420,7 @@ index 0f1c02e..e602290 100644
      return TRUE;
  }
  
-@@ -3796,6 +4233,19 @@ ptrdiff_t xbox_GetMemoryOffset(void)
+@@ -3796,6 +4237,19 @@ ptrdiff_t xbox_GetMemoryOffset(void)
      return g_memory_offset;
  }
  
@@ -7351,7 +7440,7 @@ index 0f1c02e..e602290 100644
  /* ── Dynamic heap allocator ────────────────────────────────
   *
   * Simple bump allocator for MmAllocateContiguousMemory and similar.
-@@ -3945,7 +4395,7 @@ static int g_thread_stacks_used = 0;
+@@ -3945,7 +4399,7 @@ static int g_thread_stacks_used = 0;
  uint32_t xbox_AllocThreadTib(void)
  {
      /* XBOX_VA is scoped to the loader; the same arithmetic, spelled here. */
@@ -7360,7 +7449,7 @@ index 0f1c02e..e602290 100644
      const uint32_t tib_size = 0x40;
      uint32_t tib, block, thread_data, total;
  
-@@ -4636,7 +5086,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
+@@ -4636,7 +5090,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
              }
              g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
              result = g_heap_blocks[i].addr;
@@ -7369,7 +7458,7 @@ index 0f1c02e..e602290 100644
              return result;
          }
      }
-@@ -4683,7 +5133,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
+@@ -4683,7 +5137,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
      g_heap_next = result + size;
  
      /* Zero-fill the allocated block (Xbox memory is always zeroed) */
