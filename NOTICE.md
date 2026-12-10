@@ -1,5 +1,22 @@
 # Third-party notices
 
+## Launcher backdrop photographs (`android/res/drawable-nodpi/launcher_bg_*.webp`)
+
+Five photographs from Wikimedia Commons, each cropped to 16:9, resized to
+3200x1800 and encoded as WebP. They are CC0 — no attribution required, and no
+condition on this project's own licence — but the photographers are named here
+because that is where the licence record lives.
+
+| File | Photographer | Source |
+|---|---|---|
+| `launcher_bg_alpine_sunset.webp` | Nitish Meena | <https://commons.wikimedia.org/wiki/File:Snowy_mountains_at_dusk_(Unsplash).jpg> |
+| `launcher_bg_dusk_ridge.webp` | Nathan Anderson | <https://commons.wikimedia.org/wiki/File:Clouds_over_Silverthorne_mountains_(Unsplash).jpg> |
+| `launcher_bg_twilight_peak.webp` | Nathan Anderson | <https://commons.wikimedia.org/wiki/File:Night_falls_on_a_Silverthorne_mountain_(Unsplash).jpg> |
+| `launcher_bg_moonlit_massif.webp` | Mukesh Jain | <https://commons.wikimedia.org/wiki/File:Kanchenjunga_South_Peak_(Unsplash).jpg> |
+| `launcher_bg_matterhorn_sunset.webp` | Sam Ferrara | <https://commons.wikimedia.org/wiki/File:Sunset_over_Matterhorn_(Unsplash).jpg> |
+
+CC0 1.0 Universal: <https://creativecommons.org/publicdomain/zero/1.0/>
+
 ## 5x7 bitmap font (`src/font5x7.h`)
 
 The in-game options screen draws with the "classic" fixed-space 5x7 font from

@@ -50,7 +50,23 @@ public class LauncherActivity extends Activity {
     private static final int ORANGE = 0xFFFF7A12;
     private static final int ORANGE_DEEP = 0xFFE94A00;
 
+    /* The backdrop photographs, in the order they are offered. CC0, 3200x1800:
+     * see NOTICE.md. The first is the one the screen ships with; the rest are
+     * here so the choice can be made on a phone rather than from a mock-up. */
+    private static final int[] BACKDROPS = {
+            R.drawable.launcher_bg_alpine_sunset,
+            R.drawable.launcher_bg_dusk_ridge,
+            R.drawable.launcher_bg_twilight_peak,
+            R.drawable.launcher_bg_moonlit_massif,
+            R.drawable.launcher_bg_matterhorn_sunset,
+    };
+    private static final String[] BACKDROP_NAMES = {
+            "alpine sunset", "dusk ridge", "twilight peak", "moonlit massif", "matterhorn sunset",
+    };
+
     private Home home;
+    private int backdrop;
+    private android.graphics.Bitmap backdropArt;
 
     private boolean installed;      // game data on the device
     private boolean busy;           // extracting: the tiles are inert
@@ -79,6 +95,8 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        backdrop = Math.max(0, Math.min(BACKDROPS.length - 1, backdropFrom(getIntent()) - 1));
+        backdropArt = loadBackdrop(BACKDROPS[backdrop]);
         setContentView(home = new Home());
         home.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets i = insets.getInsets(
@@ -502,8 +520,8 @@ public class LauncherActivity extends Activity {
             zones.clear();
             actions.clear();
 
-            /* The icefield runs under the cutout; the tiles do not. */
-            Art.plate(c, fw, fh, d);
+            /* The backdrop runs under the cutout; the tiles do not. */
+            Art.plate(c, fw, fh, d, backdropArt);
             c.save();
             c.translate(insetL, insetT);
             header(c);
@@ -657,10 +675,23 @@ public class LauncherActivity extends Activity {
                     dp(26), h - dp(7), sp(7), 0x66FFFFFF, Ui.REG, 0);
         }
 
+        /* Long-press target: the wordmark is a corner of the screen with no
+         * action of its own, so it can carry this without stealing a tap. */
+        private final Runnable walkBackdrops = LauncherActivity.this::cycleBackdrop;
+
         @Override
         public boolean onTouchEvent(MotionEvent e) {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) return true;
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                if (e.getX() < dp(250) && e.getY() < dp(95))
+                    postDelayed(walkBackdrops, 600);
+                return true;
+            }
+            if (e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                removeCallbacks(walkBackdrops);
+                return true;
+            }
             if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                removeCallbacks(walkBackdrops);
                 for (int i = zones.size() - 1; i >= 0; i--) {
                     if (zones.get(i).contains(e.getX(), e.getY())) {
                         actions.get(i).run();
@@ -671,6 +702,52 @@ public class LauncherActivity extends Activity {
             }
             return super.onTouchEvent(e);
         }
+    }
+
+    /**
+     * The backdrop bitmap. The master is 3200x1800, so a 1440p tablet gets it
+     * 1:1; inSampleSize quarters that for a 720p phone instead of holding 23 MB
+     * of pixels the screen cannot show. It stays a power of two, never dropping
+     * below the screen's own size.
+     */
+    private android.graphics.Bitmap loadBackdrop(int id) {
+        android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int sw = Math.max(dm.widthPixels, dm.heightPixels);
+        int sh = Math.min(dm.widthPixels, dm.heightPixels);
+        o.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeResource(getResources(), id, o);
+        o.inSampleSize = 1;
+        while (o.outWidth / (o.inSampleSize * 2) >= sw && o.outHeight / (o.inSampleSize * 2) >= sh)
+            o.inSampleSize *= 2;
+        o.inJustDecodeBounds = false;
+        return android.graphics.BitmapFactory.decodeResource(getResources(), id, o);
+    }
+
+    /**
+     * Which backdrop to start on, 1-based. `am start ... --ei bg 3` sends an
+     * int; `-e bg 3` sends a string, and both are worth accepting because the
+     * wrong one is a silent no-op.
+     */
+    private static int backdropFrom(Intent intent) {
+        int n = intent.getIntExtra("bg", 0);
+        if (n == 0) {
+            try {
+                n = Integer.parseInt(intent.getStringExtra("bg"));
+            } catch (Exception ignored) {
+            }
+        }
+        return n == 0 ? 1 : n;
+    }
+
+    /** Walks the backdrops: long-press the wordmark to see the next one. */
+    private void cycleBackdrop() {
+        backdrop = (backdrop + 1) % BACKDROPS.length;
+        backdropArt = loadBackdrop(BACKDROPS[backdrop]);
+        if (home != null)
+            home.invalidate();
+        android.widget.Toast.makeText(this, BACKDROP_NAMES[backdrop],
+                android.widget.Toast.LENGTH_SHORT).show();
     }
 
     /** Version alone on a release; a dev build has no tag to look up. */
