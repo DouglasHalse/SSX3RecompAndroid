@@ -911,44 +911,91 @@ static void unbacked_wr(uintptr_t addr, uint64_t val, int size)
     (void)addr; (void)val; (void)size;
 }
 
-/* Every signal this handler is entered for, appended, before anything else
- * runs. The report below is written once and a re-raised signal can arrive
- * while a thread sits anywhere at all, so the first line here is the only
- * record of what actually faulted. */
-static void signals_log(int sig, siginfo_t *si, uintptr_t pc)
+/* Path of signals.log, worked out once where allocating is allowed. The
+ * handler runs hundreds of times a second while a title polls an emulated
+ * device register, and snprintf inside it allocates: the heap came apart under
+ * the log pump and scudo aborted the run with 'invalid chunk state' about
+ * twenty seconds in. */
+static char s_sig_log_path[1200];
+
+static void signals_log_init(void)
 {
     const char *sl = getenv("RECOMP_STDERR_LOG");
-    char path[1200];
-    char line[256];
-    const char *slash;
-    int fd, n, len = 0;
-    static int lines;
+    char *slash;
 
+    s_sig_log_path[0] = 0;
     if (!sl || !*sl)
         return;
-    /* An emulated device register faults hundreds of times a second, so
-     * the log keeps the first 2000 entries and after that only what is
-     * not one of those. */
-    if (lines > 2000 && (!si || si->si_code == 2))
-        return;
-        return;
-    lines++;
-    snprintf(path, sizeof path, "%s", sl);
-    slash = strrchr(path, '/');
+    snprintf(s_sig_log_path, sizeof s_sig_log_path, "%s", sl);
+    slash = strrchr(s_sig_log_path, '/');
     if (!slash)
         return;
-    snprintf((char *)slash + 1, sizeof path - (size_t)(slash + 1 - path),
+    snprintf(slash + 1, sizeof s_sig_log_path - (size_t)(slash + 1 - s_sig_log_path),
              "signals.log");
-    n = snprintf(line, sizeof line, "sig=%d code=%d addr=%p pc=%p esp=%08X\n",
-                 sig, si ? si->si_code : 0,
-                 si ? (void *)si->si_addr : (void *)0, (void *)pc,
-                 (unsigned)g_esp);
-    fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+}
+
+static char *sig_put_str(char *p, const char *str)
+{
+    while (*str)
+        *p++ = *str++;
+    return p;
+}
+
+static char *sig_put_num(char *p, unsigned long long v, unsigned base, int minwidth)
+{
+    char tmp[24];
+    int n = 0;
+
+    do {
+        tmp[n++] = "0123456789abcdef"[v % base];
+        v /= base;
+    } while (v);
+    while (n < minwidth)
+        tmp[n++] = '0';
+    while (n)
+        *p++ = tmp[--n];
+    return p;
+}
+
+/* Every entry into the handler, appended before anything else runs. The report
+ * is written once and the signal is re-raised, so by then the thread can be
+ * anywhere; this is the only record of what actually faulted. open/write/close
+ * and the formatter above are the whole of it -- nothing here may allocate. */
+static void signals_log(int sig, siginfo_t *si, uintptr_t pc)
+{
+    char line[256];
+    char *p = line;
+    static int lines;
+    int code = si ? si->si_code : 0;
+    int fd;
+
+    if (!s_sig_log_path[0])
+        return;
+    /* After the first 2000 entries, handled device faults are dropped: they
+     * arrive hundreds a second and would bury the one that matters. */
+    if (lines > 2000 && code == 2)
+        return;
+    lines++;
+    p = sig_put_str(p, "sig=");
+    p = sig_put_num(p, (unsigned)sig, 10, 0);
+    p = sig_put_str(p, " code=");
+    if (code < 0) {
+        *p++ = '-';
+        code = -code;
+    }
+    p = sig_put_num(p, (unsigned)code, 10, 0);
+    p = sig_put_str(p, " addr=0x");
+    p = sig_put_num(p, (unsigned long long)(uintptr_t)(si ? si->si_addr : (void *)0), 16, 0);
+    p = sig_put_str(p, " pc=0x");
+    p = sig_put_num(p, (unsigned long long)pc, 16, 0);
+    p = sig_put_str(p, " esp=");
+    p = sig_put_num(p, (unsigned)g_esp, 16, 8);
+    *p++ = '\n';
+    fd = open(s_sig_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0)
         return;
-    (void)!write(fd, line, (size_t)(n > 0 ? n : 0));
+    (void)!write(fd, line, (size_t)(p - line));
     close(fd);
-    (void)len;
 }
 
 static void segv_handler(int sig, siginfo_t *si, void *uc_)
@@ -1114,6 +1161,7 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
 
 static void install_crash_handler(void)
 {
+    signals_log_init();
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = segv_handler;
