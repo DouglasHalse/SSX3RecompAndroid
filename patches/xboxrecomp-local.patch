@@ -1458,13 +1458,16 @@ index 59eafd1..b089fc5 100644
  /* The pad the held keys make, through the one map, resolved by the mapping
   * rules (input_map.h). Moves the packet number on every call, as the title
 diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
-index 5175387..4571f7d 100644
+index 5175387..cdf4816 100644
 --- a/src/input/xinput_device.c
 +++ b/src/input/xinput_device.c
-@@ -12,9 +12,261 @@
+@@ -12,9 +12,264 @@
  
  #include "xinput_xbox.h"
  #include "keyboard.h"
++#if defined(__ANDROID__)
++#include "../video/touch_pad.h"   /* the phone's own pad, for the hook above */
++#endif
 +#include "../video/ui_overlay.h"   /* a port screen may swallow the pad buttons */
  #include "mkb_input.h"
 +#include "input_map.h"
@@ -1723,7 +1726,7 @@ index 5175387..4571f7d 100644
  
  /* Merge the keyboard on top of a pad on port 0 rather than only standing in
   * for a missing one.
-@@ -33,7 +285,7 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
+@@ -33,7 +288,7 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
      XBOX_INPUT_STATE kb;
      int i;
  
@@ -1732,7 +1735,7 @@ index 5175387..4571f7d 100644
          return;
      pState->Gamepad.wButtons |= kb.Gamepad.wButtons;
      for (i = 0; i < 8; i++)
-@@ -48,6 +300,20 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
+@@ -48,6 +303,20 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
      pState->dwPacketNumber = kb.dwPacketNumber;
  }
  
@@ -1753,7 +1756,7 @@ index 5175387..4571f7d 100644
  /* ======================================================================== */
  #if defined(_WIN32)
  /* ====================  XInput backend  ================================== */
-@@ -73,13 +339,13 @@ void xbox_InputInit(void)
+@@ -73,13 +342,13 @@ void xbox_InputInit(void)
  
  DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  {
@@ -1769,7 +1772,7 @@ index 5175387..4571f7d 100644
      if (result != ERROR_SUCCESS) {
          g_controller_connected[dwPort] = FALSE;
          if (dwPort == 0) {
-@@ -87,7 +353,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -87,7 +356,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
               * playable with no controller plugged in. */
              int kb;
              memset(pState, 0, sizeof *pState);
@@ -1778,7 +1781,7 @@ index 5175387..4571f7d 100644
              if (mkb_merge(dwPort, pState))
                  g_controller_connected[dwPort] = TRUE;
              if (kb || mkb_enabled())
-@@ -101,27 +367,27 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -101,27 +370,27 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  
      memset(pState, 0, sizeof(XBOX_INPUT_STATE));
      pState->dwPacketNumber = xi_state.dwPacketNumber;
@@ -1827,7 +1830,7 @@ index 5175387..4571f7d 100644
  
      if (dwPort == 0)
          keyboard_merge(pState);
-@@ -140,6 +406,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
+@@ -140,6 +409,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
  
      if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
          return ERROR_DEVICE_NOT_CONNECTED;
@@ -1836,7 +1839,7 @@ index 5175387..4571f7d 100644
  
      xi_vib.wLeftMotorSpeed = pVibration->wLeftMotorSpeed;
      xi_vib.wRightMotorSpeed = pVibration->wRightMotorSpeed;
-@@ -175,7 +443,86 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+@@ -175,7 +446,86 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
  /* ====================  SDL2 GameController backend  ===================== */
  /* ======================================================================== */
  
@@ -1923,7 +1926,7 @@ index 5175387..4571f7d 100644
  
  static SDL_GameController *g_pads[XBOX_MAX_CONTROLLERS];
  static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS];
-@@ -297,59 +644,54 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -297,59 +647,54 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  
      update_controllers();
      SDL_LockJoysticks();
@@ -2018,7 +2021,7 @@ index 5175387..4571f7d 100644
      return ERROR_SUCCESS;
  }
  
-@@ -409,3 +751,46 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+@@ -409,3 +754,65 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
  }
  
  #endif /* _WIN32 */
@@ -2060,6 +2063,25 @@ index 5175387..4571f7d 100644
 +    DWORD r = input_get_state_impl(dwPort, pState);
 +#if defined(__ANDROID__)
 +    pad_trace(dwPort, r);
++    /* A port screen reads the host's button hook, which never sees the
++     * phone's pad -- the pad writes the emulated device's report instead.
++     * Merge the two here, where every poll passes, and let the screen
++     * swallow the pad while it owns it. */
++    if (dwPort == 0 && pState && xbox_ui_buttons) {
++        unsigned short buttons = pState->Gamepad.wButtons;
++        unsigned char analog[8];
++        int i;
++
++        memcpy(analog, pState->Gamepad.bAnalogButtons, sizeof analog);
++        touch_pad_buttons(&buttons, analog);
++        if (xbox_ui_buttons(&buttons, analog)) {
++            pState->Gamepad.wButtons = buttons;
++            for (i = 0; i < 8; i++)
++                pState->Gamepad.bAnalogButtons[i] = analog[i];
++        } else {
++            memset(&pState->Gamepad, 0, sizeof pState->Gamepad);
++        }
++    }
 +#endif
 +    if (r == ERROR_SUCCESS && s_input_blocked && pState)
 +        memset(&pState->Gamepad, 0, sizeof pState->Gamepad);
@@ -10686,10 +10708,10 @@ index 4e14e91..8891786 100644
  #endif
 diff --git a/src/video/touch_pad.c b/src/video/touch_pad.c
 new file mode 100644
-index 0000000..9fedfe4
+index 0000000..e3cbae2
 --- /dev/null
 +++ b/src/video/touch_pad.c
-@@ -0,0 +1,1068 @@
+@@ -0,0 +1,1086 @@
 +/* On-screen controls for Android -- see touch_pad.h.
 + *
 + * A port of the "gamepad" touch overlay from LibertyRecompAndroid
@@ -11580,6 +11602,24 @@ index 0000000..9fedfe4
 +    }
 +}
 +
++int touch_pad_buttons(unsigned short *buttons, unsigned char *analog)
++{
++    static const unsigned short face[4] = { 0x1000, 0x2000, 0x4000, 0x8000 };
++    int i;
++
++    if (!s_enabled || s_pad_present || !buttons)
++        return 0;
++    *buttons |= s_digital;
++    for (i = 0; i < 4; i++)
++        if (s_analog[i] >= 128)
++            *buttons |= face[i];
++    if (analog)
++        for (i = 0; i < 8; i++)
++            if (s_analog[i] > analog[i])
++                analog[i] = s_analog[i];
++    return 1;
++}
++
 +int touch_pad_enabled(void)
 +{
 +    return s_enabled && !s_pad_present;
@@ -11760,10 +11800,10 @@ index 0000000..9fedfe4
 +#endif /* __ANDROID__ */
 diff --git a/src/video/touch_pad.h b/src/video/touch_pad.h
 new file mode 100644
-index 0000000..a79d14e
+index 0000000..1a0875a
 --- /dev/null
 +++ b/src/video/touch_pad.h
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,40 @@
 +/* On-screen controls for Android.
 + *
 + * The pad is drawn over the presented frame and reports as pad 0 through the
@@ -11794,6 +11834,13 @@ index 0000000..a79d14e
 +
 +/* 1 when the pad is showing. */
 +int touch_pad_enabled(void);
++
++/* The pad's buttons and pressures in the shape a port screen reads them
++ * (XInput bits for A B X Y). A screen driven only by xbox_ui_buttons would
++ * otherwise never see the phone's own pad: the pad writes the emulated
++ * device's report, and the host's button hook is a different path.
++ * Returns 1 while the pad is up. */
++int touch_pad_buttons(unsigned short *buttons, unsigned char *analog);
 +
 +
 +#endif /* XBOX_TOUCH_PAD_H */
