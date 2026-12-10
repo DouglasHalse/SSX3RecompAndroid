@@ -924,7 +924,7 @@ static void signals_log(int sig, siginfo_t *si, uintptr_t pc)
     int fd, n, len = 0;
     static int lines;
 
-    if (!sl || !*sl || lines > 300)
+    if (!sl || !*sl || lines > 20000)
         return;
     lines++;
     snprintf(path, sizeof path, "%s", sl);

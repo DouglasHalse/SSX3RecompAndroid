@@ -224,6 +224,15 @@ int main(int argc, char **argv)
     setenv("TMPDIR", root, 1);
 
     load_env_file(root);
+    /* The port writes its own log file: stderr is a pipe nobody drains on
+     * Android, and a run that fills it stops where it stands. The crash report
+     * and the trace files are written beside it. */
+    {
+        char elog[1200];
+
+        snprintf(elog, sizeof elog, "%s/stderr.log", root);
+        setenv_def("RECOMP_STDERR_LOG", elog);
+    }
     ssx3_SettingsLoad();
 
     /* Display: the window is the phone's screen; render internally at a
