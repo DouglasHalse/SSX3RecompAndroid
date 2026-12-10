@@ -924,7 +924,13 @@ static void signals_log(int sig, siginfo_t *si, uintptr_t pc)
     int fd, n, len = 0;
     static int lines;
 
-    if (!sl || !*sl || lines > 20000)
+    if (!sl || !*sl)
+        return;
+    /* An emulated device register faults hundreds of times a second, so
+     * the log keeps the first 2000 entries and after that only what is
+     * not one of those. */
+    if (lines > 2000 && (!si || si->si_code == 2))
+        return;
         return;
     lines++;
     snprintf(path, sizeof path, "%s", sl);
