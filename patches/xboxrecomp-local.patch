@@ -1458,12 +1458,19 @@ index 59eafd1..b089fc5 100644
  /* The pad the held keys make, through the one map, resolved by the mapping
   * rules (input_map.h). Moves the packet number on every call, as the title
 diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
-index 5175387..20638f5 100644
+index 5175387..c5efa41 100644
 --- a/src/input/xinput_device.c
 +++ b/src/input/xinput_device.c
-@@ -13,8 +13,257 @@
+@@ -12,9 +12,264 @@
+ 
  #include "xinput_xbox.h"
  #include "keyboard.h"
++#if defined(__ANDROID__)
++#include "../video/touch_pad.h"   /* the on-screen pad, on the path the title polls */
++#endif
++#include "../video/ui_overlay.h"   /* a port screen may swallow the pad buttons */
++#if defined(__ANDROID__)
++#endif
  #include "mkb_input.h"
 +#include "input_map.h"
  #include <stdlib.h>
@@ -1719,7 +1726,7 @@ index 5175387..20638f5 100644
  
  /* Merge the keyboard on top of a pad on port 0 rather than only standing in
   * for a missing one.
-@@ -33,7 +282,7 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
+@@ -33,7 +288,7 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
      XBOX_INPUT_STATE kb;
      int i;
  
@@ -1728,7 +1735,7 @@ index 5175387..20638f5 100644
          return;
      pState->Gamepad.wButtons |= kb.Gamepad.wButtons;
      for (i = 0; i < 8; i++)
-@@ -48,6 +297,20 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
+@@ -48,6 +303,20 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
      pState->dwPacketNumber = kb.dwPacketNumber;
  }
  
@@ -1749,7 +1756,7 @@ index 5175387..20638f5 100644
  /* ======================================================================== */
  #if defined(_WIN32)
  /* ====================  XInput backend  ================================== */
-@@ -73,13 +336,13 @@ void xbox_InputInit(void)
+@@ -73,13 +342,13 @@ void xbox_InputInit(void)
  
  DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  {
@@ -1765,7 +1772,7 @@ index 5175387..20638f5 100644
      if (result != ERROR_SUCCESS) {
          g_controller_connected[dwPort] = FALSE;
          if (dwPort == 0) {
-@@ -87,7 +350,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -87,7 +356,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
               * playable with no controller plugged in. */
              int kb;
              memset(pState, 0, sizeof *pState);
@@ -1774,7 +1781,7 @@ index 5175387..20638f5 100644
              if (mkb_merge(dwPort, pState))
                  g_controller_connected[dwPort] = TRUE;
              if (kb || mkb_enabled())
-@@ -101,27 +364,27 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -101,27 +370,27 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  
      memset(pState, 0, sizeof(XBOX_INPUT_STATE));
      pState->dwPacketNumber = xi_state.dwPacketNumber;
@@ -1823,7 +1830,7 @@ index 5175387..20638f5 100644
  
      if (dwPort == 0)
          keyboard_merge(pState);
-@@ -140,6 +403,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
+@@ -140,6 +409,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
  
      if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
          return ERROR_DEVICE_NOT_CONNECTED;
@@ -1832,7 +1839,7 @@ index 5175387..20638f5 100644
  
      xi_vib.wLeftMotorSpeed = pVibration->wLeftMotorSpeed;
      xi_vib.wRightMotorSpeed = pVibration->wRightMotorSpeed;
-@@ -175,7 +440,86 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+@@ -175,7 +446,86 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
  /* ====================  SDL2 GameController backend  ===================== */
  /* ======================================================================== */
  
@@ -1919,7 +1926,7 @@ index 5175387..20638f5 100644
  
  static SDL_GameController *g_pads[XBOX_MAX_CONTROLLERS];
  static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS];
-@@ -297,10 +641,10 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -297,59 +647,69 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  
      update_controllers();
      SDL_LockJoysticks();
@@ -1930,9 +1937,20 @@ index 5175387..20638f5 100644
 -        if (dwPort == 0 && xbox_InputKeyboardPoll(pState))
 +        if (dwPort == 0 && kb_poll(pState))
              return ERROR_SUCCESS;
++#if defined(__ANDROID__)
++        /* On a phone the on-screen pad is the controller: report it as one,
++         * or the title has nothing to read and the pad is a drawing. */
++        if (dwPort == 0) {
++            memset(pState, 0, sizeof *pState);
++            pState->dwPacketNumber = ++g_packet[0];
++            if (touch_pad_xinput(&pState->Gamepad.wButtons
++                                 , pState->Gamepad.bAnalogButtons))
++                return ERROR_SUCCESS;
++        }
++#endif
          return ERROR_DEVICE_NOT_CONNECTED;
      }
-@@ -308,44 +652,31 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+ 
      memset(pState, 0, sizeof(XBOX_INPUT_STATE));
      pState->dwPacketNumber = ++g_packet[dwPort];
  
@@ -2002,7 +2020,23 @@ index 5175387..20638f5 100644
      SDL_UnlockJoysticks();
  
      if (dwPort == 0)
-@@ -409,3 +740,12 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+         keyboard_merge(pState);
++#if defined(__ANDROID__)
++    /* The pad rides the pad's own state, so the two cannot disagree. */
++    if (dwPort == 0)
++        touch_pad_xinput(&pState->Gamepad.wButtons
++                         , pState->Gamepad.bAnalogButtons);
++#endif
++    /* A port screen inspects the buttons here and may swallow them. */
++    if (dwPort == 0 && xbox_ui_buttons &&
++        !xbox_ui_buttons(&pState->Gamepad.wButtons, pState->Gamepad.bAnalogButtons)) {
++        pState->Gamepad.wButtons = 0;
++        memset(pState->Gamepad.bAnalogButtons, 0, sizeof pState->Gamepad.bAnalogButtons);
++    }
+     return ERROR_SUCCESS;
+ }
+ 
+@@ -409,3 +769,12 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
  }
  
  #endif /* _WIN32 */
@@ -9004,10 +9038,10 @@ index cee70c0..e33d49d 100644
  
      gpu_present_shutdown();
 diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
-index b9b8c3e..d4067d1 100644
+index b9b8c3e..9981bca 100644
 --- a/src/video/fb_present_sdl.c
 +++ b/src/video/fb_present_sdl.c
-@@ -1,466 +1,517 @@
+@@ -1,466 +1,553 @@
  /**
 - * Show the guest framebuffer in a window: the POSIX half of fb_present.c.
 - *
@@ -9054,6 +9088,10 @@ index b9b8c3e..d4067d1 100644
 +#define _GNU_SOURCE
 +#include <SDL2/SDL.h>
 +#include "keyboard_sdl.h"     /* src/input: keys into the pad stand-in */
++#include "ui_overlay.h"       /* the port's own screens, over the frame */
++#if defined(__ANDROID__)
++#include "touch_pad.h"        /* the on-screen controls */
++#endif
 +#include "video_player.h"
  #include <pthread.h>
 -#include <sched.h>
@@ -9233,13 +9271,13 @@ index b9b8c3e..d4067d1 100644
  
 -    if (bpp != 2 && bpp != 4)
 +    if (!s_fb_running || !fb_va || !pitch)
++        return;
++    if (getenv("RECOMP_FB_VA"))
          return;
 -    need = (size_t)FB_W * FB_H * bpp;
 -    if (s->cap < need) {
 -        uint8_t *n = (uint8_t *)realloc(s->px, need);
 -        if (!n)
-+    if (getenv("RECOMP_FB_VA"))
-+        return;
 +    next = (s_present_idx == 0) ? 1 : 0;
 +    if (!s_present[next]) {
 +        s_present[next] = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
@@ -9288,12 +9326,12 @@ index b9b8c3e..d4067d1 100644
 +static double now_ms(void)
 +{
 +    struct timespec ts;
-+
+ 
+-void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
 +    clock_gettime(CLOCK_MONOTONIC, &ts);
 +    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
 +}
- 
--void xbox_FramebufferWindowSetTitle(const uint16_t *name, int max_chars)
++
 +static int cmp_double(const void *a, const void *b)
  {
 -    char buf[sizeof s_title];
@@ -9596,23 +9634,6 @@ index b9b8c3e..d4067d1 100644
 -            SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
 -        return guest_main();
--    }
--    SDL_RenderSetLogicalSize(ren, (int)FB_W, (int)FB_H);
--    {
--        SDL_RendererInfo ri;
--        if (SDL_GetRendererInfo(ren, &ri) == 0)
--            fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u, SDL %s renderer,"
--                    " vsync %s); guest runs on a pthread\n",
--                    FB_W, FB_H, ri.name, vsync ? "on" : "off");
--    }
--
--    s_guest_done_event = SDL_RegisterEvents(2);
--    if (s_guest_done_event == (Uint32)-1) {
--        fprintf(stderr, "  [FBWIN] SDL_RegisterEvents failed; running headless\n");
--        SDL_DestroyRenderer(ren);
--        SDL_DestroyWindow(win);
--        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
--        return guest_main();
 +    SDL_Texture *tex, *hi_tex = NULL;
 +    uint32_t *hi_rgb = NULL, hi_w = 0, hi_h = 0;
 +    double t0 = 0;
@@ -9624,6 +9645,35 @@ index b9b8c3e..d4067d1 100644
 +        s_fb_running = 0;
 +        return NULL;
      }
+-    SDL_RenderSetLogicalSize(ren, (int)FB_W, (int)FB_H);
+-    {
+-        SDL_RendererInfo ri;
+-        if (SDL_GetRendererInfo(ren, &ri) == 0)
+-            fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u, SDL %s renderer,"
+-                    " vsync %s); guest runs on a pthread\n",
+-                    FB_W, FB_H, ri.name, vsync ? "on" : "off");
++    win = SDL_CreateWindow("Xbox Recomp - Framebuffer",
++                           SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
++                           (int)s_fb_width, (int)s_fb_height,
++                           SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
++    ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
++    tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
++                                  SDL_TEXTUREACCESS_STREAMING,
++                                  (int)s_fb_width, (int)s_fb_height) : NULL;
++    if (!tex) {
++        fprintf(stderr, "  [FBWIN] window setup failed: %s\n", SDL_GetError());
++        s_fb_running = 0;
++        return NULL;
+     }
+-
+-    s_guest_done_event = SDL_RegisterEvents(2);
+-    if (s_guest_done_event == (Uint32)-1) {
+-        fprintf(stderr, "  [FBWIN] SDL_RegisterEvents failed; running headless\n");
+-        SDL_DestroyRenderer(ren);
+-        SDL_DestroyWindow(win);
+-        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
+-        return guest_main();
+-    }
 -    s_frame_event = s_guest_done_event + 1;
 -    s_guest_main = guest_main;
 -    /* This thread pumps SDL events from here on, which also updates the
@@ -9639,19 +9689,7 @@ index b9b8c3e..d4067d1 100644
 -        SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
 -        return guest_main();
-+    win = SDL_CreateWindow("Xbox Recomp - Framebuffer",
-+                           SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-+                           (int)s_fb_width, (int)s_fb_height,
-+                           SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
-+    ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
-+    tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
-+                                  SDL_TEXTUREACCESS_STREAMING,
-+                                  (int)s_fb_width, (int)s_fb_height) : NULL;
-+    if (!tex) {
-+        fprintf(stderr, "  [FBWIN] window setup failed: %s\n", SDL_GetError());
-+        s_fb_running = 0;
-+        return NULL;
-     }
+-    }
 -
 -    while (!quit && !guest_done) {
 -        SDL_Event ev;
@@ -9687,6 +9725,9 @@ index b9b8c3e..d4067d1 100644
 -            s_front = s_ready;
 -            s_ready = t;
 +    SDL_RenderSetLogicalSize(ren, (int)s_fb_width, (int)s_fb_height);
++#if defined(__ANDROID__)
++    touch_pad_init();
++#endif
 +    s_rgb = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
 +    fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
 +            s_fb_width, s_fb_height);
@@ -9704,8 +9745,27 @@ index b9b8c3e..d4067d1 100644
 +                _exit(0);
 +            }
 +            xbox_InputSdlEvent(&e);           /* keys, mouse buttons, focus */
++            if (e.type == SDL_FINGERDOWN || e.type == SDL_FINGERUP ||
++                e.type == SDL_FINGERMOTION) {
++                int ww = 0, wh = 0;
++
++                /* tfinger is normalised to the window, and a port screen
++                 * works in its pixels. */
++                SDL_GetWindowSize(win, &ww, &wh);
++                if (ww > 0 && wh > 0 &&
++                    xbox_UiTouch(e.tfinger.x * (float)ww, e.tfinger.y * (float)wh,
++                                 e.type == SDL_FINGERDOWN ? 0
++                                 : e.type == SDL_FINGERUP ? 2 : 1))
++                    continue;
++#if defined(__ANDROID__)
++                touch_pad_event(&e, ren);
++#endif
++            }
 +            if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
 +                int vk = sdl_to_vk(e.key.keysym.sym);
++
++                if (vk && xbox_UiKey(vk, e.type == SDL_KEYDOWN))
++                    continue;
 +                /* RECOMP_KEY_TRACE: each key as it arrives, as in fb_present.c,
 +                 * with SDL's name for it -- tells "never reached the window"
 +                 * (a desktop shortcut or media key) from "arrived unmapped". */
@@ -9775,10 +9835,15 @@ index b9b8c3e..d4067d1 100644
 +            if (hi_tex && hi_rgb) {
 +                if (fresh) {
 +                    xbox_FramebufferApplyGamma(hi_rgb, (size_t)hi_w * hi_h);
++                    xbox_UiDraw(hi_rgb, hi_w, hi_h);
 +                    SDL_UpdateTexture(hi_tex, NULL, hi_rgb, (int)(hi_w * 4));
 +                }
 +                SDL_RenderClear(ren);
 +                SDL_RenderCopy(ren, hi_tex, NULL, NULL);
++#if defined(__ANDROID__)
++                if (!xbox_UiBlocksInput())
++                    touch_pad_render(ren);
++#endif
 +                SDL_RenderPresent(ren);
 +                snap_trigger_poll(hi_rgb, hi_w, hi_h);
 +                goto shown;
@@ -9826,9 +9891,14 @@ index b9b8c3e..d4067d1 100644
 -            t_title = now;
 -            flips_title = f;
 +        xbox_FramebufferApplyGamma(s_rgb, (size_t)s_fb_width * s_fb_height);
++        xbox_UiDraw(s_rgb, s_fb_width, s_fb_height);
 +        SDL_UpdateTexture(tex, NULL, s_rgb, (int)(s_fb_width * 4));
 +        SDL_RenderClear(ren);
 +        SDL_RenderCopy(ren, tex, NULL, NULL);
++#if defined(__ANDROID__)
++        if (!xbox_UiBlocksInput())
++            touch_pad_render(ren);
++#endif
 +        SDL_RenderPresent(ren);
 +        snap_trigger_poll(NULL, 0, 0);
 +shown:
@@ -10565,10 +10635,10 @@ index 4e14e91..8891786 100644
  #endif
 diff --git a/src/video/touch_pad.c b/src/video/touch_pad.c
 new file mode 100644
-index 0000000..9e1c030
+index 0000000..353854b
 --- /dev/null
 +++ b/src/video/touch_pad.c
-@@ -0,0 +1,906 @@
+@@ -0,0 +1,921 @@
 +/* On-screen controls for Android -- see touch_pad.h.
 + *
 + * A port of the "gamepad" touch overlay from LibertyRecompAndroid
@@ -11049,6 +11119,21 @@ index 0000000..9e1c030
 +    s_dp_bits = 0;
 +}
 +
++int touch_pad_xinput(unsigned short *buttons, unsigned char *analog)
++{
++    int i;
++
++    if (!s_enabled || s_pad_present)
++        return 0;
++    /* Same bits the report carries: the D-pad, START, BACK and the stick
++     * clicks live in wButtons, A B X Y and the shoulders in the pressures. */
++    *buttons |= s_digital;
++    for (i = 0; i < 8; i++)
++        if (s_analog[i] > analog[i])
++            analog[i] = s_analog[i];
++    return 1;
++}
++
 +static void touch_report(uint8_t *out)
 +{
 +    int i;
@@ -11477,10 +11562,10 @@ index 0000000..9e1c030
 +#endif /* __ANDROID__ */
 diff --git a/src/video/touch_pad.h b/src/video/touch_pad.h
 new file mode 100644
-index 0000000..9eae157
+index 0000000..8263ecd
 --- /dev/null
 +++ b/src/video/touch_pad.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,39 @@
 +/* On-screen controls for Android.
 + *
 + * The pad is drawn over the presented frame and reports as pad 0 through the
@@ -11511,6 +11596,13 @@ index 0000000..9eae157
 +
 +/* 1 when the pad is showing. */
 +int touch_pad_enabled(void);
++
++/* The pad's own buttons as the title reads them, on the XInput path -- the one
++ * a title polls. The device report above is a different path and a title that
++ * reads XInput never sees it; without this the controls draw and do nothing.
++ * Returns 1 when the pad is up, having OR-ed its buttons into `buttons` and
++ * raised its own pressures in `analog` (A B X Y Black White L R). */
++int touch_pad_xinput(unsigned short *buttons, unsigned char *analog);
 +
 +#endif /* XBOX_TOUCH_PAD_H */
 diff --git a/src/video/ui_overlay.c b/src/video/ui_overlay.c
