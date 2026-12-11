@@ -418,35 +418,72 @@ public class LauncherActivity extends Activity {
 
     /** What this build is, where the data lives, and how to reach the releases. */
     private void showLogs() {
-        String toolkit = BuildInfo.TOOLKIT.isEmpty() ? "" : " + toolkit " + BuildInfo.TOOLKIT;
-        String body = "Version " + BuildInfo.VERSION + "\n"
-                + "Build " + BuildInfo.COMMIT + toolkit + "\n"
-                + BuildInfo.DATE + "\n\n"
-                + "Game data: " + gameDir + "\n"
-                + (installed ? sizeText + " on device" : "not installed") + "\n\n"
-                + "Everything the game prints goes to logcat:\n"
-                + "adb logcat -s SSX3";
-        new AlertDialog.Builder(this)
-                .setTitle("This build")
-                .setMessage(body)
-                .setPositiveButton("Releases", (d, w) -> openUrl(REPO_URL + "/releases"))
-                .setNeutralButton("Check for updates", (d, w) -> checkForUpdate())
-                .setNegativeButton("Close", null)
-                .show();
+        final String head = logHead();
+        new Thread(() -> {
+            final String report = head + logcatTail();
+            runOnUiThread(() -> new AlertDialog.Builder(LauncherActivity.this)
+                    .setTitle("This build")
+                    .setMessage(report)
+                    .setPositiveButton("Copy logs", (d, w) -> copyLogs(report))
+                    .setNeutralButton("Releases", (d, w) -> openUrl(REPO_URL + "/releases"))
+                    .setNegativeButton("Close", null)
+                    .show());
+        }, "log-report").start();
     }
 
-    /** First run: what the port needs and why. */
-    private void showRequirements() {
-        new AlertDialog.Builder(this)
-                .setTitle("You need your own disc")
-                .setMessage("SSX 3's data is not shipped with this app. Use your own PAL disc "
-                        + "image (.iso, .xiso, or a redump image).\n\n"
-                        + "It is checked against the PAL disc this port was built from before "
-                        + "anything is extracted, then unpacked into this app's own folder, "
-                        + "which takes about 2.5 GB.")
-                .setPositiveButton("Select image", (d, w) -> chooseImage())
-                .setNegativeButton("Close", null)
-                .show();
+    private String logHead() {
+        String toolkit = BuildInfo.TOOLKIT.isEmpty() ? "" : " + toolkit " + BuildInfo.TOOLKIT;
+        return "Version " + BuildInfo.VERSION + "\n"
+                + "Build " + BuildInfo.COMMIT + toolkit + "\n"
+                + BuildInfo.DATE + "\n"
+                + "Device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+                + ", Android " + android.os.Build.VERSION.RELEASE
+                + " (API " + android.os.Build.VERSION.SDK_INT + ")\n"
+                + "Game data: " + gameDir + "\n"
+                + (installed ? sizeText + " on device" : "not installed") + "\n";
+    }
+
+    /**
+     * The last few hundred lines the game printed. An app may read its own
+     * UID's logcat without READ_LOGS, and the game runs in this process, so its
+     * lines are ours. Empty when the reader is unavailable on the build.
+     */
+    private String logcatTail() {
+        final int keep = 400;
+        Process p = null;
+        try {
+            p = new ProcessBuilder("logcat", "-d", "-v", "threadtime", "-s", "SSX3:V")
+                    .redirectErrorStream(true).start();
+            java.util.ArrayDeque<String> tail = new java.util.ArrayDeque<String>();
+            try (java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream()))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (tail.size() == keep) tail.removeFirst();
+                    tail.addLast(line);
+                }
+            }
+            if (tail.isEmpty())
+                return "";
+            StringBuilder b = new StringBuilder("\n--- SSX3 logcat ---\n");
+            for (String line : tail) b.append(line).append('\n');
+            return b.toString();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (p != null) try { p.destroy(); } catch (Throwable ignored) { }
+        }
+    }
+
+    /** The whole report goes to the clipboard, with the place to post it. */
+    private void copyLogs(String report) {
+        android.content.ClipboardManager cm =
+                (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm == null) return;
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("SSX3 log",
+                report + "\nSomething wrong with this build?\n" + REPO_URL + "/issues\n"));
+        android.widget.Toast.makeText(this, "Copied — paste it into the report",
+                android.widget.Toast.LENGTH_SHORT).show();
     }
 
     /* ------------------------------------------------------------------ */
@@ -584,24 +621,21 @@ public class LauncherActivity extends Activity {
             float barB = h - dp(22);
             float barT = barB - barH;
             float gap = dp(12);
-            float total = w - 2 * m - 3 * gap;
-            float w1 = total * 0.40f, w2 = total * 0.23f, w3 = total * 0.19f, w4 = total * 0.18f;
+            float total = w - 2 * m - 2 * gap;
+            float w1 = total * 0.44f, w2 = total * 0.28f, w3 = total * 0.28f;
 
             float x = m;
             if (installed) {
                 playTile(c, x, barT, w1, barH);
             } else {
                 accentTile(c, x, barT, w1, barH, busy ? "IMPORTING" : "IMPORT",
-                        busy ? "reading the disc" : "needs 2.5 GB free",
+                        busy ? "reading the disc" : "your own PAL Xbox disc · 2.5 GB free",
                         busy ? null : LauncherActivity.this::chooseImage);
             }
             x += w1 + gap;
-            tile(c, x, barT, w2, barH, installed ? "IMPORT ISO" : "REQUIREMENTS", null,
-                    installed ? LauncherActivity.this::chooseImage : LauncherActivity.this::showRequirements);
+            tile(c, x, barT, w2, barH, "OPTIONS", null, LauncherActivity.this::openOptions);
             x += w2 + gap;
-            tile(c, x, barT, w3, barH, "OPTIONS", null, LauncherActivity.this::openOptions);
-            x += w3 + gap;
-            tile(c, x, barT, w4, barH, "LOGS", null, LauncherActivity.this::showLogs);
+            tile(c, x, barT, w3, barH, "LOGS", null, LauncherActivity.this::showLogs);
         }
 
         private void playTile(Canvas c, float l, float t, float bw, float bh) {
