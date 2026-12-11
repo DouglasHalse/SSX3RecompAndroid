@@ -14,7 +14,7 @@ cd "$ROOT"
 BT=${BT:-C:/Android/android-14}                     # build-tools 34
 PLATFORM=${PLATFORM:-C:/Android/sdk/platforms/android-34/android.jar}
 ABI=${ABI:-arm64-v8a}
-SDL_LIB=${SDL_LIB:-C:/Android/sdl-prefix/lib/libSDL2.so}
+SDL_LIB=${SDL_LIB:-C:/Android/sdl-prefix-16k/lib/libSDL2.so}   # 16 KB pages: docs/android/PAGES.md
 OUT=${OUT:-build/android}
 APK_NAME=${APK_NAME:-ssx3-debug.apk}
 PKG=com.douglashalse.ssx3
@@ -114,6 +114,23 @@ STRIP=${STRIP:-C:/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_
 [ -x "$STRIP" ] && "$STRIP" --strip-unneeded "$OUT/lib/$ABI/libmain.so" \
                           "$OUT/lib/$ABI/libssx3import.so" \
                           "$OUT/lib/$ABI/libSDL2.so"
+
+# A 16 KB-page device refuses to load a library whose PT_LOAD alignment is
+# 4 KB ("has invalid ELF alignment"), and that failure looks like a missing
+# file. The check is here because SDL2 is built outside this repository.
+READELF=${READELF:-C:/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe}
+if [ -x "$READELF" ]; then
+    for so in libmain.so libssx3import.so libSDL2.so; do
+        align=$("$READELF" -l "$OUT/lib/$ABI/$so" | awk '/^  LOAD/{print $NF}' | sort -u | tr '\n' ' ')
+        case "$align" in
+            *0x4000*) ;;
+            *) echo "$so: PT_LOAD alignment $align, 16 KB is required." >&2
+               echo "  Relink it with -Wl,-z,max-page-size=16384; for SDL2 see" >&2
+               echo "  docs/android/PAGES.md (16 KB pages)." >&2
+               exit 1 ;;
+        esac
+    done
+fi
 python - "$OUT/base.apk" "$OUT/dex/classes.dex" \
     "$OUT/lib/$ABI/libmain.so" "$OUT/lib/$ABI/libssx3import.so" \
     "$OUT/lib/$ABI/libSDL2.so" "$ABI" <<'PY'
