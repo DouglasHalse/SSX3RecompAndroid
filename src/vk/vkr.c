@@ -282,7 +282,10 @@ struct VkrContext {
         VkSampleCountFlagBits samples;
         int color_only, load;
         VkRenderPass rp;
-    } rps[8];
+    /* Four MSAA levels x two load variants x two colour-only variants x two
+     * format pairs is 32, and the settings screen can walk every MSAA level:
+     * eight entries overflowed and left vkr_draw recording outside any pass. */
+    } rps[32];
     int nrps;
     struct FbCache {
         VkRenderPass rp;
@@ -2229,8 +2232,10 @@ static VkRenderPass renderpass_for(VkrContext *c, VkFormat cf, VkFormat df,
                 && e->color_only == color_only && e->load == load)
             return e->rp;
     }
-    if (c->nrps == (int)(sizeof c->rps / sizeof c->rps[0]))
+    if (c->nrps == (int)(sizeof c->rps / sizeof c->rps[0])) {
+        fprintf(stderr, "[VKR] render pass cache full: no pass for this target\n");
         return VK_NULL_HANDLE;
+    }
     memset(at, 0, sizeof at);
     at[0].format = cf;
     at[0].samples = samples;
@@ -2462,6 +2467,7 @@ void vkr_clear(VkrContext *c, const float rgba[4], int clear_depth, float depth)
     uint32_t n = 1;
     if (!begin_cmd(c)) return;
     begin_pass(c);
+    if (!c->in_pass) return;
     ca[0].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ca[0].colorAttachment = 0;
     memcpy(ca[0].clearValue.color.float32, rgba, 16);
     if (c->tags)
@@ -2485,6 +2491,7 @@ void vkr_clear_ds(VkrContext *c, int clear_depth, float depth, int clear_stencil
     if (!ca.aspectMask) return;
     if (!begin_cmd(c)) return;
     begin_pass(c);
+    if (!c->in_pass) return;
     ca.clearValue.depthStencil.depth = depth;
     ca.clearValue.depthStencil.stencil = stencil;
     vkCmdClearAttachments(c->cmd, 1, &ca, 1, &cr);
@@ -2942,6 +2949,7 @@ int vkr_draw(VkrContext *c, const VkrVertex *v, uint32_t nverts,
     buf_room(c, (size_t)nverts * sizeof *v + (size_t)nidx * 4 + sizeof st->u + 512);
     if (!begin_cmd(c)) return 0;
     begin_pass(c);
+    if (!c->in_pass) return 0;
     vb = (c->buf_used + 15) & ~15u;
     ib = vb + nverts * (uint32_t)sizeof *v;
     ub = (ib + nidx * 4 + 255) & ~255u;
@@ -3039,6 +3047,7 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     buf_room(c, (size_t)in_bytes + (size_t)nidx * 4 + prog_bytes + sizeof c->vsh_consts + sizeof st->u + 512);
     if (!begin_cmd(c)) return 0;
     begin_pass(c);
+    if (!c->in_pass) return 0;
     if (c->vsh_serial != c->upload_serial) {
         c->vsh_serial = c->upload_serial;
         c->vsh_const_off = c->vsh_prog_off = 0xFFFFFFFFu;
