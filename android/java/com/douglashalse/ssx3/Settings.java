@@ -57,6 +57,9 @@ public final class Settings {
     private static final String[] ON_OFF = {"Off", "On"};
     private static final String[] OFF_ON = {"Off", "On"};
 
+    /** The section for knobs a player is not expected to touch. */
+    public static final String ADVANCED = "Advanced";
+
     private static Opt toggle(String group, String title, String summary, String key,
                               String env, boolean onByDefault) {
         return new Opt(group, title, summary, key, env, ON_OFF, new String[] {"0", "1"},
@@ -122,7 +125,7 @@ public final class Settings {
                 "money", "RECOMP_MONEY_CHEAT", false));
 
         /* Advanced */
-        ALL.add(new Opt("Advanced", "Log level", "How much the log records",
+        ALL.add(new Opt(ADVANCED, "Log level", "How much the log records",
                 "log_level", "RECOMP_LOG_LEVEL",
                 new String[] {"Errors only", "Warnings", "Normal", "Detailed", "Everything"},
                 new String[] {"error", "warn", "info", "debug", "trace"}, 2));
