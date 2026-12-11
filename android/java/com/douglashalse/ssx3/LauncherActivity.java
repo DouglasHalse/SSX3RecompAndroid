@@ -50,7 +50,12 @@ public class LauncherActivity extends Activity {
     private static final int ORANGE = 0xFFFF7A12;
     private static final int ORANGE_DEEP = 0xFFE94A00;
 
+    /* The launcher's backdrop: a CC0 photograph at 3200x1800, so a 1440p
+     * tablet gets it 1:1. Provenance in NOTICE.md. */
+    private static final int BACKDROP = R.drawable.launcher_bg;
+
     private Home home;
+    private android.graphics.Bitmap backdropArt;
 
     private boolean installed;      // game data on the device
     private boolean busy;           // extracting: the tiles are inert
@@ -79,6 +84,7 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        backdropArt = loadBackdrop();
         setContentView(home = new Home());
         home.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets i = insets.getInsets(
@@ -502,8 +508,8 @@ public class LauncherActivity extends Activity {
             zones.clear();
             actions.clear();
 
-            /* The icefield runs under the cutout; the tiles do not. */
-            Art.plate(c, fw, fh, d);
+            /* The backdrop runs under the cutout; the tiles do not. */
+            Art.plate(c, fw, fh, d, backdropArt);
             c.save();
             c.translate(insetL, insetT);
             header(c);
@@ -671,6 +677,26 @@ public class LauncherActivity extends Activity {
             }
             return super.onTouchEvent(e);
         }
+    }
+
+    /**
+     * The backdrop bitmap. The master is 3200x1800, so a 1440p tablet gets it
+     * 1:1; inSampleSize quarters that for a 720p phone instead of holding 23 MB
+     * of pixels the screen cannot show. It stays a power of two, never dropping
+     * below the screen's own size.
+     */
+    private android.graphics.Bitmap loadBackdrop() {
+        android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int sw = Math.max(dm.widthPixels, dm.heightPixels);
+        int sh = Math.min(dm.widthPixels, dm.heightPixels);
+        o.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeResource(getResources(), BACKDROP, o);
+        o.inSampleSize = 1;
+        while (o.outWidth / (o.inSampleSize * 2) >= sw && o.outHeight / (o.inSampleSize * 2) >= sh)
+            o.inSampleSize *= 2;
+        o.inJustDecodeBounds = false;
+        return android.graphics.BitmapFactory.decodeResource(getResources(), BACKDROP, o);
     }
 
     /** Version alone on a release; a dev build has no tag to look up. */

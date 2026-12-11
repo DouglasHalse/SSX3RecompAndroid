@@ -1,27 +1,61 @@
 package com.douglashalse.ssx3;
 
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 
 import java.util.Random;
 
 /**
- * The launcher's backdrop: an icefield drawn in code.
+ * The launcher's backdrop: a landscape photograph, or an icefield drawn in code
+ * when there is no photograph to draw.
  *
  * The title screen's own art is the game's, and none of it ships here, so the
- * home screen is lit the way the game's front end is — cold blue light, ridged
- * peaks, falling snow — without carrying a pixel of it.
+ * backdrop is a photograph of the Alps or the Rockies under a scrim shaped the
+ * way the game's front end is lit — cold blue, the peaks dark, the tile bar in
+ * shadow. The drawn icefield is the fallback: it costs no asset and no decode,
+ * so the screen still looks finished if the photo cannot be read.
  */
 public final class Art {
 
     private Art() {
     }
 
-    public static void plate(Canvas c, float w, float h, float d) {
+    public static void plate(Canvas c, float w, float h, float d, Bitmap photo) {
+        if (photo == null) {
+            icefield(c, w, h, d);
+        } else {
+            /* ImageView's centerCrop, done as one source rect: the bitmap is
+             * never scaled into a second allocation. */
+            float sx = photo.getWidth(), sy = photo.getHeight();
+            float keep = Math.max(w / sx, h / sy);
+            float cw = w / keep, ch = h / keep;
+            float x0 = (sx - cw) / 2f, y0 = (sy - ch) / 2f;
+            c.drawBitmap(photo,
+                    new Rect((int) x0, (int) y0, (int) (x0 + cw), (int) (y0 + ch)),
+                    new RectF(0, 0, w, h),
+                    Ui.fill(0xFFFFFFFF));
+            /* A photograph has no idea where the text goes, so the left column
+             * gets the shadow the drawn art put there by hand. It has to hold
+             * the smallest line on the screen (7.5sp) over a sunlit snowfield,
+             * which is why it is wide and not just a vignette. */
+            Ui.hgrad(c, 0, 0, w * 0.55f, h, 0xC2040A10, 0x00040A10);
+        }
+
+        Ui.vgrad(c, 0, h * 0.55f, w, h, 0x00050A0E, 0xB3050A0E);
+        Ui.hgrad(c, 0, 0, w * 0.20f, h, 0x66030A10, 0x00030A10);
+        Ui.hgrad(c, w * 0.80f, 0, w, h, 0x00030A10, 0x55030A10);
+        Ui.vgrad(c, 0, 0, w, h * 0.20f, 0x99040A10, 0x00040A10);
+    }
+
+    /** The backdrop this screen shipped with before there was a photograph. */
+    private static void icefield(Canvas c, float w, float h, float d) {
         /* One smooth sky: night blue overhead, daylight caught behind the peaks. */
         Ui.vgrad(c, 0, 0, w, h, 0xFF050E17, 0xFF2C6A86);
 
@@ -43,11 +77,6 @@ public final class Art {
             int a = 10 + r.nextInt(40);
             Ui.disc(c, x, y, rad, (a << 24) | 0xDCEFF6);
         }
-
-        Ui.vgrad(c, 0, h * 0.55f, w, h, 0x00050A0E, 0xB3050A0E);
-        Ui.hgrad(c, 0, 0, w * 0.20f, h, 0x66030A10, 0x00030A10);
-        Ui.hgrad(c, w * 0.80f, 0, w, h, 0x00030A10, 0x55030A10);
-        Ui.vgrad(c, 0, 0, w, h * 0.20f, 0x99040A10, 0x00040A10);
     }
 
     /** One mountain layer: a ridge line filled down to the bottom edge. */
