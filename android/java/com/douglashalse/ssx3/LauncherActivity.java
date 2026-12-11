@@ -442,7 +442,34 @@ public class LauncherActivity extends Activity {
                 + ", Android " + android.os.Build.VERSION.RELEASE
                 + " (API " + android.os.Build.VERSION.SDK_INT + ")\n"
                 + "Game data: " + gameDir + "\n"
-                + (installed ? sizeText + " on device" : "not installed") + "\n";
+                + (installed ? sizeText + " on device" : "not installed") + "\n"
+                + platformLines();
+    }
+
+    /** What the platform currently asks of this app: game mode, power saver, heat. */
+    private String platformLines() {
+        StringBuilder b = new StringBuilder();
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                android.app.GameManager gm = (android.app.GameManager)
+                        getSystemService(android.app.GameManager.class);
+                int m = gm != null ? gm.getGameMode() : 0;
+                b.append("Game mode: ").append(
+                        m == android.app.GameManager.GAME_MODE_PERFORMANCE ? "performance"
+                      : m == android.app.GameManager.GAME_MODE_BATTERY ? "battery"
+                      : m == android.app.GameManager.GAME_MODE_STANDARD ? "standard"
+                      : "unsupported").append('\n');
+            }
+            android.os.PowerManager pm = (android.os.PowerManager)
+                    getSystemService(android.os.PowerManager.class);
+            if (pm != null) {
+                b.append("Power save: ").append(pm.isPowerSaveMode() ? "on" : "off").append('\n');
+                b.append("Thermal: ").append(GameActivity.thermalName(pm.getCurrentThermalStatus()))
+                        .append('\n');
+            }
+        } catch (Throwable ignored) {
+        }
+        return b.toString();
     }
 
     /**
