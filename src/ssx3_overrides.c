@@ -1311,6 +1311,8 @@ static const char *screen_name(uint32_t vt, uint32_t id, int in_menus)
     case 0x00298378u: return "event results";
     case 0x00298448u: return "race end";
     case 0x0028B428u: return "checking hard disk";
+    case 0x0028F140u: return "Previews";
+    case 0x0028CEF8u: return "trailer playing";
     default: break;
     }
     if (!in_menus)
