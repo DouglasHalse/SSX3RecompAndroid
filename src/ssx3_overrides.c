@@ -3068,3 +3068,25 @@ void sub_0013FD20(void)
     }
     InterlockedExchange(&s_cheat_on_now, st == 1);
 }
+
+/* AI rider (src/ai_rider.c, docs/AI-RIDER.md): the two producers of a
+ * rider's per-frame 8-byte input record, vtable slot 0x50 -- Player from
+ * its pad, ComputerRider from its AI. thiscall, the record as the one
+ * stack argument (ret 4). */
+extern void sub_0001C430_gen(void);
+extern void sub_0001A330_gen(void);
+extern void ssx3_AiRiderInput(uint32_t self, uint32_t rec, int is_ai);
+
+void sub_0001C430(void)
+{
+    uint32_t self = g_ecx, rec = MEM32(g_esp + 4);
+    sub_0001C430_gen();
+    ssx3_AiRiderInput(self, rec, 0);
+}
+
+void sub_0001A330(void)
+{
+    uint32_t self = g_ecx, rec = MEM32(g_esp + 4);
+    sub_0001A330_gen();
+    ssx3_AiRiderInput(self, rec, 1);
+}

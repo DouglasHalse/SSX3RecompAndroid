@@ -54,3 +54,15 @@ functional change.
 - [ ] 8. Docs: README Testing, CLAUDE.md, this file's findings.
 
 ## Log
+- 2026-12-12: slot 0x50 confirmed as the shared input interface: both
+  sub_0001C430 (Player, pad via EA action ids at +0xE70) and sub_0001A330
+  (ComputerRider) zero and fill the caller's 8-byte record per frame,
+  switching on the rider state (sub_000217D0). `_gen` wrappers on both +
+  src/ai_rider.c, RECOMP_AI_TRACE=1 ([AIREC] per rider every 500 ms: the
+  record and the dword-0 bits seen). Snow Jam with the autopilot: computer
+  riders keep bits 27-30 (0x78000000..) set nearly all the time and the
+  player never does (likely the tuck/forward axis: the autopilot's ly is
+  0); AI records also show 0x00054000, 0x1F004000, 0x21014000 and dword 1
+  values 0x1F / 0x0D / 0x02 (tricks/grabs?); the autopilot's boost shows
+  as bit 17 (0x00020000). Static decode of the record and the AI handlers
+  in docs/ai-rider-notes.md (in progress).

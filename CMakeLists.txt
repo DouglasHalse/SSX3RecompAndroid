@@ -72,6 +72,7 @@ set(GAME_SOURCES
     src/live.c
     src/settings_menu.c
     src/autopilot.c
+    src/ai_rider.c
     src/perf.c
     src/recomp_manual.c
     src/ssx3_overrides.c
