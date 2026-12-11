@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- API 31+ extraction rules. The game payload is 2.3 GB and the quota is 25 MB,
-     so only the small files under home/ are named.
+<!-- API 31+ extraction rules. The game payload is 2.1 GB and the quota is 25 MB,
+     so only the small files are named: the settings, and home/ minus the
+     emulated disk.
      The emulated hard disk is excluded: its images are sparse (~5 GB apparent:
      Partition1 2.36 GB, three at 786 MB, one at 524 MB) and Auto Backup reads
      contents, not allocated blocks. The saves live inside those images, so they
@@ -9,10 +10,12 @@
 <data-extraction-rules>
     <cloud-backup>
         <include domain="external" path="ssx3/home" />
+        <include domain="external" path="ssx3/recomp.cfg" />
         <exclude domain="external" path="ssx3/home/.local/share/xboxrecomp" />
     </cloud-backup>
     <device-transfer>
         <include domain="external" path="ssx3/home" />
+        <include domain="external" path="ssx3/recomp.cfg" />
         <exclude domain="external" path="ssx3/home/.local/share/xboxrecomp" />
     </device-transfer>
 </data-extraction-rules>

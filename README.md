@@ -29,7 +29,7 @@ phone (arm64, Android 10 or newer). Then:
    trimmed or full redump. No game data is included in the APK and none is downloaded: the app
    reads the image, checks it against the PAL disc this port was compiled from, and refuses
    anything else.
-3. It extracts the disc into its own storage (about 2.3 GB, with a progress bar) and **Play**
+3. It extracts the disc into its own storage (about 2.1 GB, with a progress bar) and **Play**
    appears when that finishes.
 
 The imported game, your saves and the settings live under
