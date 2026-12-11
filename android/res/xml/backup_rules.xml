@@ -2,4 +2,5 @@
 <!-- API 30 and older: same split as data_extraction_rules.xml. -->
 <full-backup-content>
     <include domain="external" path="ssx3/home" />
+    <exclude domain="external" path="ssx3/home/.local/share/xboxrecomp" />
 </full-backup-content>

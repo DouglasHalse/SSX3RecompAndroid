@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- API 31+ extraction rules. The game payload is 2.3 GB; the backup quota is
-     25 MB, so backing the tree up can only fail. The save tree is 332 KB and is
-     the one thing an uninstall or a new phone cannot regenerate. -->
+<!-- API 31+ extraction rules. The game payload is 2.3 GB and the quota is 25 MB,
+     so only the small files under home/ are named.
+     The emulated hard disk is excluded: its images are sparse (~5 GB apparent:
+     Partition1 2.36 GB, three at 786 MB, one at 524 MB) and Auto Backup reads
+     contents, not allocated blocks. The saves live inside those images, so they
+     cannot travel this way: the uninstaller warning (hasFragileUserData) is
+     what protects them, and an export is the way to move them. -->
 <data-extraction-rules>
     <cloud-backup>
         <include domain="external" path="ssx3/home" />
+        <exclude domain="external" path="ssx3/home/.local/share/xboxrecomp" />
     </cloud-backup>
     <device-transfer>
         <include domain="external" path="ssx3/home" />
+        <exclude domain="external" path="ssx3/home/.local/share/xboxrecomp" />
     </device-transfer>
 </data-extraction-rules>
