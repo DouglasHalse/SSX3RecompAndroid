@@ -12,6 +12,17 @@ import android.view.WindowInsetsController;
  * controller is what still hides them.
  */
 public class GameActivity extends org.libsdl.app.SDLActivity {
+    /**
+     * SDL asks for an orientation from the window size it is handed, so a phone
+     * held upright at launch gets a portrait request and the frame turns with
+     * it. SSX 3 is landscape-only and the pad layout assumes it, so the hint and
+     * the size are ignored; both landscape directions stay available.
+     */
+    @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
