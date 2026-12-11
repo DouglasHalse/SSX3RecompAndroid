@@ -56,7 +56,18 @@ static void wd_print(const char *fmt, ...)
 }
 #define WD_PRINT(...) wd_print(__VA_ARGS__)
 #else
-#define WD_PRINT(...) WD_PRINT(__VA_ARGS__)
+#include <stdio.h>
+#include <stdarg.h>
+/* The desktop builds (Windows, Linux) print to stderr; the Android branch above
+ * is the one that goes through logcat. */
+static void wd_print(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+#define WD_PRINT(...) wd_print(__VA_ARGS__)
 #endif
 
 
