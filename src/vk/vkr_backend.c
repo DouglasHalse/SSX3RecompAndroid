@@ -5,6 +5,7 @@
  * so the software rasteriser still handles them in guest memory. */
 #include "vkr_thread.h"
 #include "settings.h"
+#include "../android/thread_tune.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -318,6 +319,7 @@ static double dump_clock(void)
 static void *flip_thread(void *unused)
 {
     (void)unused;
+    ssx3_TuneThread("flip", 0);
 #ifdef _WIN32
     ssx3_flip_tid = (uint32_t)GetCurrentThreadId();
 #endif

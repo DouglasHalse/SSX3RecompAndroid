@@ -225,6 +225,9 @@ static const struct { const char *tag; int level; } k_tags[] = {
     {"[VKR] shader module failed", LOG_ERROR}, {"[VKR] CRT shader module failed", LOG_ERROR},
     {"[VKR] scene shader modules failed", LOG_ERROR}, {"[VKR] no host-visible memory", LOG_ERROR},
     {"[VKR] pipeline cache full", LOG_WARN}, {"[VKR] this GPU cannot sample BC7", LOG_WARN},
+    {"[VKR] pipeline cache ", LOG_INFO},
+    {"[VKR] upload flush:", LOG_WARN}, {"[VKR] frame readback:", LOG_WARN},
+    {"[TUNE]", LOG_INFO},
     {"[VKR] no depth-stencil format", LOG_WARN}, {"[VKR] CRT needs", LOG_WARN},
     {"[HDTEX] cannot open", LOG_WARN}, {"[HDTEX] no HD texture pack", LOG_INFO},
     {"[HDTEX] dumping", LOG_INFO},
@@ -247,7 +250,20 @@ static void out(const char *p, size_t n)
 #if defined(__ANDROID__)
     /* Bionic gives an app no usable fd 2, so the pump's sink is the log: this is
      * what makes log_msg and every fprintf(stderr, ...) in the port and in the
-     * toolkit visible on device. */
+     * toolkit visible on device. The same lines go to RECOMP_STDERR_LOG, which
+     * sdl_main truncates at startup, so a run that is killed leaves a file. */
+    static FILE *file;
+    static int tried;
+    if (!tried) {
+        const char *path = getenv("RECOMP_STDERR_LOG");
+        tried = 1;
+        if (path && *path)
+            file = fopen(path, "a");
+    }
+    if (file) {
+        fwrite(p, 1, n, file);
+        fflush(file);
+    }
     while (n) {
         const char *eol = memchr(p, '\n', n);
         size_t len = eol ? (size_t)(eol - p) : n;
