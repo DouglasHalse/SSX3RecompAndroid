@@ -27,6 +27,14 @@ VkAccessFlags vkr_access1(VkAccessFlags2 a)
     if (a & VK_ACCESS_2_TRANSFER_READ_BIT) o |= VK_ACCESS_TRANSFER_READ_BIT;
     if (a & VK_ACCESS_2_TRANSFER_WRITE_BIT) o |= VK_ACCESS_TRANSFER_WRITE_BIT;
     if (a & VK_ACCESS_2_SHADER_READ_BIT)   o |= VK_ACCESS_SHADER_READ_BIT;
+    /* The 1.x umbrella bit above is not the one sync2 call sites use: a texture
+     * read in a shader is VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, which is a
+     * different bit entirely. Mapping only the umbrella left dstAccessMask = 0
+     * on every texture barrier, so a device without sync2 had no memory
+     * dependency between the upload and the draw that samples it. */
+    if (a & VK_ACCESS_2_SHADER_SAMPLED_READ_BIT) o |= VK_ACCESS_SHADER_READ_BIT;
+    if (a & VK_ACCESS_2_SHADER_STORAGE_READ_BIT) o |= VK_ACCESS_SHADER_READ_BIT;
+    if (a & VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT) o |= VK_ACCESS_SHADER_WRITE_BIT;
     if (a & VK_ACCESS_2_UNIFORM_READ_BIT)  o |= VK_ACCESS_UNIFORM_READ_BIT;
     if (a & VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT)  o |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
     if (a & VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT) o |= VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
