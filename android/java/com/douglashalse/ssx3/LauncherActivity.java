@@ -346,8 +346,10 @@ public class LauncherActivity extends Activity {
         installed = xbe.isFile() && data.isDirectory();
         sizeText = installed ? sizeOf(gameDir) : "0 MB";
         if (installed) {
-            setStatus("Game data ready");
-            setDetail("Installed in " + gameDir + " · " + sizeText + " on device.");
+            /* The tiles say what is installed; the bar carries only work in
+             * progress and what went wrong. */
+            setStatus(null);
+            setDetail(null);
         } else {
             /* Nothing to report before an image is picked: the import tile says
              * what it costs, and the requirements tile says what it wants. */
@@ -595,12 +597,6 @@ public class LauncherActivity extends Activity {
             String left = statusText == null ? "" : statusText;
             Ui.tracked(c, left.toUpperCase(), m, barT - dp(34), sp(8.5f),
                     installed ? 0xE6FFFFFF : 0xFFFFC466, Ui.MED, dp(1.5f));
-
-            if (installed) {
-                String right = "PAL · " + sizeText + " ON DEVICE";
-                float rw = Ui.trackedWidth(right, sp(8), Ui.MED, dp(1.2f));
-                Ui.tracked(c, right, w - m - rw, barT - dp(34), sp(8), 0xA6FFFFFF, Ui.MED, dp(1.2f));
-            }
 
             if (detailText != null && detailText.length() > 0) {
                 String line = Ui.fit(detailText.replace('\n', ' '), w - 2 * m,
