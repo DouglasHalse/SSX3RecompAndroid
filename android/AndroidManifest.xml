@@ -8,7 +8,7 @@
     android:versionName="0.1"
     android:installLocation="auto">
 
-    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
 
     <!-- The renderer is Vulkan (offscreen NV2A executor); SDL presents it.
          Not required so the APK installs on devices without it too. -->

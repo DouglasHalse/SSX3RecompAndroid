@@ -47,6 +47,31 @@ static PFN_vkCmdPushDescriptorSet vkr_push_desc;
 #endif
 #define vkCmdPushDescriptorSet vkr_push_desc
 
+/* Vulkan 1.3 entry points are looked up, never linked. Android binds every
+ * import when the library loads, so one 1.3 name in the import table keeps the
+ * APK from starting on a 1.1/1.2 loader that would only ever take the render
+ * pass path. The dynamic-state setters are spelled ...EXT by the 1.1 extension
+ * the render pass path already requires; the fetch tries both spellings. */
+static PFN_vkCmdBeginRendering       p_begin_rendering;
+static PFN_vkCmdEndRendering         p_end_rendering;
+static PFN_vkCmdPipelineBarrier2     p_pipeline_barrier2;
+static PFN_vkCmdWriteTimestamp2      p_write_timestamp2;
+static PFN_vkCmdSetDepthTestEnable   p_set_depth_test;
+static PFN_vkCmdSetDepthWriteEnable  p_set_depth_write;
+static PFN_vkCmdSetDepthCompareOp    p_set_depth_compare;
+static PFN_vkCmdSetStencilTestEnable p_set_stencil_test;
+static PFN_vkCmdSetStencilOp         p_set_stencil_op;
+
+#define vkCmdBeginRendering       p_begin_rendering
+#define vkCmdEndRendering         p_end_rendering
+#define vkCmdPipelineBarrier2     p_pipeline_barrier2
+#define vkCmdWriteTimestamp2      p_write_timestamp2
+#define vkCmdSetDepthTestEnable   p_set_depth_test
+#define vkCmdSetDepthWriteEnable  p_set_depth_write
+#define vkCmdSetDepthCompareOp    p_set_depth_compare
+#define vkCmdSetStencilTestEnable p_set_stencil_test
+#define vkCmdSetStencilOp         p_set_stencil_op
+
 static double vkr_now_ms(void)
 {
 #ifdef _WIN32
@@ -1332,6 +1357,15 @@ static VkSampler get_sampler(VkrContext *c, uint32_t au, uint32_t av, int linear
     return c->samplers[c->nsamplers++].s;
 }
 
+/* A device entry point under either spelling, or NULL. */
+static void *vkr_devfn(VkDevice d, const char *name, const char *alt)
+{
+    void *fn = (void *)vkGetDeviceProcAddr(d, name);
+    if (!fn && alt)
+        fn = (void *)vkGetDeviceProcAddr(d, alt);
+    return fn;
+}
+
 VkrContext *vkr_create(void)
 {
     VkrContext *c = (VkrContext *)calloc(1, sizeof *c);
@@ -1571,6 +1605,40 @@ VkrContext *vkr_create(void)
         VkPhysicalDeviceProperties pp;
         vkGetPhysicalDeviceProperties(c->phys, &pp);
         pcache_open(c, &pp);
+    }
+
+    /* The per-draw state setters: core names on Vulkan 1.3, the extension's
+     * spelling on the render pass path. Vulkan 1.1 has no other way to set
+     * depth and stencil state per draw. */
+    p_set_depth_test = (PFN_vkCmdSetDepthTestEnable)
+        vkr_devfn(c->dev, "vkCmdSetDepthTestEnable", "vkCmdSetDepthTestEnableEXT");
+    p_set_depth_write = (PFN_vkCmdSetDepthWriteEnable)
+        vkr_devfn(c->dev, "vkCmdSetDepthWriteEnable", "vkCmdSetDepthWriteEnableEXT");
+    p_set_depth_compare = (PFN_vkCmdSetDepthCompareOp)
+        vkr_devfn(c->dev, "vkCmdSetDepthCompareOp", "vkCmdSetDepthCompareOpEXT");
+    p_set_stencil_test = (PFN_vkCmdSetStencilTestEnable)
+        vkr_devfn(c->dev, "vkCmdSetStencilTestEnable", "vkCmdSetStencilTestEnableEXT");
+    p_set_stencil_op = (PFN_vkCmdSetStencilOp)
+        vkr_devfn(c->dev, "vkCmdSetStencilOp", "vkCmdSetStencilOpEXT");
+    if (!p_set_depth_test || !p_set_depth_write || !p_set_depth_compare ||
+        !p_set_stencil_test || !p_set_stencil_op) {
+        fprintf(stderr, "[VKR] the driver offers no per-draw depth and stencil state\n");
+        goto fail;
+    }
+    p_write_timestamp2 = (PFN_vkCmdWriteTimestamp2)
+        vkr_devfn(c->dev, "vkCmdWriteTimestamp2", NULL);
+    if (!c->legacy) {
+        p_begin_rendering = (PFN_vkCmdBeginRendering)
+            vkr_devfn(c->dev, "vkCmdBeginRendering", NULL);
+        p_end_rendering = (PFN_vkCmdEndRendering)
+            vkr_devfn(c->dev, "vkCmdEndRendering", NULL);
+        p_pipeline_barrier2 = (PFN_vkCmdPipelineBarrier2)
+            vkr_devfn(c->dev, "vkCmdPipelineBarrier2", NULL);
+        if (!p_begin_rendering || !p_end_rendering || !p_pipeline_barrier2 ||
+            !p_write_timestamp2) {
+            fprintf(stderr, "[VKR] the driver reports Vulkan 1.3 without its entry points\n");
+            goto fail;
+        }
     }
     pci.queueFamilyIndex = c->qfam;
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
