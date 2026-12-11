@@ -349,8 +349,10 @@ public class LauncherActivity extends Activity {
             setStatus("Game data ready");
             setDetail("Installed in " + gameDir + " · " + sizeText + " on device.");
         } else {
-            setStatus("No game data yet");
-            setDetail("Select your own SSX 3 PAL disc image (.iso). The game needs about 2.5 GB.");
+            /* Nothing to report before an image is picked: the import tile says
+             * what it costs, and the requirements tile says what it wants. */
+            setStatus(null);
+            setDetail(null);
         }
         if (home != null) home.invalidate();
     }
@@ -526,7 +528,8 @@ public class LauncherActivity extends Activity {
             Ui.text(c, " 3", dp(26) + w0, dp(48), sp(34), ORANGE, Ui.COND, -0.09f);
             Ui.tracked(c, "RECOMPILED FOR ANDROID", dp(28), dp(63), sp(7.5f), 0xCCC7DCEA,
                     Ui.MED, dp(1.7f));
-            Ui.tracked(c, "XBOX · PAL · ARM64", dp(28), dp(74), sp(7), 0x8FA8BAC9, Ui.MED, dp(1.2f));
+            Ui.tracked(c, REPO_URL.substring("https://".length()), dp(28), dp(74), sp(7),
+                    0x8FA8BAC9, Ui.MED, dp(0.5f));
 
             String label = shortBuild() + "  ·  " + updateText;
             float tw = Ui.trackedWidth(label, sp(8), Ui.MED, dp(0.6f));
@@ -556,11 +559,11 @@ public class LauncherActivity extends Activity {
             Ui.tracked(c, left.toUpperCase(), m, barT - dp(34), sp(8.5f),
                     installed ? 0xE6FFFFFF : 0xFFFFC466, Ui.MED, dp(1.5f));
 
-            String right = installed
-                    ? "PAL · " + sizeText + " ON DEVICE"
-                    : "YOUR OWN PAL DISC IMAGE IS REQUIRED";
-            float rw = Ui.trackedWidth(right, sp(8), Ui.MED, dp(1.2f));
-            Ui.tracked(c, right, w - m - rw, barT - dp(34), sp(8), 0xA6FFFFFF, Ui.MED, dp(1.2f));
+            if (installed) {
+                String right = "PAL · " + sizeText + " ON DEVICE";
+                float rw = Ui.trackedWidth(right, sp(8), Ui.MED, dp(1.2f));
+                Ui.tracked(c, right, w - m - rw, barT - dp(34), sp(8), 0xA6FFFFFF, Ui.MED, dp(1.2f));
+            }
 
             if (detailText != null && detailText.length() > 0) {
                 String line = Ui.fit(detailText.replace('\n', ' '), w - 2 * m,
@@ -589,17 +592,16 @@ public class LauncherActivity extends Activity {
                 playTile(c, x, barT, w1, barH);
             } else {
                 accentTile(c, x, barT, w1, barH, busy ? "IMPORTING" : "IMPORT",
-                        busy ? "reading the disc" : "select your PAL disc",
+                        busy ? "reading the disc" : "needs 2.5 GB free",
                         busy ? null : LauncherActivity.this::chooseImage);
             }
             x += w1 + gap;
-            tile(c, x, barT, w2, barH, installed ? "IMPORT ISO" : "WHAT YOU NEED",
-                    installed ? "replace the game image" : "what the port needs",
+            tile(c, x, barT, w2, barH, installed ? "IMPORT ISO" : "REQUIREMENTS", null,
                     installed ? LauncherActivity.this::chooseImage : LauncherActivity.this::showRequirements);
             x += w2 + gap;
-            tile(c, x, barT, w3, barH, "OPTIONS", "display · graphics", LauncherActivity.this::openOptions);
+            tile(c, x, barT, w3, barH, "OPTIONS", null, LauncherActivity.this::openOptions);
             x += w3 + gap;
-            tile(c, x, barT, w4, barH, "LOGS", "this build", LauncherActivity.this::showLogs);
+            tile(c, x, barT, w4, barH, "LOGS", null, LauncherActivity.this::showLogs);
         }
 
         private void playTile(Canvas c, float l, float t, float bw, float bh) {
@@ -649,10 +651,13 @@ public class LauncherActivity extends Activity {
             boolean on = !busy;
             Ui.rr(c, l, t, l + bw, t + bh, dp(10), on ? 0xB3070D13 : 0x8C070D13);
             Ui.rrLine(c, l, t, l + bw, t + bh, dp(10), on ? 0x2EFFFFFF : 0x1AFFFFFF, dp(0.8f));
-            Ui.text(c, title, l + dp(14), t + dp(36), sp(13),
+            /* A tile with nothing to add centres its label instead of leaving a
+             * hole where the second line would be. */
+            Ui.text(c, title, l + dp(14), sub == null ? t + bh / 2f + sp(4.5f) : t + dp(36), sp(13),
                     on ? 0xFFFFFFFF : 0x99FFFFFF, Ui.COND, -0.04f);
-            Ui.text(c, sub, l + dp(14), t + dp(51), sp(9),
-                    on ? 0xFFB9CBD9 : 0x77B9CBD9, Ui.REG, 0);
+            if (sub != null)
+                Ui.text(c, sub, l + dp(14), t + dp(51), sp(9),
+                        on ? 0xFFB9CBD9 : 0x77B9CBD9, Ui.REG, 0);
             Ui.rr(c, l + dp(14), t + bh - dp(20), l + dp(32), t + bh - dp(18), dp(1),
                     on ? 0x66FF7A12 : 0x33FF7A12);
             if (action != null && on) hot(l, t, l + bw, t + bh, action);
