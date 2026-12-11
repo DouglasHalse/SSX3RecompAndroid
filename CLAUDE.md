@@ -1090,9 +1090,22 @@ All env defaults are set in `src/main.c` only when unset, so a run can override 
   sub_00013C60 for the rest up to [0x00367F84]); with the human count read
   as 0 every slot is a computer rider, but the race then calls through null
   pointers (the player object at manager +0x40) and shows a black loading
-  screen. Driving the Player object from the AI's decision word
-  (sub_00018C20 decodes it) is the remaining route. 0x003680DC is the replay
+  screen. SOLVED differently (2026-12-12, branch ai-rider): see "AI RIDER"
+  below. (sub_00018C20 is a path-fork scorer, not a decision decoder.) 0x003680DC is the replay
   viewer's flag (holding it opens the race in the replay viewer).
+- AI RIDER (2026-12-12, branch ai-rider; docs/AI-RIDER.md = work queue +
+  log, docs/ai-rider-notes.md = the static decode): RECOMP_AI_PILOT=1 rides
+  player 1 on the game's own computer-rider AI. Every rider's controls for a
+  frame are an 8-byte record filled by its derived class's GetInput (vtable
+  slot 0 of the derived part: Player sub_0001C430 from the pad,
+  ComputerRider sub_0001A330 from the AI) and applied by the same per-state
+  code. src/ai_rider.c keeps a "shadow" ComputerRider in guest memory (the
+  AI's own fields this+0xE70..0xFB3; vbptr this+0x28 -> a vbtable aimed at
+  player 1's rider base) and, after the Player's GetInput, overwrites the
+  record with the AI's; off after the finish (the replay uses the same
+  path). Snow Jam: 3rd, 3:18.92, tricks + boost + jumps as the AI does
+  them. RECOMP_AI_TRACE=1 logs every rider's record ([AIREC]); [AIPILOT]
+  "event done" sums states, boost, jumps, tricks, resets per event.
 - BOOST CHEAT AND AUTOPILOT (2026-11-09): the game's own boost cheat (code
   detector at rider object +0xDA0, matcher sub_0013FC40, table 0x00329070
   = 5,1,0,4,1,0,3,1,0 boosts before each jump; update sub_0013FD20, wrapped:

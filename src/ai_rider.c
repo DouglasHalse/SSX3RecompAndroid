@@ -10,6 +10,18 @@
  *
  * RECOMP_AI_TRACE=1: per rider, every 500 ms, the record's dwords and the
  * bits of dword 0 seen set since the last line ([AIREC]).
+ *
+ * RECOMP_AI_PILOT=1: player 1 rides on the computer-rider AI. A "shadow"
+ * ComputerRider -- only the AI's own fields (this+0xE70..0xFB3, all the AI
+ * touches directly besides its vbptr at +0x28) in guest memory -- has its
+ * vbptr pointed at player 1's rider base, so the AI's code reads and
+ * steers player 1's rider. After the Player's own sub_0001C430 has filled
+ * the record from the pad, the AI's sub_0001A330 overwrites it from the
+ * shadow (docs/ai-rider-notes.md, "feasibility"). Rebuilt for every new
+ * rider base (each race). States the AI leaves neutral (3, 9-12) keep the
+ * pad's record. Skill: computer rider index 1's (the best), copied from
+ * the skill table's globals; the skill setup itself (sub_000169B0) is not
+ * run because it also writes the rider's rubber-band fields.
  */
 #include "log.h"
 #ifdef _WIN32
@@ -21,9 +33,68 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 
 extern uint32_t ssx3_RiderObj(int i);             /* game_state.c */
 extern uint32_t xbox_TickCountMs(void);
+extern uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
+extern void sub_000196E0(void);                   /* ComputerRider: AI fields init */
+extern void sub_0001A330_gen(void);               /* ComputerRider: input record */
+extern void sub_000217D0(void);                   /* rider state (on the base) */
+
+#define AIR_SHADOW_SIZE 0x1000                    /* > 0xFB4, the AI's fields */
+#define AIR_VTABLE      0x00282570u               /* ComputerRider's own vtable */
+
+extern int ssx3_InGameMenuUp(void);               /* ssx3_overrides.c */
+extern volatile int g_ssx3_event_entries;         /* game_state.c */
+
+static int s_pilot = -1;
+static int s_punch_all = -1;                      /* RECOMP_AI_PILOT_PUNCH, default 1 */
+static volatile int s_in_pilot;                   /* the AI is running for player 1 */
+static int s_zero_at = -1, s_done_at = -1;        /* event entry at 0 m / finished */
+/* What the AI did this event, from the records it wrote (states and bits
+ * per docs/ai-rider-notes.md section 1). */
+static struct {
+    int ev;
+    unsigned frames, st_frames[9], boost, punches, jumps, tricks, resets;
+    uint32_t prev0;
+    uint32_t prev_st;
+} s_st = { -1 };
+
+static void stats_add(uint32_t st, uint32_t r0)
+{
+    if (s_st.ev != g_ssx3_event_entries) {
+        memset(&s_st, 0, sizeof s_st);
+        s_st.ev = g_ssx3_event_entries;
+        s_st.prev_st = 0xFFFFFFFFu;
+    }
+    s_st.frames++;
+    if (st < 9)
+        s_st.st_frames[st]++;
+    if (st == 0 && (r0 & 0x20000u))
+        s_st.boost++;
+    if (st == 0 && (r0 & 0xC0000u) && !(s_st.prev_st == 0 && (s_st.prev0 & 0xC0000u)))
+        s_st.punches++;
+    if (st == 2 && s_st.prev_st != 2)
+        s_st.jumps++;
+    if ((st == 4 || st == 5) && ((r0 >> 16) & 0xFF) != 0xFF
+        && !((s_st.prev_st == 4 || s_st.prev_st == 5) && ((s_st.prev0 >> 16) & 0xFF) == ((r0 >> 16) & 0xFF)))
+        s_st.tricks++;
+    if ((r0 & 0x1000u) && !(s_st.prev0 & 0x1000u))
+        s_st.resets++;
+    s_st.prev0 = r0;
+    s_st.prev_st = st;
+}
+
+static void stats_log(void)
+{
+    log_msg(LOG_INFO, "AIPILOT", "event done: %u frames (riding %u, crouch %u, air %u, trick %u, gate %u, "
+            "grind? %u, crashed %u), boost %u frames, punches %u, jumps %u, tricks %u, resets %u",
+            s_st.frames, s_st.st_frames[0], s_st.st_frames[2], s_st.st_frames[4], s_st.st_frames[5],
+            s_st.st_frames[6], s_st.st_frames[7], s_st.st_frames[8], s_st.boost, s_st.punches, s_st.jumps,
+            s_st.tricks, s_st.resets);
+}
+static uint32_t s_shadow, s_shadow_base;          /* guest address, base bound to */
 
 #define AIR_RIDERS 8
 
@@ -48,10 +119,136 @@ static int rider_slot(uint32_t base)
     return -1;
 }
 
+/* thiscall into guest code from the game thread (inside a wrapper): args
+ * pushed right to left, a dummy return address, ecx = this. */
+static void guest_thiscall1(void (*fn)(void), uint32_t self, uint32_t arg)
+{
+    uint32_t esp = g_esp;
+    PUSH32(g_esp, arg);
+    PUSH32(g_esp, 0);
+    g_ecx = self;
+    fn();
+    g_esp = esp;
+}
+
+static void guest_thiscall0(void (*fn)(void), uint32_t self)
+{
+    uint32_t esp = g_esp;
+    PUSH32(g_esp, 0);
+    g_ecx = self;
+    fn();
+    g_esp = esp;
+}
+
+static uint32_t rider_state(uint32_t base)
+{
+    uint32_t esp = g_esp, eax = g_eax, r;
+    PUSH32(g_esp, 0);
+    g_ecx = base;
+    sub_000217D0();
+    r = g_eax;
+    g_esp = esp;
+    g_eax = eax;
+    return r;
+}
+
+/* Bind the shadow AI to a rider base (player 1's in this race). */
+static int shadow_bind(uint32_t base)
+{
+    uint32_t vbt;
+    if (!s_shadow) {
+        s_shadow = xbox_HeapAlloc(AIR_SHADOW_SIZE + 16, 16);
+        if (!s_shadow) {
+            log_msg(LOG_ERROR, "AIPILOT", "no guest memory for the AI");
+            s_pilot = 0;
+            return 0;
+        }
+    }
+    if (s_shadow_base == base)
+        return 1;
+    memset((void *)&MEM8(s_shadow), 0, AIR_SHADOW_SIZE + 16);
+    vbt = s_shadow + AIR_SHADOW_SIZE;
+    ST32(vbt, 0xFFFFFFE8u);                        /* vbtable[0]: -0x18, as the real one */
+    ST32(vbt + 4, base - (s_shadow + 0x28));       /* vbtable[1]: to the rider base */
+    ST32(s_shadow, AIR_VTABLE);
+    ST32(s_shadow + 0x28, vbt);
+    guest_thiscall0(sub_000196E0, s_shadow);
+    ST32(s_shadow + 0xE78, MEM32(0x002FC738u));    /* skill of computer rider index 1 */
+    ST32(s_shadow + 0xE7C, MEM32(0x002FC73Cu));
+    s_shadow_base = base;
+    log_msg(LOG_INFO, "AIPILOT", "player 1 rides on the computer-rider AI (shadow %08X -> rider %08X, "
+            "skill %.0f / %.1f, speed scale %.2f)", s_shadow, base, MEMF(s_shadow + 0xE78),
+            MEMF(s_shadow + 0xE7C), MEMF(base + 0x36C));
+    return 1;
+}
+
+static void pilot(uint32_t self, uint32_t rec)
+{
+    uint32_t base = rider_base(self), st, pad0, pad1;
+    if (s_pilot < 0) {
+        const char *e = getenv("RECOMP_AI_PILOT");
+        s_pilot = e && e[0] && e[0] != '0';
+    }
+    if (!s_pilot || base != ssx3_RiderObj(0))
+        return;
+    /* Not after the finish (the replay behind the results replays the
+     * race; its rider must keep its recorded input): the finish is a
+     * distance of 0 with a menu (race end, results) up -- a long race's
+     * sections also reach 0 on the way. */
+    if (s_done_at == g_ssx3_event_entries)
+        return;
+    if (MEMF(base + 0x530) <= 0.0f)
+        s_zero_at = g_ssx3_event_entries;
+    else if (s_zero_at == g_ssx3_event_entries)
+        s_zero_at = -1;
+    if (ssx3_InGameMenuUp()) {
+        if (s_zero_at == g_ssx3_event_entries) {
+            s_done_at = g_ssx3_event_entries;
+            stats_log();
+        }
+        return;
+    }
+    if (!shadow_bind(base))
+        return;
+    st = rider_state(base);
+    if (st == 3 || st > 8)
+        return;                                   /* the AI gives neutral input there */
+    pad0 = MEM32(rec);
+    pad1 = MEM32(rec + 4);
+    s_in_pilot = 1;
+    guest_thiscall1(sub_0001A330_gen, s_shadow, rec);
+    s_in_pilot = 0;
+    stats_add(st, MEM32(rec));
+    (void)pad0; (void)pad1;
+}
+
+/* The punch decision (sub_000191C0) only punches riders whose rivalry
+ * level, sub_0004BF80(own character, other's), is >= 3 -- the table at
+ * 0x003475B2, except that the human player always counts 3. So computer
+ * riders always punch the player, but with player 1 on the AI the others
+ * would rarely qualify. While the AI runs for player 1 every opponent
+ * counts as a rival, the way the AI sees a human (RECOMP_AI_PILOT_PUNCH=0:
+ * the table as is). Called by the sub_0004BF80 wrapper with its result. */
+uint32_t ssx3_AiPilotRivalry(uint32_t level)
+{
+    if (!s_in_pilot)
+        return level;
+    if (s_punch_all < 0) {
+        const char *e = getenv("RECOMP_AI_PILOT_PUNCH");
+        s_punch_all = !(e && e[0] == '0');
+    }
+    return s_punch_all && (int32_t)level < 3 ? 3 : level;
+}
+
 void ssx3_AiRiderInput(uint32_t self, uint32_t rec, int is_ai)
 {
     int i;
     uint32_t now;
+    if (!is_ai) {
+        uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx;   /* the original's, for its caller */
+        pilot(self, rec);
+        g_eax = eax; g_ecx = ecx; g_edx = edx;
+    }
     if (s_trace < 0) {
         const char *e = getenv("RECOMP_AI_TRACE");
         s_trace = e && e[0] && e[0] != '0';
@@ -69,10 +266,11 @@ void ssx3_AiRiderInput(uint32_t self, uint32_t rec, int is_ai)
     if (now - s_rec[i].last_ms >= 500) {
         uint32_t b = rider_base(self);
         log_msg(LOG_DEBUG, "AIREC", "r%d %s obj %08X: rec %08X %08X, bits seen %08X (%u frames), "
-                "%.0f km/h, to go %.0f m", i, is_ai ? "ai" : "pad", self, s_rec[i].last0, s_rec[i].last1,
+                "%.0f km/h, to go %.0f m, speed scale %.2f", i, is_ai ? "ai" : (s_pilot > 0 && i == 0 ? "aipilot" : "pad"),
+                self, s_rec[i].last0, s_rec[i].last1,
                 s_rec[i].or0, s_rec[i].n,
                 0.036f * (float)sqrt((double)(MEMF(b + 0x250) * MEMF(b + 0x250) + MEMF(b + 0x254) * MEMF(b + 0x254))),
-                MEMF(b + 0x530) / 100.0f);
+                MEMF(b + 0x530) / 100.0f, MEMF(b + 0x36C));
         s_rec[i].or0 = 0;
         s_rec[i].n = 0;
         s_rec[i].last_ms = now;

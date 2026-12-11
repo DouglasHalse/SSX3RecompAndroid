@@ -14,16 +14,28 @@ functional change.
 
 ## Known so far
 
+Full static notes: [ai-rider-notes.md](ai-rider-notes.md) (object model,
+record layout per state, the AI handlers, AI fields, construction).
+Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
+
 - Rider classes: "Player" vtable 0x00282B08 (ctor sub_0001CCE0, made by the
   rider manager's sub_000139C0 for [0x00367F7C] humans, controller slot at
   +0xE70) and "ComputerRider" vtable 0x00282520 (sub_00019E80, made by
   sub_00013C60). Rider manager vtable 0x0028216C; slot pointers at
   manager +0x28 + i*4 (bases), +0x40 + i*4 (players).
-- The vtables share the base rider methods; they differ in slot 0x00
-  (dtor 0x198C0 / 0x1CEC0), 0x3C-0x4C (AI 0x19690, 0x196A0, 0x196B0,
-  0x196C0, 0x198E0; player stubs 0x11710-0x11750) and 0x50-0x58 (AI
-  0x1A330, 0x16750, 0x174C0; player 0x1C430, 0x1BDE0, 0x1BDF0).
-- sub_00018C20 decodes the AI's decision word (from the 2026-12-11 notes).
+- CORRECTED: 0x00282520 / 0x00282B08 are the vtables of the riders'
+  VIRTUAL BASE; each derived class's own vtable follows at +0x50
+  (ComputerRider 0x00282570 = {sub_1A330 GetInput, sub_16750, sub_174C0},
+  Player 0x00282B58 = {sub_1C430, ...}) at [this+0]. vbptr at this+0x28,
+  vbtable {-0x18, off}: rider base = this+0xFD0 (ComputerRider, alloc
+  0x1AB0) / this+0xEA0 (Player, alloc 0x1980). base+0x74C points back to
+  the derived object; rider state = derived+0xE64 (sub_217D0 on the base).
+- Per frame: sub_11E90 -> sub_1F3F0(base) -> [base+0x74C]->vtbl[0](&rec)
+  (GetInput) -> sub_30970 applies the record through per-state handler
+  objects. Player and AI records take the same path: the 8-byte record is
+  THE interface between a rider's "brain" and its physics.
+- sub_00018C20 is NOT a decision-word decoder (earlier note was wrong): it
+  is base-vtable slot 0x4C and scores path forks (Player's returns 0).
 - Rider base fields: +0x180 position, +0x250 velocity, +0x364 boost meter,
   +0x368 boost strength, +0x4F0 nearest AI-line point, +0x500 look-ahead,
   +0x528 off the line, +0x530 distance to the finish.
@@ -31,23 +43,32 @@ functional change.
 
 ## Queue
 
-- [ ] 1. Map the AI's update chain: what slots 0x50/0x54/0x58 and
+- [x] 1. Map the AI's update chain: what slots 0x50/0x54/0x58 and
       0x3C-0x4C do for each class; where the AI decides (steer, boost,
       prewind/jump, trick buttons, grab, punch) and in what form (a virtual
       pad, a decision word, direct state writes).
-- [ ] 2. Map how a Player turns its pad into the same rider actions (the
+- [x] 2. Map how a Player turns its pad into the same rider actions (the
       +0xE70 controller slot, EA's action map), so AI output can be
       expressed as player input.
-- [ ] 3. Pick the hook: (a) run the AI's decision code on player 1's rider
+- [x] 3. Pick the hook: (a) run the AI's decision code on player 1's rider
       and translate the result into pad input (xbox_PadAuto; extend the
       toolkit for digital buttons if tricks need them), or (b) make player
       1's rider take the AI's own control path directly. Write the choice
-      and why here.
-- [ ] 4. Implement it behind RECOMP_AI_PILOT=1 (F8 cycles autopilot / AI
+      and why here. CHOSEN (b'): a "shadow" ComputerRider in guest memory
+      (only the AI's own fields, this+0xE70..0xFB3, are touched directly;
+      everything else goes through the vbptr) whose vbtable points at
+      player 1's rider base. After the Player's sub_1C430 fills the record
+      from the pad, sub_1A330 runs on the shadow and overwrites it. No
+      translation layer: the AI's record is exactly what the physics
+      consumes, so jumps, tricks, tuck and boost come out as the AI does
+      them. Rejected: (a) translating AI decisions into pad input (lossy,
+      state-dependent bit meanings), and making slot 0 a real ComputerRider
+      (human count 0 breaks the race: code expects a Player at mgr+0x40).
+- [x] 4. Implement it behind RECOMP_AI_PILOT=1 (F8 cycles autopilot / AI
       pilot / off?) and get Snow Jam ridden start to finish.
 - [ ] 5. Verify the behaviours: tricks (score rises), boost used, jumps
-      cleared, punches on nearby riders, finishing position; compare with a
-      computer rider's stats in the same race.
+      cleared, finishing position; compare with a computer rider's stats in
+      the same race. (Punches: skipped by the owner, 2026-12-12.)
 - [ ] 6. Other races: Metro City, the three peak runs (The Throne, Ruthless,
       Happiness), a freestyle event.
 - [ ] 7. The All Peak Race with the AI pilot (tools/allpeak.ps1).
@@ -66,3 +87,28 @@ functional change.
   values 0x1F / 0x0D / 0x02 (tricks/grabs?); the autopilot's boost shows
   as bit 17 (0x00020000). Static decode of the record and the AI handlers
   in docs/ai-rider-notes.md (in progress).
+- 2026-12-12: static analysis (subagent) -> docs/ai-rider-notes.md; the
+  shadow-AI pilot implemented (src/ai_rider.c, RECOMP_AI_PILOT=1). First
+  Snow Jam: player 1 ridden start to finish by the AI -- 3rd of 6, 3:18.92,
+  bronze, score 11935, "top 5 record time" (autopilot + Unlimited boost
+  rule: 1st, 3:01.47, no tricks). Records look like the computer riders'
+  (tuck held, tricks in byte 2). Second run with stats: 18 jumps, 26
+  tricks, boost held 850 frames, 1 reset, 0 punches.
+- Pitfalls found on the way: (1) after the finish the replay behind the
+  results replays player 1 through the same GetInput path -- piloting it
+  broke the replay (the rider rode off again); the pilot now latches off
+  once the distance is 0 and an in-game menu is up (like the autopilot),
+  until the next event. Replay records carry bits 0..11 (e.g. 0x242), which
+  neither brain ever sets. (2) The skill setup sub_169B0 also writes the
+  rubber-band fields base+0x154..0x15C, so the pilot copies computer rider
+  index 1's skill (E78 = 100.0, E7C = 86.9 from 0x2FC738/0x2FC73C) instead
+  of running it; base+0x36C (speed scale) then stays 1.00. (3) Calling
+  guest code from a wrapper: save/restore g_esp, push args + a dummy return
+  address, set g_ecx, call the generated function; put back the wrapped
+  function's g_eax/g_ecx/g_edx for its caller.
+- Punches: the AI punches only riders with rivalry level >= 3
+  (sub_4BF80: table 0x3475B2 by the two riders' characters; the human
+  player always counts 3 -- so computer riders always punch the player).
+  With player 1 on the AI the others rarely qualify; a sub_4BF80 wrapper
+  makes every opponent a rival while the pilot runs
+  (RECOMP_AI_PILOT_PUNCH=0: the table). Not verified (owner: skip punches).

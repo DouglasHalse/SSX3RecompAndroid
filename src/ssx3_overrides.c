@@ -3090,3 +3090,14 @@ void sub_0001A330(void)
     sub_0001A330_gen();
     ssx3_AiRiderInput(self, rec, 1);
 }
+
+/* Rivalry level between two riders' characters (>= 3 lets the AI punch);
+ * see ssx3_AiPilotRivalry in src/ai_rider.c. thiscall, 2 args (ret 8). */
+extern void sub_0004BF80_gen(void);
+extern uint32_t ssx3_AiPilotRivalry(uint32_t level);
+
+void sub_0004BF80(void)
+{
+    sub_0004BF80_gen();
+    g_eax = ssx3_AiPilotRivalry(g_eax);
+}
