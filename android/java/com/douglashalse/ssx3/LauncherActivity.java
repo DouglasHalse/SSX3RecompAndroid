@@ -62,6 +62,8 @@ public class LauncherActivity extends Activity {
     private boolean busy;           // extracting: the tiles are inert
     private String statusText = "";
     private String detailText = "";
+    /* The bar is showing a failure: refresh() must not wipe it. */
+    private boolean statusIsError;
     private int progress = -1;      // 0..1000 while extracting, else -1
 
     private String updateText = "checking…";
@@ -107,16 +109,21 @@ public class LauncherActivity extends Activity {
          *       -e import_path /sdcard/Download/game.iso
          * Same code path as a picked descriptor; the only difference is who
          * opened the file. */
-        String straight = getIntent().getStringExtra("import_path");
-        if (straight != null)
-            importPath(new File(straight));
-        /* The same for a content:// document, which is what the picker hands
-         * back -- lets the descriptor path be tested without driving the
-         * picker UI:
-         *   adb shell am start ... -e import_uri content://... */
-        String uriString = getIntent().getStringExtra("import_uri");
-        if (uriString != null)
-            importUri(Uri.parse(uriString));
+        /* Only on a fresh start: a recreated activity re-delivers the same
+         * intent, and re-running an import nobody asked for is worse than
+         * ignoring it. */
+        if (saved == null) {
+            String straight = getIntent().getStringExtra("import_path");
+            if (straight != null)
+                importPath(new File(straight));
+            /* The same for a content:// document, which is what the picker hands
+             * back -- lets the descriptor path be tested without driving the
+             * picker UI:
+             *   adb shell am start ... -e import_uri content://... */
+            String uriString = getIntent().getStringExtra("import_uri");
+            if (uriString != null)
+                importUri(Uri.parse(uriString));
+        }
         checkForUpdate();
     }
 
@@ -194,6 +201,7 @@ public class LauncherActivity extends Activity {
     private void startExtract(final long fd) {
         busy = true;
         progress = 0;
+        statusIsError = false;
         setStatus("Importing the disc");
         setDetail("Reading the image in place. This needs about 2.5 GB on the device.");
 
@@ -208,6 +216,7 @@ public class LauncherActivity extends Activity {
                 if (rc == 0) {
                     refresh();
                 } else {
+                    statusIsError = true;
                     setStatus("Import failed");
                     setDetail(nativeError());
                     refresh();
@@ -351,14 +360,9 @@ public class LauncherActivity extends Activity {
         File data = new File(gameDir, "data");
         installed = xbe.isFile() && data.isDirectory();
         sizeText = installed ? sizeOf(gameDir) : "0 MB";
-        if (installed) {
-            /* The tiles say what is installed; the bar carries only work in
-             * progress and what went wrong. */
-            setStatus(null);
-            setDetail(null);
-        } else {
-            /* Nothing to report before an image is picked: the import tile says
-             * what it costs, and the requirements tile says what it wants. */
+        /* The tiles say what is installed; the bar carries work in progress and
+         * what went wrong -- so a failure set just before this call survives it. */
+        if (!statusIsError) {
             setStatus(null);
             setDetail(null);
         }
