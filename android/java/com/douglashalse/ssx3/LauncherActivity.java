@@ -378,6 +378,51 @@ public class LauncherActivity extends Activity {
     }
 
     private void chooseImage() {
+        Uri last = lastImage();
+        if (last != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Import from the last image?")
+                    .setMessage("The disc image picked before is still reachable. Its files are read again from the same place.")
+                    .setPositiveButton("That image", (d, w) -> importUri(last))
+                    .setNegativeButton("Choose another", (d, w) -> pickImage())
+                    .setNeutralButton("Cancel", null)
+                    .show();
+            return;
+        }
+        pickImage();
+    }
+
+    /* The grant outlives the picker, so a re-import after a cleared data folder,
+     * a failed extract or a reboot does not need the file manager again. Not
+     * every provider grants persistence; without it the picker is used. */
+    private void rememberImage(Uri uri) {
+        try {
+            getContentResolver().takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {
+        }
+        getPreferences(MODE_PRIVATE).edit().putString("image_uri", uri.toString()).apply();
+    }
+
+    /** The remembered image, if its grant still opens; otherwise null. */
+    private Uri lastImage() {
+        String s = getPreferences(MODE_PRIVATE).getString("image_uri", null);
+        if (s == null)
+            return null;
+        Uri u = Uri.parse(s);
+        try {
+            ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(u, "r");
+            if (pfd == null)
+                throw new IllegalStateException("no descriptor");
+            pfd.close();
+            return u;
+        } catch (Exception e) {
+            getPreferences(MODE_PRIVATE).edit().remove("image_uri").apply();
+            return null;
+        }
+    }
+
+    private void pickImage() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         /* Everything, deliberately: disc images are reported as
@@ -403,8 +448,10 @@ public class LauncherActivity extends Activity {
         super.onActivityResult(request, result, data);
         Uri uri = (request == PICK_IMAGE && result == RESULT_OK && data != null)
                 ? data.getData() : null;
-        if (uri != null)
+        if (uri != null) {
+            rememberImage(uri);
             importUri(uri);
+        }
     }
 
     private void play() {
