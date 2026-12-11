@@ -1,5 +1,15 @@
 # Third-party notices
 
+## Launcher backdrop photograph (`android/res/drawable-nodpi/launcher_bg.webp`)
+
+A photograph from Wikimedia Commons, cropped to 16:9, resized to 3200x1800 and
+encoded as WebP: *Kanchenjunga South Peak*, by **Mukesh Jain**.
+<https://commons.wikimedia.org/wiki/File:Kanchenjunga_South_Peak_(Unsplash).jpg>
+
+CC0 1.0 Universal — no attribution required, and no condition on this project's
+own licence; the photographer is named here because that is where the licence
+record lives. <https://creativecommons.org/publicdomain/zero/1.0/>
+
 ## 5x7 bitmap font (`src/font5x7.h`)
 
 The in-game options screen draws with the "classic" fixed-space 5x7 font from
