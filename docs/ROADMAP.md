@@ -214,7 +214,7 @@ Each item is "reached, works, no crash" on the GPU path at speed.
 ## Phase 8 — Hardening
 
 - [ ] 2-hour automated soak, 20/20 boot→race, every Phase 6 item: 0 crashes, 0 hangs. **2026-10-15:** race_par 8x6 48/48 (0 crashes, 0 hangs); Phase 6 now covered except the lodge shop, progression over many events and audio by ear. **2026-10-15:** 2-hour soak passed -- `cycle_test -Cycles 120 -RaceSec 20` in one session: 120/120 race -> pause -> quit -> title -> race, 0 crashes, 0 hangs, 0 bad indirect calls, race 58.6-59.4 FPS in every 10-minute block (6 fence-wake rescues, 3 guest-CPU holds over 25 ms). 20/20 boot->race done earlier (Phase 1 gate); Phase 6 coverage still partial (Peaks 2/3 locked).
-- [ ] Upstream the toolkit fixes in `patches/xboxrecomp-local.patch` where they are general.
+- [ ] Upstream the toolkit fixes on `android-port-018` where they are general.
 
 ---
 

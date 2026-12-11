@@ -14,7 +14,7 @@ param([string]$Step = "all")
 # fatal error under Windows PowerShell 5.1: exit codes are checked instead.
 $ErrorActionPreference = "Continue"
 $here = Split-Path -Parent $PSScriptRoot
-$tk = Join-Path (Split-Path -Parent $here) "xboxrecomp"
+$tk = Join-Path $here "third_party\xboxrecomp"
 $py = Join-Path $tk ".venv\Scripts\python.exe"
 if (-not (Test-Path $py)) { throw "no toolkit venv: run scripts\setup.ps1 first" }
 $xbe = $env:XBE

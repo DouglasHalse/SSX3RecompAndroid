@@ -65,7 +65,7 @@ line to its progress log.
 
 ```
 <parent>/                      ~/Code/Xbox on the original machine
-  xboxrecomp/                  toolkit clone: v0.18.0 + patches/xboxrecomp-local.patch
+  xboxrecomp/                  toolkit submodule: branch android-port-018 (base v0.18.0)
   ssx3-recomp/                 this repo
   SSX3/                        the rip: default.xbe + data/ (NOT in git; default_analysis.json is written here)
 C:\Code\Xbox\{xboxrecomp,ssx3-recomp}   Windows build copy; game data in ssx3-recomp\game\
@@ -91,7 +91,7 @@ In this repo:
 | `scripts/regen.sh` | Re-run the pipeline: analysis, `decomp/` split, `src/recomp/gen/` lift. |
 | `scripts/sync-windows.sh` | rsync to `/mnt/c/Code/Xbox` (`--game` copies the rip once). |
 | `analysis/ghidra_names.json` | 143 FidDb CRT/XDK names from Ghidra 12.1.4, so regen needs no Ghidra. |
-| `patches/xboxrecomp-local.patch` | Toolkit fixes made during bring-up (upstream candidates). |
+| `third_party/xboxrecomp` | The toolkit submodule (fork of sp00nznet/xboxrecomp, branch `android-port-018`). |
 | `docs/screenshots/` | Progress screenshots (LFS). |
 
 Not in git (regenerate with `scripts/regen.sh`): `src/recomp/gen/` (77 files,
@@ -115,8 +115,9 @@ fine from a `/mnt/c` cwd. Run from the project root — the exe opens
 
 ## Iteration loop
 
-1. Edit in WSL (`src/`, or the toolkit — then refresh the patch:
-   `git -C ../xboxrecomp diff > patches/xboxrecomp-local.patch`).
+1. Edit in WSL (`src/`, or the toolkit submodule — commit there, then bump the
+   submodule pointer here: `git -C third_party/xboxrecomp commit -a`,
+   `git add third_party/xboxrecomp`).
 2. Added/removed an override in `src/ssx3_overrides.c`? `scripts/regen.sh lift`
    (recomp_funcs.h stays the same since 2026-10-16, so only the file holding the function recompiles). Otherwise no regen.
 3. `scripts/sync-windows.sh` then `tools\build.bat` (seconds when only

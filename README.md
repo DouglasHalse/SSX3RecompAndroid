@@ -10,7 +10,7 @@ runs on the phone itself, with on-screen controls and saves written to the devic
 Upstream targets Windows and Linux and supplies almost everything here: the recompiled code,
 the Vulkan renderer, the launcher, HD textures, widescreen. This fork adds the Android platform
 layer and what a phone needs. The toolkit side of it lives in
-[DouglasHalse/xboxrecomp](https://github.com/DouglasHalse/xboxrecomp) (branch `android-port`).
+[DouglasHalse/xboxrecomp](https://github.com/DouglasHalse/xboxrecomp) (branch `android-port-018`).
 
 ## Made with AI
 
@@ -369,7 +369,7 @@ Python 3.9+.
 ```powershell
 git clone https://github.com/koenhendriks/SSX3-recomp.git ssx3-recomp; cd ssx3-recomp
 # put your rip in game\ : game\default.xbe and game\data\
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1   # toolkit (pinned + patched) in ..\xboxrecomp, Python venv
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1   # toolkit submodule, Python venv
 powershell -ExecutionPolicy Bypass -File scripts\regen.ps1   # analysis, decomp\ split, src\recomp\gen\ C lift (~7 min)
 tools\build.bat                                              # MSVC + Ninja, ~2 min on 32 threads
 tools\play.bat
@@ -379,7 +379,7 @@ tools\play.bat
 same MSVC build on the Windows side:
 
 ```bash
-scripts/setup.sh                 # toolkit clone (pinned + patched) and Python venv
+scripts/setup.sh                 # toolkit submodule and Python venv
 scripts/regen.sh                 # needs the rip in ../SSX3/
 scripts/sync-windows.sh --game   # copy to C:\Code\Xbox for the MSVC build
 cmd.exe /c 'C:\Code\Xbox\ssx3-recomp\tools\build.bat'
@@ -394,7 +394,7 @@ ninja`; Fedora: see [docs/LINUX.md](docs/LINUX.md)).
 ```bash
 git clone https://github.com/koenhendriks/SSX3-recomp.git ssx3-recomp && cd ssx3-recomp
 # put your rip in game/ : game/default.xbe and game/data/
-scripts/setup.sh                 # toolkit (pinned + patched) in ../xboxrecomp, Python venv
+scripts/setup.sh                 # toolkit submodule + Python venv
 XBE=game/default.xbe scripts/regen.sh
 cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
 ninja -C build-linux
@@ -404,8 +404,9 @@ build-linux/launcher
 [docs/LINUX.md](docs/LINUX.md) has the details: what the port does,
 its status per platform and what is not ported yet.
 
-The toolkit is pinned at v0.18.0, with this project's fixes in
-`patches/xboxrecomp-local.patch`.
+The toolkit is a submodule at `third_party/xboxrecomp` (branch `android-port-018`,
+base v0.18.0): the commit this repo records is the commit the build uses, and the
+Android fixes are its own commits rather than a patch.
 
 ### Cutting a release
 
@@ -472,10 +473,10 @@ the screenshots show this project running. The one set of assets is
 ## License
 
 GPL-2.0-or-later (see [LICENSE](LICENSE)), copyright Koen Hendriks and
-Corné Dorrestijn. One exception: `patches/xboxrecomp-local.patch` changes
-the [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) toolkit and is
-offered under the toolkit's own licenses (MIT, and LGPL-2.1 for its APU
-files), so the fixes can go upstream. The DDS files in `hd-textures/` are
+Corné Dorrestijn. One exception: `third_party/xboxrecomp` is the
+[xboxrecomp](https://github.com/sp00nznet/xboxrecomp) toolkit under its own
+licenses (MIT, and LGPL-2.1 for its APU files), so the fixes can go upstream.
+The DDS files in `hd-textures/` are
 not covered by the GPL: they are Bl4ckH4nd's work (see Credits).
 
 ## Credits

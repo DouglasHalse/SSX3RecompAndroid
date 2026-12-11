@@ -1,32 +1,25 @@
 #!/usr/bin/env bash
-# One-time setup of the toolkit next to this repo, the way the work was done:
+# One-time setup: the toolkit submodule and its Python venv.
 #
-#   <parent>/xboxrecomp     sp00nznet/xboxrecomp at XBOXRECOMP_BASE + patches/xboxrecomp-local.patch
-#   <parent>/ssx3-recomp    this repo
-#   <parent>/SSX3           your own rip: default.xbe + data/ (not in git)
+#   ssx3-recomp/third_party/xboxrecomp   DouglasHalse/xboxrecomp, branch android-port-018
+#   ssx3-recomp/                          this repo
+#   <parent>/SSX3                         your own rip: default.xbe + data/ (not in git)
 #
-# Also creates xboxrecomp/.venv with capstone. Safe to re-run.
+# Also creates third_party/xboxrecomp/.venv with capstone. Safe to re-run.
 set -euo pipefail
 
-XBOXRECOMP_BASE=v0.18.0             # "Wrong Grain"
-XBOXRECOMP_URL=${XBOXRECOMP_URL:-https://github.com/sp00nznet/xboxrecomp.git}
-
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PARENT="$(dirname "$HERE")"
-TK="$PARENT/xboxrecomp"
+TK="$HERE/third_party/xboxrecomp"
 
-if [ ! -d "$TK/.git" ]; then
-    git clone "$XBOXRECOMP_URL" "$TK"
+# The toolkit is a submodule: the commit this repo records is the commit the
+# build uses, so there is no tag and no patch to keep in step.
+if [ ! -f "$TK/CMakeLists.txt" ]; then
+    git -C "$HERE" submodule update --init --recursive
 fi
-if [ -z "$(git -C "$TK" status --porcelain --untracked-files=no)" ]; then
-    git -C "$TK" checkout -q "$XBOXRECOMP_BASE"
-    git -C "$TK" apply "$HERE/patches/xboxrecomp-local.patch"
-    echo "toolkit: $XBOXRECOMP_BASE + local patch applied"
-elif git -C "$TK" apply --reverse --check "$HERE/patches/xboxrecomp-local.patch" 2>/dev/null; then
-    echo "toolkit: local patch already applied"
-else
-    echo "toolkit has other local changes; leaving it alone" >&2
+if [ -n "$(git -C "$TK" status --porcelain --untracked-files=no)" ]; then
+    echo "toolkit has local changes: this build is not the pinned commit" >&2
 fi
+echo "toolkit: $(git -C "$TK" rev-parse --short HEAD) $(git -C "$TK" rev-parse --abbrev-ref HEAD)"
 
 # Python venv with capstone. This WSL box had no pip and no ensurepip, so the
 # fallback makes a pip-less venv and unzips the official wheel into it after

@@ -41,8 +41,14 @@ endif()
 #   find_package(xboxrecomp REQUIRED)
 #
 # Adjust this path to point to your xboxrecomp clone:
-set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xboxrecomp" CACHE PATH
-    "Path to the xboxrecomp toolkit root directory")
+set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/xboxrecomp" CACHE PATH
+    "Path to the xboxrecomp toolkit root directory (a submodule of this repo)")
+if(NOT EXISTS "${XBOXRECOMP_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR
+        "No toolkit at ${XBOXRECOMP_DIR}.\n"
+        "  git submodule update --init --recursive\n"
+        "or configure with -DXBOXRECOMP_DIR=<your xboxrecomp checkout>")
+endif()
 
 # Add xboxrecomp as a subdirectory -- this builds all 6 runtime libraries
 # and provides the 'xboxrecomp' umbrella target to link against.

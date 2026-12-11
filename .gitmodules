@@ -1,0 +1,4 @@
+[submodule "third_party/xboxrecomp"]
+	path = third_party/xboxrecomp
+	url = https://github.com/DouglasHalse/xboxrecomp
+	branch = android-port-018
