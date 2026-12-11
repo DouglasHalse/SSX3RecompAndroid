@@ -100,6 +100,33 @@ static void logs_prune(const char *pattern, int keep)
 #endif
 #ifdef SSX3_VULKAN
 #include "vkr_backend.h"
+
+#if defined(__ANDROID__)
+/* Boot marking: append one line to <dir>/boot.trace for each step, because a
+ * run that exits early leaves no other record of how far it got. */
+static void boot_trace(const char *what)
+{
+    const char *sl = getenv("RECOMP_STDERR_LOG");
+    char path[1200];
+    const char *slash;
+    FILE *f;
+    if (!sl || !*sl)
+        return;
+    snprintf(path, sizeof path, "%s", sl);
+    slash = strrchr(path, '/');
+    if (!slash)
+        return;
+    snprintf((char *)slash + 1, sizeof path - (size_t)(slash + 1 - path), "boot.trace");
+    f = fopen(path, "a");
+    if (!f)
+        return;
+    fprintf(f, "%s\n", what);
+    fclose(f);
+}
+#else
+static void boot_trace(const char *what) { (void)what; }
+#endif
+
 #endif
 
 /*
@@ -598,6 +625,7 @@ void xbox_mmio_write(uint32_t va, uint32_t val, int size)
 }
 
 static void ac97_arm(void) {}
+
 static void install_crash_handler(void) {}
 
 #else /* !_WIN32 */
@@ -871,6 +899,105 @@ static int prev_slot(int sig)
 
 /* Trapped device registers are serviced here (src/mmio_posix.c); anything else
  * is a crash and gets reported. */
+/* Answers for guest space nothing backs: reads see zero, writes go nowhere. */
+static uint64_t unbacked_rd(uintptr_t addr, int size)
+{
+    (void)addr; (void)size;
+    return 0;
+}
+
+static void unbacked_wr(uintptr_t addr, uint64_t val, int size)
+{
+    (void)addr; (void)val; (void)size;
+}
+
+/* Path of signals.log, worked out once where allocating is allowed. The
+ * handler runs hundreds of times a second while a title polls an emulated
+ * device register, and snprintf inside it allocates: the heap came apart under
+ * the log pump and scudo aborted the run with 'invalid chunk state' about
+ * twenty seconds in. */
+static char s_sig_log_path[1200];
+
+static void signals_log_init(void)
+{
+    const char *sl = getenv("RECOMP_STDERR_LOG");
+    char *slash;
+
+    s_sig_log_path[0] = 0;
+    if (!sl || !*sl)
+        return;
+    snprintf(s_sig_log_path, sizeof s_sig_log_path, "%s", sl);
+    slash = strrchr(s_sig_log_path, '/');
+    if (!slash)
+        return;
+    snprintf(slash + 1, sizeof s_sig_log_path - (size_t)(slash + 1 - s_sig_log_path),
+             "signals.log");
+}
+
+static char *sig_put_str(char *p, const char *str)
+{
+    while (*str)
+        *p++ = *str++;
+    return p;
+}
+
+static char *sig_put_num(char *p, unsigned long long v, unsigned base, int minwidth)
+{
+    char tmp[24];
+    int n = 0;
+
+    do {
+        tmp[n++] = "0123456789abcdef"[v % base];
+        v /= base;
+    } while (v);
+    while (n < minwidth)
+        tmp[n++] = '0';
+    while (n)
+        *p++ = tmp[--n];
+    return p;
+}
+
+/* Every entry into the handler, appended before anything else runs. The report
+ * is written once and the signal is re-raised, so by then the thread can be
+ * anywhere; this is the only record of what actually faulted. open/write/close
+ * and the formatter above are the whole of it -- nothing here may allocate. */
+static void signals_log(int sig, siginfo_t *si, uintptr_t pc)
+{
+    char line[256];
+    char *p = line;
+    static int lines;
+    int code = si ? si->si_code : 0;
+    int fd;
+
+    if (!s_sig_log_path[0])
+        return;
+    /* After the first 2000 entries, handled device faults are dropped: they
+     * arrive hundreds a second and would bury the one that matters. */
+    if (lines > 2000 && code == 2)
+        return;
+    lines++;
+    p = sig_put_str(p, "sig=");
+    p = sig_put_num(p, (unsigned)sig, 10, 0);
+    p = sig_put_str(p, " code=");
+    if (code < 0) {
+        *p++ = '-';
+        code = -code;
+    }
+    p = sig_put_num(p, (unsigned)code, 10, 0);
+    p = sig_put_str(p, " addr=0x");
+    p = sig_put_num(p, (unsigned long long)(uintptr_t)(si ? si->si_addr : (void *)0), 16, 0);
+    p = sig_put_str(p, " pc=0x");
+    p = sig_put_num(p, (unsigned long long)pc, 16, 0);
+    p = sig_put_str(p, " esp=");
+    p = sig_put_num(p, (unsigned)g_esp, 16, 8);
+    *p++ = '\n';
+    fd = open(s_sig_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd < 0)
+        return;
+    (void)!write(fd, line, (size_t)(p - line));
+    close(fd);
+}
+
 static void segv_handler(int sig, siginfo_t *si, void *uc_)
 {
     ucontext_t *uc = (ucontext_t *)uc_;
@@ -887,6 +1014,8 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
 
     uint32_t insn = 0;
 
+    signals_log(sig, si, pc);
+
     /* The toolkit protects the trapped hardware pages (APU, AC'97, USB OHCI)
      * and resumes the thread itself when a fault lands on one of its
      * registers; only an unclaimed fault is a crash. */
@@ -899,6 +1028,25 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
     if (sig == SIGSEGV && g_xbox_mem_offset && mmio_owned(mmio_va(fault))
             && mmio_posix_step(uc, fault, mmio_read, mmio_write, &insn))
         return;
+    /* Last resort inside the guest window: space that nothing backs -- the gaps
+     * between the windows, a device page with no model behind it. Hardware
+     * leaves most of it unmapped, but a title that pokes at it would then end
+     * the run here over a register the port simply does not emulate. Answer the
+     * access as uninitialised memory and step over it; the first few are logged
+     * so a stall caused by an answer that never changes can be read back. */
+    if (sig == SIGSEGV && g_xbox_mem_offset
+            && fault >= (uintptr_t)g_xbox_mem_offset
+            && fault - (uintptr_t)g_xbox_mem_offset < 0x100000000ull
+            && mmio_posix_step(uc, fault, unbacked_rd, unbacked_wr, &insn)) {
+        static int logged;
+
+        if (logged < 24) {
+            logged++;
+            fprintf(stderr, "[GUEST] unbacked access at 0x%08X (pc %p) answered 0\n",
+                    mmio_va(fault), (void *)pc);
+        }
+        return;
+    }
 
     /* The word the faulting pc points at: the report then names the instruction,
      * not only an address. pc sits in an executable mapping, so this cannot
@@ -913,8 +1061,29 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
     {
         int saved = dup(2);
         const char *home = getenv("HOME");
+        const char *logp = getenv("RECOMP_STDERR_LOG");
 
-        if (home) {
+        /* RECOMP_STDERR_LOG's directory first: HOME is unset on Android, which
+         * is why a crash there had no report at all. */
+        if (logp && *logp) {
+            char path[1200];
+            const char *slash;
+
+            snprintf(path, sizeof path, "%s", logp);
+            slash = strrchr(path, '/');
+            if (slash) {
+                int fd;
+
+                snprintf((char *)slash + 1, sizeof path - (size_t)(slash + 1 - path),
+                         "crash.txt");
+                fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                if (fd >= 0) {
+                    dup2(fd, 2);
+                    close(fd);
+                }
+            }
+            s_report_saved = saved;
+        } else if (home) {
             char path[600];
             int fd;
 
@@ -992,6 +1161,7 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
 
 static void install_crash_handler(void)
 {
+    signals_log_init();
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = segv_handler;
@@ -1133,6 +1303,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *     enumerates it, reads the XID descriptor and polls reports; input
      *     comes from a host pad, RECOMP_KEYBOARD or the RECOMP_PAD_* probes. */
     if (!getenv("RECOMP_USB"))           _putenv_s("RECOMP_USB", "1");
+#ifdef _WIN32
+    /*   RECOMP_WIN_PLACEHOLDER: under Wine / Proton (Steam Deck) reserve the
+     *   whole guest window before mapping it (toolkit, opt-in), or the race
+     *   load crashes: Wine places host mappings on the ranges the
+     *   contiguous window and the tiled aperture need (PR #42, issue #30).
+     *   Native Windows keeps the fixed base list. */
+    if (!getenv("RECOMP_WIN_PLACEHOLDER")) {
+        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+        if (ntdll && GetProcAddress(ntdll, "wine_get_version"))
+            _putenv_s("RECOMP_WIN_PLACEHOLDER", "1");
+    }
+#endif
     /*   RECOMP_RES: the Vulkan renderer's internal resolution, 1080 =
      *   1440x1080 (4:3 at full-HD height), shown directly in the window;
      *   the guest still gets 640x480. Scripted runs set 1 (live.ps1). */
@@ -1300,6 +1482,26 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
 #endif
 
+
+#if defined(__ANDROID__)
+    /* RECOMP_STDERR_LOG: send stderr to a file. The log pipe loses lines while
+     * the layout is being set up, and a run that dies there leaves nothing to
+     * read otherwise. */
+    {
+        const char *sl = getenv("RECOMP_STDERR_LOG");
+        if (sl && *sl && freopen(sl, "w", stderr)) {
+            char so[1200];
+            setvbuf(stderr, NULL, _IONBF, 0);
+            /* Both streams: the status lines are printf, and a run that
+             * is killed loses them from the log pipe. */
+            snprintf(so, sizeof so, "%s.out", sl);
+            if (freopen(so, "w", stdout))
+                setvbuf(stdout, NULL, _IONBF, 0);
+        }
+    }
+#endif
+
+    boot_trace("step1: load XBE");
     /* Step 1: Load XBE */
     {
         char tried[2200], msg[2600];
@@ -1366,6 +1568,23 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     printf("XBE loaded: %zu bytes\n", xbe_size);
     journal_session_header(xbe_data, xbe_size, s_game_dir);
 
+    boot_trace("step2: memory layout");
+#if defined(__ANDROID__)
+    /* DirectSound comes up through the AC'97 codec and then polls APU
+     * registers for the DSP handshake. With no model those reads answer zero
+     * for ever and the boot stops on the first poll, so the model is on by
+     * default here. Both halves -- the register trap in the layout and the
+     * model itself -- read this one variable, so it has to be set before the
+     * layout runs. RECOMP_AC97_READY=0 turns it off. */
+    {
+        const char *ac97 = getenv("RECOMP_AC97_READY");
+
+        if (!ac97)
+            setenv("RECOMP_AC97_READY", "1", 0);
+        else if (ac97[0] == '0')
+            unsetenv("RECOMP_AC97_READY");
+    }
+#endif
     /* Step 2: Initialize Xbox memory layout */
     printf("Initializing Xbox memory layout...\n");
     if (!xbox_MemoryLayoutInit(xbe_data, xbe_size)) {
@@ -1376,6 +1595,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         return 1;
     }
 
+    boot_trace("step2: layout returned");
     g_xbox_mem_offset = xbox_GetMemoryOffset();
     printf("Xbox memory mapped. Offset: 0x%llX\n", (unsigned long long)g_xbox_mem_offset);
 
@@ -1395,10 +1615,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 #endif
     }
 
+    boot_trace("step3: kernel");
     /* Step 3: Initialize Xbox kernel */
     printf("Initializing Xbox kernel replacement...\n");
     xbox_kernel_init();
 
+    boot_trace("step4: path init");
     /* Step 4: Set game directory for file I/O path translation */
     {
         extern void xbox_path_init(const char *game_dir, const char *save_dir);
@@ -1411,8 +1633,21 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             const char *sys = getenv("RECOMP_SYSTEM_DIR");
             xbox_path_init(s_game_dir, sys && *sys ? sys : NULL);
         }
+        /* Asset mods: read by xbox_path_init (mods/load-order.txt, docs/MODS.md). */
+        {
+            extern int xbox_mods_count(void);
+            extern const char *xbox_mods_name(int i);
+            char list[512];
+            size_t n = 0;
+            int i;
+            list[0] = '\0';
+            for (i = 0; i < xbox_mods_count() && n < sizeof list; i++)
+                n += (size_t)snprintf(list + n, sizeof list - n, "%s%s", i ? ", " : "", xbox_mods_name(i));
+            log_msg(LOG_INFO, "SETTINGS", "asset mods: %s", xbox_mods_count() ? list : "none");
+        }
     }
 
+    boot_trace("step5: kernel bridge");
     /* Step 5: Initialize kernel bridge (thunk table in Xbox memory) */
     printf("Initializing kernel bridge...\n");
     xbox_kernel_bridge_init();
@@ -1438,6 +1673,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         xbox_OhciInit();
     }
 
+    boot_trace("step6: stack");
     /* Step 6: Initialize stack */
     g_esp = XBOX_STACK_TOP;
 
@@ -1528,6 +1764,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         }
     }
 
+    boot_trace("step7: entry");
     /* Step 7: Call the recompiled entry point */
     printf("\nStarting game...\n");
     fflush(stdout);

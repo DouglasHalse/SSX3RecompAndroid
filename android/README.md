@@ -94,6 +94,21 @@ The APK is packaged without Gradle: aapt2, JDK 8 javac, D8 (build-tools 30),
 zipalign, apksigner. The Java side is SDL2's own `org.libsdl.app` sources
 (`android/java`, copied from the SDL2 tree).
 
+`build_apk.sh` does not compile anything native; it copies whatever
+`NATIVE` points at, and `NATIVE` defaults to `build-android/libmain.so`. The
+toolkit fork's build tree is `build-android-018`, so a change made there is
+silently left out of the APK unless the variable says so:
+
+```bash
+cmake --build build-android-018 --target libmain.so --parallel 16
+NATIVE=C:/Users/dougl/GitHub/ssx3-0.2.6/build-android-018/libmain.so \
+VERSION_CODE=261322 android/build_apk.sh
+```
+
+The package step is the only place that would notice, and it does not notice:
+`versionCode` comes from the flag, so the APK looks new while carrying the old
+library. Check the packaged library before installing.
+
 Note for whoever touches the packaging: javac 23's class files make D8 8.2
 (build-tools 34) die with an internal NPE in its dex writer, which is why
 `build_apk.sh` compiles with the JDK 8 that ships with Unity's Android player.

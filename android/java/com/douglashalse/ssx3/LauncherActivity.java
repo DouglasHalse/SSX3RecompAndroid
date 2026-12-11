@@ -401,7 +401,7 @@ public class LauncherActivity extends Activity {
 
     private void play() {
         writeSettings();
-        startActivity(new Intent(this, org.libsdl.app.SDLActivity.class));
+        startActivity(new Intent(this, GameActivity.class));
     }
 
     private void openOptions() {

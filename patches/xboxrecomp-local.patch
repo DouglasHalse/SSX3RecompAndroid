@@ -110,8 +110,75 @@ index bd36f2a..3e0194a 100644
                      if (b & 1) right += mixbins[b][i];
                      else       left  += mixbins[b][i];
                  }
+diff --git a/src/apu/apu_mmio_hook.c b/src/apu/apu_mmio_hook.c
+index aecce6a..417e8bf 100644
+--- a/src/apu/apu_mmio_hook.c
++++ b/src/apu/apu_mmio_hook.c
+@@ -162,6 +162,20 @@ static void apu_mmio_wr(void *dev, uint32_t off, uint64_t v, int size)
+     mcpx_apu_mmio_write((MCPXAPUState *)dev, off, v, (unsigned)size);
+ }
+ 
++/* No model: what an unmodelled register looks like to a title. Reads answer
++ * zero and writes go nowhere, which is what this aperture did before it was
++ * trapped -- the codec simply never acknowledges. */
++static uint64_t apu_null_rd(void *dev, uint32_t off, int size)
++{
++    (void)dev; (void)off; (void)size;
++    return 0;
++}
++
++static void apu_null_wr(void *dev, uint32_t off, uint64_t v, int size)
++{
++    (void)dev; (void)off; (void)v; (void)size;
++}
++
+ /* Service one trapped APU access from a SIGBUS/SIGSEGV handler. ucv is the
+  * handler's ucontext; is_write is advisory (the decoder reads the opcode).
+  * Returns true when the access was emulated and pc advanced. */
+@@ -172,8 +186,21 @@ bool apu_hook_handle_mmio_posix(void *ucv, uintptr_t fault_addr,
+     uint32_t off = fault_xbox_va - APU_MMIO_BASE;
+ 
+     (void)fault_addr; (void)is_write;
+-    if (!g_apu_state || off >= APU_MMIO_SIZE)
++    if (off >= APU_MMIO_SIZE)
+         return false;
++    if (!g_apu_state) {
++        /* Trapped, but nothing models it. Step over the access with a zero
++         * answer instead of ending the run: the guest has always seen an
++         * unarmed APU as a codec that never answers, and a fatal fault here
++         * stops the boot long before that answer can matter. */
++#if defined(__aarch64__)
++        if (mmio_emulate_a64(uc, off, NULL, apu_null_rd, apu_null_wr))
++#else
++        if (mmio_emulate_x86_64(uc, off, NULL, apu_null_rd, apu_null_wr))
++#endif
++            return true;
++        return false;
++    }
+ #if defined(__aarch64__)
+     if (mmio_emulate_a64(uc, off, g_apu_state, apu_mmio_rd, apu_mmio_wr))
+ #else
+diff --git a/src/apu/apu_state.h b/src/apu/apu_state.h
+index 545fb9b..63f50dd 100644
+--- a/src/apu/apu_state.h
++++ b/src/apu/apu_state.h
+@@ -428,7 +428,13 @@ typedef struct MCPXAPUVPState {
+     uint8_t hrtf_submix[4];
+     uint8_t submix_headroom[NUM_MIXBINS];
+     float sample_buf[NUM_SAMPLES_PER_FRAME][2];
+-    volatile uint8_t voice_locked[MCPX_HW_MAX_VOICES];
++    /* One bit per voice, addressed as 64-bit words: voice_lock and
++     * is_voice_locked take &voice_locked[v / 64] as a uint64_t * and set bit
++     * v % 64. Declared as bytes, those atomics were made on byte offsets 0-3,
++     * i.e. three of the four slots were unaligned -- and the LSE path in
++     * __aarch64_ldset8_acq_rel was then an unaligned 64-bit LDSET, which the
++     * CPU reports as SIGBUS (BUS_ADRALN). */
++    volatile uint64_t voice_locked[(MCPX_HW_MAX_VOICES + 63) / 64];
+     volatile LONG voice_spin[MCPX_HW_MAX_VOICES];   /* see voice_spin_lock */
+     uint16_t idle_trap_last;   /* the idle voice trapped last; see mcpx_apu_vp_frame */
+ 
 diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
-index c366f49..440ecf3 100644
+index c366f49..fbdedff 100644
 --- a/src/apu/apu_vp.c
 +++ b/src/apu/apu_vp.c
 @@ -20,7 +20,6 @@
@@ -155,9 +222,13 @@ index c366f49..440ecf3 100644
  /* ============================================================
   * Voice list register table
   * ============================================================ */
-@@ -97,13 +70,10 @@ static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
+@@ -95,15 +68,13 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
+ 
+ static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
  {
-     assert(v < MCPX_HW_MAX_VOICES);
+-    assert(v < MCPX_HW_MAX_VOICES);
++    if (v >= MCPX_HW_MAX_VOICES)
++        return;
      memset(&d->vp.filters[v].svf, 0, sizeof(d->vp.filters[v].svf));
 -    d->vp.filters[v].gain_valid = false;     /* a new voice starts at its level */
      hrtf_filter_clear_history(&d->vp.filters[v].hrtf);
@@ -169,7 +240,7 @@ index c366f49..440ecf3 100644
  }
  
  static bool voice_should_mute(uint16_t v)
-@@ -141,25 +111,13 @@ static uint32_t voice_get_mask(MCPXAPUState *d, uint16_t voice_handle,
+@@ -141,25 +112,15 @@ static uint32_t voice_get_mask(MCPXAPUState *d, uint16_t voice_handle,
             ctz32(mask);
  }
  
@@ -184,6 +255,8 @@ index c366f49..440ecf3 100644
  static void voice_set_mask(MCPXAPUState *d, uint16_t voice_handle,
                             hwaddr offset, uint32_t mask, uint32_t val)
  {
++    if (voice_handle >= MCPX_HW_MAX_VOICES)
++        return;
      hwaddr voice = d->regs[NV_PAPU_VPVADDR] + voice_handle * NV_PAVS_SIZE;
 -    volatile LONG *p = (volatile LONG *)mcpx_apu_phys(voice + offset);
 -    LONG old, upd;
@@ -198,7 +271,7 @@ index c366f49..440ecf3 100644
  }
  
  /* ============================================================
-@@ -182,34 +140,43 @@ static void voice_off(MCPXAPUState *d, uint16_t v)
+@@ -182,34 +143,53 @@ static void voice_off(MCPXAPUState *d, uint16_t v)
      set_notify_status(d, v, notifier, NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
  }
  
@@ -223,14 +296,22 @@ index c366f49..440ecf3 100644
  
  static void voice_lock(MCPXAPUState *d, uint16_t v, bool lock)
  {
-+    uint64_t mask = 1ULL << (v % 64);
-+    volatile uint64_t *slot = &d->vp.voice_locked[v / 64];
-+
-     assert(v < MCPX_HW_MAX_VOICES);
+-    assert(v < MCPX_HW_MAX_VOICES);
 -    voice_spin_lock(d, v);
 -    d->vp.voice_locked[v] = lock;
 -    voice_spin_unlock(d, v);
 -    qemu_cond_signal(&d->cond);
++    uint64_t mask;
++    volatile uint64_t *slot;
++
++    /* The handle comes from the guest, and assert() is compiled out of release
++     * builds, so an out-of-range one indexed past the bitmap -- a write into
++     * whatever the allocator had put after the state. Drop it instead. */
++    if (v >= MCPX_HW_MAX_VOICES)
++        return;
++    mask = 1ULL << (v % 64);
++    slot = &d->vp.voice_locked[v / 64];
++
 +    /* This sets or clears one bit in the voice-locked map -- nothing else.
 +     * Taking the APU mutex for it was the guest's hot path: DirectSound locks
 +     * and unlocks a voice around every update, so the map was held for the
@@ -254,14 +335,97 @@ index c366f49..440ecf3 100644
  
  static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
  {
-     assert(v < MCPX_HW_MAX_VOICES);
+-    assert(v < MCPX_HW_MAX_VOICES);
 -    return d->vp.voice_locked[v] != 0;
-+    uint64_t mask = 1ULL << (v % 64);
++    uint64_t mask;
++
++    if (v >= MCPX_HW_MAX_VOICES)
++        return false;
++    mask = 1ULL << (v % 64);
 +    return (qatomic_read(&d->vp.voice_locked[v / 64]) & mask) != 0;
  }
  
  /* ============================================================
-@@ -541,11 +508,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+@@ -220,6 +200,16 @@ static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
+                                int8_t value)
+ {
+     int entry = d->vp.hrtf.current_entry;
++
++    /* The entry comes straight from SET_CURRENT_HRTF_ENTRY, and the tap from
++     * the coefficient methods that follow it: a value the model does not
++     * check is a write past the table, into the rest of the state and then
++     * off the end of it. The guest reached this while the title booted and
++     * the process died later in an unrelated allocation. */
++    if (entry < 0 || entry >= HRTF_ENTRY_COUNT)
++        return;
++    if (channel < 0 || channel > 1 || coeff_idx < 0 || coeff_idx >= HRTF_NUM_TAPS)
++        return;
+     d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] = int8_to_float(value);
+ }
+ 
+@@ -251,6 +241,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+         if (!locked) voice_lock(d, (uint16_t)selected_handle, true);
+ 
+         list = GET_MASK(d->regs[NV_PAPU_FEAV], NV_PAPU_FEAV_LST);
++        /* A guest field: 0 would index voice_list_regs[-1]. */
++        if (list == 0)
++            list = NV1BA0_PIO_SET_ANTECEDENT_VOICE_LIST_INHERIT;
+         if (list != NV1BA0_PIO_SET_ANTECEDENT_VOICE_LIST_INHERIT) {
+             unsigned int top_reg = voice_list_regs[list - 1].top;
+             voice_set_mask(d, (uint16_t)selected_handle,
+@@ -367,8 +360,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+         break;
+ 
+     case NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY:
+-        d->vp.hrtf.current_entry =
+-            GET_MASK(argument, NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY_HANDLE);
++        slot = GET_MASK(argument, NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY_HANDLE);
++        if (slot < HRTF_ENTRY_COUNT)
++            d->vp.hrtf.current_entry = (int)slot;
+         break;
+ 
+     case NV1BA0_PIO_SET_CURRENT_VOICE:
+@@ -411,8 +405,8 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+                        NV_PAVS_VOICE_CFG_HRTF_TARGET,
+                        NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE, handle);
+         if (current_voice < MCPX_HW_MAX_3D_VOICES &&
++            handle >= 0 && handle < HRTF_ENTRY_COUNT &&
+             handle != HRTF_NULL_HANDLE) {
+-            assert(handle < HRTF_ENTRY_COUNT);
+             hrtf_filter_set_target_params(&d->vp.filters[current_voice].hrtf,
+                                           d->vp.hrtf.entries[handle].hrir,
+                                           d->vp.hrtf.entries[handle].itd);
+@@ -499,7 +493,13 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+     case NV1BA0_PIO_SET_VOICE_SSL_A: {
+         int ssl = 0;
+         int current_voice = d->regs[NV_PAPU_FECV];
+-        assert(current_voice < MCPX_HW_MAX_VOICES);
++
++        /* FECV is whatever the guest last wrote, and the name it
++         * indexes is an array in this struct: assert() is gone in a
++         * release build, so anything past it is a write of the
++         * guest's choosing over the model's own state. */
++        if (current_voice < 0 || current_voice >= MCPX_HW_MAX_VOICES)
++            break;
+         d->vp.ssl[current_voice].base[ssl] =
+             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
+         d->vp.ssl[current_voice].count[ssl] =
+@@ -509,7 +509,13 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+     case NV1BA0_PIO_SET_VOICE_SSL_B: {
+         int ssl = 1;
+         int current_voice = d->regs[NV_PAPU_FECV];
+-        assert(current_voice < MCPX_HW_MAX_VOICES);
++
++        /* FECV is whatever the guest last wrote, and the name it
++         * indexes is an array in this struct: assert() is gone in a
++         * release build, so anything past it is a write of the
++         * guest's choosing over the model's own state. */
++        if (current_voice < 0 || current_voice >= MCPX_HW_MAX_VOICES)
++            break;
+         d->vp.ssl[current_voice].base[ssl] =
+             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
+         d->vp.ssl[current_voice].count[ssl] =
+@@ -541,11 +547,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
              d->regs[NV_PAPU_FECTL] |= NV_PAPU_FECTL_FEMETHMODE_TRAPPED;
              d->regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FETRAPREASON;
              d->regs[NV_PAPU_FECTL] |= NV_PAPU_FECTL_FETRAPREASON_REQUESTED;
@@ -273,7 +437,7 @@ index c366f49..440ecf3 100644
          }
          break;
  
-@@ -776,339 +739,6 @@ static float voice_step_envelope(MCPXAPUState *d, uint16_t v, uint32_t reg_0,
+@@ -776,339 +778,6 @@ static float voice_step_envelope(MCPXAPUState *d, uint16_t v, uint32_t reg_0,
      }
  }
  
@@ -613,7 +777,17 @@ index c366f49..440ecf3 100644
  /* ============================================================
   * Sample fetching from voice buffers
   * ============================================================ */
-@@ -1153,9 +783,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1116,7 +785,8 @@ static void vp_ring_report(unsigned secs)
+ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+                        int num_samples_requested)
+ {
+-    assert(v < MCPX_HW_MAX_VOICES);
++    if (v >= MCPX_HW_MAX_VOICES)
++        return 0;
+     bool stereo = voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_CFG_FMT,
+                                  NV_PAVS_VOICE_CFG_FMT_STEREO) != 0;
+     unsigned int channels = stereo ? 2 : 1;
+@@ -1153,9 +823,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
      size_t block_size;
  
      int adpcm_block_index = -1;
@@ -625,7 +799,7 @@ index c366f49..440ecf3 100644
  
      voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
                     NV_PAVS_VOICE_PAR_STATE_NEW_VOICE, 0);
-@@ -1178,24 +807,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1178,24 +847,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
          page = d->vp.ssl[v].base[ssl_index] + ssl_seg;
          count = d->vp.ssl[v].count[ssl_index];
  
@@ -650,7 +824,7 @@ index c366f49..440ecf3 100644
          if (count == 0) {
              voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_OFFSET,
                             NV_PAVS_VOICE_PAR_OFFSET_CBO, 0);
-@@ -1232,17 +843,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1232,17 +883,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
          (container_size_index == NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE_ADPCM);
  
      if (adpcm) {
@@ -668,7 +842,7 @@ index c366f49..440ecf3 100644
          block_size = 36;
      } else {
          block_size = container_size;
-@@ -1250,16 +850,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1250,16 +890,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
      block_size *= samples_per_block;
  
      int sample_count = 0;
@@ -685,7 +859,7 @@ index c366f49..440ecf3 100644
          if (adpcm) {
              unsigned int block_index = cbo / ADPCM_SAMPLES_PER_BLOCK;
              unsigned int block_position = cbo % ADPCM_SAMPLES_PER_BLOCK;
-@@ -1335,13 +927,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1335,13 +967,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
          }
      }
  
@@ -699,7 +873,7 @@ index c366f49..440ecf3 100644
      if (cbo >= ebo) {
          if (stream) {
              d->vp.ssl[v].ssl_seg += 1;
-@@ -1350,8 +935,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1350,8 +975,6 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  /* Move to next segment */
              } else {
                  int next_index = (ssl_index + 1) % 2;
@@ -708,7 +882,7 @@ index c366f49..440ecf3 100644
                  d->vp.ssl[v].ssl_index = next_index;
                  d->vp.ssl[v].ssl_seg = 0;
                  set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
-@@ -1373,94 +956,32 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1373,94 +996,32 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
  }
  
  /* ============================================================
@@ -820,7 +994,13 @@ index c366f49..440ecf3 100644
  }
  
  /* ============================================================
-@@ -1476,7 +997,6 @@ static void voice_process(MCPXAPUState *d,
+@@ -1472,11 +1033,11 @@ static void voice_process(MCPXAPUState *d,
+                           float sample_buf[NUM_SAMPLES_PER_FRAME][2],
+                           uint16_t v, int voice_list)
+ {
+-    assert(v < MCPX_HW_MAX_VOICES);
++    if (v >= MCPX_HW_MAX_VOICES)
++        return;
      bool stereo = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
                                   NV_PAVS_VOICE_CFG_FMT_STEREO) != 0;
      unsigned int channels = stereo ? 2 : 1;
@@ -828,7 +1008,7 @@ index c366f49..440ecf3 100644
      bool paused = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                   NV_PAVS_VOICE_PAR_STATE_PAUSED) != 0;
  
-@@ -1591,12 +1111,6 @@ static void voice_process(MCPXAPUState *d,
+@@ -1591,12 +1152,6 @@ static void voice_process(MCPXAPUState *d,
          dbg->bin[i] = (uint8_t)bin[i];
          dbg->vol[i] = vol[i];
      }
@@ -841,7 +1021,7 @@ index c366f49..440ecf3 100644
  
      if (voice_should_mute(v)) return;
  
-@@ -1628,20 +1142,13 @@ static void voice_process(MCPXAPUState *d,
+@@ -1628,20 +1183,13 @@ static void voice_process(MCPXAPUState *d,
          }
      }
  
@@ -864,7 +1044,7 @@ index c366f49..440ecf3 100644
          }
      }
  
-@@ -1655,21 +1162,10 @@ static void voice_process(MCPXAPUState *d,
+@@ -1655,21 +1203,10 @@ static void voice_process(MCPXAPUState *d,
              hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
          }
          g *= attenuate(vol[b]) / hr;
@@ -887,7 +1067,7 @@ index c366f49..440ecf3 100644
  
      /* VP monitor mix */
      if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
-@@ -1695,45 +1191,9 @@ static void voice_process(MCPXAPUState *d,
+@@ -1695,45 +1232,9 @@ static void voice_process(MCPXAPUState *d,
   * Simplified single-threaded version (no worker threads initially)
   * ============================================================ */
  
@@ -933,7 +1113,7 @@ index c366f49..440ecf3 100644
      memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
  
      for (int list = 0; list < 3; list++) {
-@@ -1756,46 +1216,15 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1756,46 +1257,15 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
  
              if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                  NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
@@ -981,7 +1161,7 @@ index c366f49..440ecf3 100644
      /* VP monitor output */
      if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
          int16_t isamp[NUM_SAMPLES_PER_FRAME * 2];
-@@ -1821,30 +1250,9 @@ void mcpx_apu_vp_init(MCPXAPUState *d)
+@@ -1821,30 +1291,9 @@ void mcpx_apu_vp_init(MCPXAPUState *d)
      (void)d;
  }
  
@@ -1012,13 +1192,11 @@ index c366f49..440ecf3 100644
  }
  
  void mcpx_apu_vp_reset(MCPXAPUState *d)
-@@ -1854,8 +1262,7 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
-     memset(d->vp.ssl, 0, sizeof(d->vp.ssl));
+@@ -1855,7 +1304,6 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
      memset(d->vp.hrtf_submix, 0, sizeof(d->vp.hrtf_submix));
      memset(d->vp.submix_headroom, 0, sizeof(d->vp.submix_headroom));
--    memset((void *)d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
+     memset((void *)d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
 -    d->vp.idle_trap_last = 0xFFFF;
-+    memset(d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
      for (int v = 0; v < MCPX_HW_MAX_VOICES; v++) {
          hrtf_filter_init(&d->vp.filters[v].hrtf);
      }
@@ -1280,16 +1458,23 @@ index 59eafd1..b089fc5 100644
  /* The pad the held keys make, through the one map, resolved by the mapping
   * rules (input_map.h). Moves the packet number on every call, as the title
 diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
-index 5175387..b7fbf0c 100644
+index 5175387..cdf4816 100644
 --- a/src/input/xinput_device.c
 +++ b/src/input/xinput_device.c
-@@ -13,8 +13,257 @@
+@@ -12,9 +12,264 @@
+ 
  #include "xinput_xbox.h"
  #include "keyboard.h"
++#if defined(__ANDROID__)
++#include "../video/touch_pad.h"   /* the phone's own pad, for the hook above */
++#endif
++#include "../video/ui_overlay.h"   /* a port screen may swallow the pad buttons */
  #include "mkb_input.h"
 +#include "input_map.h"
  #include <stdlib.h>
  #include <string.h>
++#include <time.h>
++#include <android/log.h>
 +#include <stdio.h>
 +
 +/* ---- bindings: keys.ini ---------------------------------------------------
@@ -1541,7 +1726,7 @@ index 5175387..b7fbf0c 100644
  
  /* Merge the keyboard on top of a pad on port 0 rather than only standing in
   * for a missing one.
-@@ -33,7 +282,7 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
+@@ -33,7 +288,7 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
      XBOX_INPUT_STATE kb;
      int i;
  
@@ -1550,7 +1735,28 @@ index 5175387..b7fbf0c 100644
          return;
      pState->Gamepad.wButtons |= kb.Gamepad.wButtons;
      for (i = 0; i < 8; i++)
-@@ -73,13 +322,13 @@ void xbox_InputInit(void)
+@@ -48,6 +303,20 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
+     pState->dwPacketNumber = kb.dwPacketNumber;
+ }
+ 
++/* xbox_InputSetBlocked: while a host-side menu is open (a title's settings
++ * overlay) the guest sees every pad at rest; the menu reads the devices
++ * itself. Pad injections (xbox_PadInject / xbox_PadAuto) are not affected.
++ * The backends' xbox_InputGetState is renamed here and wrapped at the end. */
++static volatile int s_input_blocked;
++
++void xbox_InputSetBlocked(int on)
++{
++    s_input_blocked = on != 0;
++}
++
++#define xbox_InputGetState input_get_state_impl
++DWORD input_get_state_impl(DWORD dwPort, XBOX_INPUT_STATE *pState);
++
+ /* ======================================================================== */
+ #if defined(_WIN32)
+ /* ====================  XInput backend  ================================== */
+@@ -73,13 +342,13 @@ void xbox_InputInit(void)
  
  DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  {
@@ -1566,7 +1772,7 @@ index 5175387..b7fbf0c 100644
      if (result != ERROR_SUCCESS) {
          g_controller_connected[dwPort] = FALSE;
          if (dwPort == 0) {
-@@ -87,7 +336,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -87,7 +356,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
               * playable with no controller plugged in. */
              int kb;
              memset(pState, 0, sizeof *pState);
@@ -1575,7 +1781,7 @@ index 5175387..b7fbf0c 100644
              if (mkb_merge(dwPort, pState))
                  g_controller_connected[dwPort] = TRUE;
              if (kb || mkb_enabled())
-@@ -101,27 +350,27 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -101,27 +370,27 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  
      memset(pState, 0, sizeof(XBOX_INPUT_STATE));
      pState->dwPacketNumber = xi_state.dwPacketNumber;
@@ -1624,7 +1830,7 @@ index 5175387..b7fbf0c 100644
  
      if (dwPort == 0)
          keyboard_merge(pState);
-@@ -140,6 +389,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
+@@ -140,6 +409,8 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
  
      if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
          return ERROR_DEVICE_NOT_CONNECTED;
@@ -1633,7 +1839,7 @@ index 5175387..b7fbf0c 100644
  
      xi_vib.wLeftMotorSpeed = pVibration->wLeftMotorSpeed;
      xi_vib.wRightMotorSpeed = pVibration->wRightMotorSpeed;
-@@ -175,7 +426,86 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+@@ -175,7 +446,86 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
  /* ====================  SDL2 GameController backend  ===================== */
  /* ======================================================================== */
  
@@ -1720,7 +1926,7 @@ index 5175387..b7fbf0c 100644
  
  static SDL_GameController *g_pads[XBOX_MAX_CONTROLLERS];
  static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS];
-@@ -297,10 +627,10 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -297,59 +647,54 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
  
      update_controllers();
      SDL_LockJoysticks();
@@ -1731,9 +1937,10 @@ index 5175387..b7fbf0c 100644
 -        if (dwPort == 0 && xbox_InputKeyboardPoll(pState))
 +        if (dwPort == 0 && kb_poll(pState))
              return ERROR_SUCCESS;
++
          return ERROR_DEVICE_NOT_CONNECTED;
      }
-@@ -308,44 +638,31 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+ 
      memset(pState, 0, sizeof(XBOX_INPUT_STATE));
      pState->dwPacketNumber = ++g_packet[dwPort];
  
@@ -1803,19 +2010,110 @@ index 5175387..b7fbf0c 100644
      SDL_UnlockJoysticks();
  
      if (dwPort == 0)
+         keyboard_merge(pState);
++
++    /* A port screen inspects the buttons here and may swallow them. */
++    if (dwPort == 0 && xbox_ui_buttons &&
++        !xbox_ui_buttons(&pState->Gamepad.wButtons, pState->Gamepad.bAnalogButtons)) {
++        pState->Gamepad.wButtons = 0;
++        memset(pState->Gamepad.bAnalogButtons, 0, sizeof pState->Gamepad.bAnalogButtons);
++    }
+     return ERROR_SUCCESS;
+ }
+ 
+@@ -409,3 +754,65 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+ }
+ 
+ #endif /* _WIN32 */
++
++#undef xbox_InputGetState
++
++#if defined(__ANDROID__)
++/* RECOMP_PAD_TRACE: one line a second naming the ports the title polls. A
++ * screen that draws but answers nothing looks exactly like a dead pad, and
++ * a call counter is what tells the two apart. */
++static void pad_trace(DWORD port, DWORD result)
++{
++    static int on = -1;
++    static unsigned long calls, mask, found, last_sec;
++    unsigned long now;
++
++    if (on < 0)
++        on = getenv("RECOMP_PAD_TRACE") != NULL;
++    if (!on)
++        return;
++    calls++;
++    mask |= 1ul << (port & 31);
++    if (result == ERROR_SUCCESS)
++        found++;
++    now = (unsigned long)time(NULL);
++    if (now == last_sec)
++        return;
++    if (last_sec)
++        __android_log_print(ANDROID_LOG_INFO, "SSX3PAD", "%lu calls/s ok=%lu ports=0x%lx", calls, found, mask);
++    calls = 0;
++    found = 0;
++    mask = 0;
++    last_sec = now;
++}
++#endif
++
++DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
++{
++    DWORD r = input_get_state_impl(dwPort, pState);
++#if defined(__ANDROID__)
++    pad_trace(dwPort, r);
++    /* A port screen reads the host's button hook, which never sees the
++     * phone's pad -- the pad writes the emulated device's report instead.
++     * Merge the two here, where every poll passes, and let the screen
++     * swallow the pad while it owns it. */
++    if (dwPort == 0 && pState && xbox_ui_buttons) {
++        unsigned short buttons = pState->Gamepad.wButtons;
++        unsigned char analog[8];
++        int i;
++
++        memcpy(analog, pState->Gamepad.bAnalogButtons, sizeof analog);
++        touch_pad_buttons(&buttons, analog);
++        if (xbox_ui_buttons(&buttons, analog)) {
++            pState->Gamepad.wButtons = buttons;
++            for (i = 0; i < 8; i++)
++                pState->Gamepad.bAnalogButtons[i] = analog[i];
++        } else {
++            memset(&pState->Gamepad, 0, sizeof pState->Gamepad);
++        }
++    }
++#endif
++    if (r == ERROR_SUCCESS && s_input_blocked && pState)
++        memset(&pState->Gamepad, 0, sizeof pState->Gamepad);
++    return r;
++}
+diff --git a/src/input/xinput_xbox.h b/src/input/xinput_xbox.h
+index 260fa3f..024fe4a 100644
+--- a/src/input/xinput_xbox.h
++++ b/src/input/xinput_xbox.h
+@@ -93,6 +93,8 @@ void xbox_InputInit(void);
+  * Port: 0-3 (Xbox controller ports)
+  */
+ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState);
++/* While on, every pad reads at rest (a host menu has the input). */
++void xbox_InputSetBlocked(int on);
+ 
+ /**
+  * Set controller vibration.
 diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
-index 84634eb..b31b9af 100644
+index 84634eb..0cfeb81 100644
 --- a/src/kernel/CMakeLists.txt
 +++ b/src/kernel/CMakeLists.txt
-@@ -6,6 +6,7 @@ cmake_minimum_required(VERSION 3.20)
+@@ -6,6 +6,8 @@ cmake_minimum_required(VERSION 3.20)
  
  set(KERNEL_SOURCES
      kernel_path.c
 +    kernel_iso.c      # game data from an ISO image or a directory
++    kernel_mods.c
      kernel_pool.c
      kernel_rtl.c
      kernel_memory.c
-@@ -23,6 +24,7 @@ set(KERNEL_SOURCES
+@@ -23,6 +25,7 @@ set(KERNEL_SOURCES
      kernel_bridge.c
      xbox_memory_layout.c
      guest_vmem.c
@@ -1823,7 +2121,7 @@ index 84634eb..b31b9af 100644
      icall_feedback.c
      recomp_trace.c
      recomp_diff.c
-@@ -48,6 +50,9 @@ if(WIN32)
+@@ -48,6 +51,9 @@ if(WIN32)
      # platform is an INTERFACE target on Windows: it contributes the src/
      # include path that "platform/xbox_winnt.h" resolves against.
      target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt)
@@ -3298,11 +3596,223 @@ index 0000000..016d2b1
 +int xbox_iso_list(const char *host_dir, xbox_iso_ent_fn cb, void *user);
 +
 +#endif /* XBOX_KERNEL_ISO_H */
+diff --git a/src/kernel/kernel_mods.c b/src/kernel/kernel_mods.c
+new file mode 100644
+index 0000000..d44212d
+--- /dev/null
++++ b/src/kernel/kernel_mods.c
+@@ -0,0 +1,73 @@
++/* Asset mods: whole-file overrides of the game folder (kernel_mods.h). */
++#include "kernel_mods.h"
++
++#include <stdio.h>
++#include <string.h>
++
++static char s_dir[512];
++static char s_names[XBOX_MODS_MAX][128];
++static int s_count;
++
++/* A mod name is one folder inside the mods dir: no separators, no "..". */
++static int name_ok(const char *s)
++{
++    return *s && !strchr(s, '/') && !strchr(s, '\\') && !strstr(s, "..");
++}
++
++int xbox_mods_init(const char *mods_dir)
++{
++    char path[640], line[256];
++    FILE *f;
++
++    s_count = 0;
++    snprintf(s_dir, sizeof s_dir, "%s", mods_dir ? mods_dir : "");
++    if (!s_dir[0])
++        return 0;
++    snprintf(path, sizeof path, "%s/load-order.txt", s_dir);
++    if (!(f = fopen(path, "r")))
++        return 0;
++    while (s_count < XBOX_MODS_MAX && fgets(line, sizeof line, f)) {
++        char *s = line, *e;
++        while (*s == ' ' || *s == '\t')
++            s++;
++        e = s + strlen(s);
++        while (e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t'))
++            *--e = '\0';
++        if (*s == '#' || !name_ok(s) || (size_t)(e - s) >= sizeof s_names[0])
++            continue;
++        snprintf(s_names[s_count++], sizeof s_names[0], "%s", s);
++    }
++    fclose(f);
++    return s_count;
++}
++
++int xbox_mods_count(void)
++{
++    return s_count;
++}
++
++const char *xbox_mods_dir(void)
++{
++    return s_dir;
++}
++
++const char *xbox_mods_name(int i)
++{
++    return i >= 0 && i < s_count ? s_names[i] : NULL;
++}
++
++int xbox_mods_lookup(const char *rel, char *out, size_t out_size, int (*exists)(char *path))
++{
++    int i;
++    if (!s_count || !rel || !*rel || strstr(rel, ".."))
++        return 0;
++    while (*rel == '/')
++        rel++;
++    for (i = s_count - 1; i >= 0; i--) {
++        if ((size_t)snprintf(out, out_size, "%s/%s/%s", s_dir, s_names[i], rel) >= out_size)
++            continue;
++        if (exists(out))
++            return i + 1;
++    }
++    return 0;
++}
+diff --git a/src/kernel/kernel_mods.h b/src/kernel/kernel_mods.h
+new file mode 100644
+index 0000000..87483f7
+--- /dev/null
++++ b/src/kernel/kernel_mods.h
+@@ -0,0 +1,38 @@
++/*
++ * Asset mods: whole-file overrides of the game folder.
++ *
++ * <mods dir>/load-order.txt lists the enabled mods, one folder name per line
++ * (blank lines and lines starting with '#' are skipped); a later line wins
++ * over an earlier one. Each mod folder mirrors the game folder, so
++ * mods/<name>/data/x.big replaces game/data/x.big. Mods are only read.
++ */
++#ifndef XBOX_KERNEL_MODS_H
++#define XBOX_KERNEL_MODS_H
++
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define XBOX_MODS_MAX 64
++
++/* Reads <mods_dir>/load-order.txt. Returns the number of mods enabled (0 when
++ * the folder or the file is missing). Calling it again starts over. */
++int xbox_mods_init(const char *mods_dir);
++
++int xbox_mods_count(void);
++const char *xbox_mods_dir(void);        /* the folder given to xbox_mods_init */
++const char *xbox_mods_name(int i);      /* in load order, 0 = lowest priority */
++
++/* rel: a path relative to the game folder, '/' separators. Tries each enabled
++ * mod, last first. exists() gets a candidate host path, may fix its letter case
++ * in place, and returns nonzero when that file is there. On a hit the host
++ * path is in out and the return value is the mod's index + 1; 0 = no mod has it. */
++int xbox_mods_lookup(const char *rel, char *out, size_t out_size, int (*exists)(char *path));
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
 diff --git a/src/kernel/kernel_path.c b/src/kernel/kernel_path.c
-index b23dcb9..f7bd828 100644
+index b23dcb9..789da56 100644
 --- a/src/kernel/kernel_path.c
 +++ b/src/kernel/kernel_path.c
-@@ -663,6 +663,22 @@ translate:
+@@ -16,6 +16,39 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <ctype.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include "kernel_mods.h"
++
++/* Asset mods (kernel_mods.h): RECOMP_MODS_DIR, default "mods" in the working
++ * directory. Read when the paths are set up; game-folder opens look there first. */
++static void mods_setup(void)
++{
++    const char *d = getenv("RECOMP_MODS_DIR");
++    int n = xbox_mods_init(d && *d ? d : "mods");
++    for (int i = 0; i < n; i++)
++        xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "asset mod %d of %d: %s", i + 1, n, xbox_mods_name(i));
++}
++
++/* Logs a replaced file the first time only: the streamer reopens archives. */
++static void mods_log_hit(const char *rel, int mod)
++{
++    static uint32_t seen[1024];
++    uint32_t h = 2166136261u;
++    for (const char *s = rel; *s; s++)
++        h = (h ^ (uint32_t)tolower((unsigned char)*s)) * 16777619u;
++    h |= 1;                                     /* 0 marks an empty slot */
++    for (uint32_t i = 0; i < 1024; i++) {
++        uint32_t *slot = &seen[(h + i) & 1023];
++        if (*slot == h)
++            return;
++        if (!*slot) {
++            *slot = h;
++            break;
++        }
++    }
++    xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "asset mod %s replaces %s", xbox_mods_name(mod - 1), rel);
++}
+ #include <stdlib.h>
+ 
+ /* A project may set this to watch every guest path the kernel translates (for
+@@ -421,6 +454,8 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
+ {
+     WCHAR save_base[MAX_PATH];
+ 
++    mods_setup();
++
+     /* The fallbacks used to name Burnout 3 specifically, so any other title
+      * that passed NULL silently pointed its game dir and its saves at another
+      * game's folders. Generic now -- a caller that wants a title-specific
+@@ -579,6 +614,16 @@ static void xbox_remember_host_path(const wchar_t *p)
+ 
+ 
+ 
++/* For xbox_mods_lookup: Windows paths are case-insensitive already. */
++static int win_file_exists(char *path)
++{
++    WCHAR w[MAX_PATH];
++    DWORD a;
++    MultiByteToWideChar(CP_UTF8, 0, path, -1, w, MAX_PATH);
++    a = GetFileAttributesW(w);
++    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
++}
++
+ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, DWORD buf_size)
+ {
+     const char*  remainder = NULL;
+@@ -632,6 +677,22 @@ translate:
+             if (*p == L'/') *p = L'\\';
+         }
+ 
++        if (!sub_dir && base_dir == s_game_dir) {   /* a game file: an asset mod may replace it */
++            char rel[MAX_PATH], mod_path[MAX_PATH];
++            int mod;
++            snprintf(rel, sizeof(rel), "%s", remainder);
++            for (char* p = rel; *p; p++)
++                if (*p == '\\') *p = '/';
++            if ((mod = xbox_mods_lookup(rel, mod_path, sizeof(mod_path), win_file_exists)) != 0) {
++                mods_log_hit(rel, mod);
++                MultiByteToWideChar(CP_UTF8, 0, mod_path, -1, host_path_buf, buf_size);
++                for (WCHAR* p = host_path_buf; *p; p++)
++                    if (*p == L'/') *p = L'\\';
++                xbox_remember_host_path(host_path_buf);
++                return TRUE;
++            }
++        }
++
+         if (sub_dir) {
+             WCHAR sub_wide[MAX_PATH];
+             MultiByteToWideChar(CP_ACP, 0, sub_dir, -1, sub_wide, MAX_PATH);
+@@ -663,6 +724,22 @@ translate:
  }
  
  /* ======================================================================== */
@@ -3325,7 +3835,50 @@ index b23dcb9..f7bd828 100644
  #else /* !_WIN32  -- POSIX / Linux */
  /* ======================================================================== */
  
-@@ -980,4 +996,10 @@ translate:
+@@ -777,8 +854,25 @@ static void fold_case(char *path, size_t keep)
+         comp = end + 1;
+     }
+ }
++/* The mods layer's file test wants the candidate's real case; fold_case()
++ * already does that for a whole absolute path. */
++static void fix_path_case(char *path)
++{
++    fold_case(path, 0);
++}
++
++
++/* For xbox_mods_lookup: the candidate's case fixed as for game files, then a file test. */
++static int posix_file_exists(char *path)
++{
++    struct stat st;
++    fix_path_case(path);
++    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
++}
++
+ void xbox_path_init(const char* game_dir, const char* save_dir)
+ {
++    mods_setup();
+     if (game_dir) {
+         snprintf(s_game_dir, sizeof(s_game_dir), "%s", game_dir);
+     } else {
+@@ -945,6 +1039,16 @@ translate:
+         for (char* p = remainder_posix; *p; p++)
+             if (*p == '\\') *p = '/';
+ 
++        if (!sub_dir && base_dir == s_game_dir) {   /* a game file: an asset mod may replace it */
++            char mod_path[MAX_PATH];
++            int mod = xbox_mods_lookup(remainder_posix, mod_path, sizeof(mod_path), posix_file_exists);
++            if (mod) {
++                mods_log_hit(remainder_posix, mod);
++                snprintf(host_path_buf, buf_size, "%s", mod_path);
++                return TRUE;
++            }
++        }
++
+         if (sub_dir) {
+             snprintf(host_path_buf, buf_size, "%s%s/%s",
+                      base_dir, sub_dir, remainder_posix);
+@@ -980,4 +1084,10 @@ translate:
      }
  }
  
@@ -6092,10 +6645,117 @@ index 0b2d723..f612ac4 100644
      fflush(stderr);
  }
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index 0f1c02e..b370707 100644
+index 0f1c02e..9b16419 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
-@@ -450,11 +450,11 @@ static const struct { uint32_t offset; uint32_t busy_mask; } NV2A_ACK[] = {
+@@ -26,6 +26,27 @@
+ #include <setjmp.h>
+ #if !defined(_WIN32)
+ #include <unistd.h>   /* _exit */
++#include <sys/mman.h>   /* layout_take_over, before its first use */
++
++/* TEMP DIAG: a trace file, so a hang inside init can be placed. */
++static void lay_trace(const char *what)
++{
++#if !defined(_WIN32)
++    static FILE *t;
++    static int tried;
++    if (!tried) {
++        tried = 1;
++        t = fopen("/sdcard/Android/data/com.douglashalse.ssx3/files/ssx3/layout.trace", "w");
++    }
++    if (!t)
++        return;
++    fprintf(t, "%s\n", what);
++    fflush(t);
++#else
++    (void)what;
++#endif
++}
++
+ #endif
+ 
+ /* XBE header field offsets (per xboxdevwiki.net/Xbe) */
+@@ -265,11 +286,29 @@ static void win_settle_placeholders(void)
+ /* RECOMP_EXT_VMA (guest_vmem): the guest range from the top of the
+  * RAM mirrors to GUEST_VMEM_TOP, or 0 when the switch is off or the mirrors
+  * already reach past it. Only when this is non-zero does the layout below
+- * differ from the stock one. */
++ * differ from the stock one.
++ *
++ * POSIX takes it unconditionally: the fixed windows above the mirrors
++ * (contiguous, NV2A, MCPX, flash) have to be carved out of a reservation we
++ * own. Mapped outside one, a fixed-address window lands wherever the kernel
++ * put something else -- and layout_take_over() then unmaps and replaces it,
++ * which is how the host heap got clobbered and the port became unstable from
++ * one run to the next. RECOMP_EXT_VMA=0 restores the stock span. */
+ static uint64_t ext_vma_span(uint64_t mirror_top)
+ {
+-    if (!getenv("RECOMP_EXT_VMA") || mirror_top >= GUEST_VMEM_TOP)
++    if (mirror_top >= GUEST_VMEM_TOP)
++        return 0;
++#if defined(_WIN32)
++    if (!getenv("RECOMP_EXT_VMA"))
+         return 0;
++#else
++    {
++        const char *v = getenv("RECOMP_EXT_VMA");
++
++        if (v && v[0] == '0')
++            return 0;
++    }
++#endif
+     return GUEST_VMEM_TOP - mirror_top;
+ }
+ 
+@@ -307,7 +346,45 @@ static void *layout_commit_at(void *addr, size_t size)
+     }
+ #endif
+     span_release_for(addr, size);
+-    return VirtualAlloc(addr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
++    lay_trace("commit: after span_release_for");
++    {
++        void *p = VirtualAlloc(addr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
++        lay_trace(p ? "commit: VirtualAlloc ok" : "commit: VirtualAlloc refused");
++        return p;
++    }
++}
++
++/* POSIX: take a guest window over when the commit above is refused.
++ *
++ * The window reservation leaves PROT_NONE placeholders, MAP_FIXED_NOREPLACE
++ * will not put a mapping on top of one, and every window left unmapped faults
++ * the guest on its first access -- the kernel PE header page (0x8001003C), the
++ * NV2A aperture (0xFD001804), the contiguous window (0x80000000). The guest
++ * wants zeroed RAM there, so give it exactly that. */
++static void *layout_take_over(void *addr, size_t size)
++{
++#if defined(_WIN32)
++    (void)addr;
++    (void)size;
++    return NULL;
++#else
++    void *p;
++
++    /* Only inside our own reservation. Outside it, the munmap below would
++     * destroy whatever the kernel put there -- the host heap included, which
++     * is exactly what made one run differ from the next. */
++    if (!g_span_base || !g_span_whole_window
++            || (uintptr_t)addr < (uintptr_t)g_span_base
++            || (uintptr_t)addr + size > (uintptr_t)g_span_base + g_span_size) {
++        fprintf(stderr, "  window %p +%#zx lies outside the guest span;"
++                        " left unmapped\n", addr, size);
++        return NULL;
++    }
++    munmap(addr, size);
++    p = mmap(addr, size, PROT_READ | PROT_WRITE,
++             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
++    return p == MAP_FAILED ? NULL : p;
++#endif
+ }
+ 
+ #if defined(_WIN32)
+@@ -450,11 +527,11 @@ static const struct { uint32_t offset; uint32_t busy_mask; } NV2A_ACK[] = {
       *
       * Holding them at zero is correct rather than convenient: nothing here
       * ever raises a GPU interrupt, so "none pending" is the truth. */
@@ -6109,7 +6769,20 @@ index 0f1c02e..b370707 100644
  };
  
  /*
-@@ -906,6 +906,23 @@ int xbox_PosixMmioFault(void *ucv, uintptr_t fault)
+@@ -863,8 +940,10 @@ int xbox_PosixMmioFault(void *ucv, uintptr_t fault)
+         return 0;
+     /* The APU decodes the direction from the opcode; is_write is advisory. */
+     if (va >= MMIO_APU_BASE && va < MMIO_APU_END)
+-        return g_apu_state
+-            && apu_hook_handle_mmio_posix(ucv, fault, va, 0);
++        /* No model gate: the hook answers zero and steps over the access when
++         * nothing models the register. Gated here instead, the hook was never
++         * reached without a model, and the first APU touch ended the run. */
++        return apu_hook_handle_mmio_posix(ucv, fault, va, 0);
+     if (xbox_Ac97PosixFault(ucv, fault))
+         return 1;
+     if (xbox_OhciOwnsAddress(va))
+@@ -906,6 +985,23 @@ int xbox_PosixMmioFault(void *ucv, uintptr_t fault)
  static uint32_t g_dsp_ack[XBOX_MAX_DSP_ACK];
  static int g_dsp_ack_count = 0;
  
@@ -6133,7 +6806,7 @@ index 0f1c02e..b370707 100644
  static void dsp_ack_init(void)
  {
      const char *spec = getenv("RECOMP_DSP_ACK");
-@@ -978,7 +995,7 @@ static void poke_tick(void)
+@@ -978,7 +1074,7 @@ static void poke_tick(void)
              continue;
          {
              volatile uint32_t *w = (volatile uint32_t *)
@@ -6142,7 +6815,7 @@ index 0f1c02e..b370707 100644
              if (*w != g_poke[i].value)
                  *w = g_poke[i].value;
          }
-@@ -997,7 +1014,7 @@ static void dsp_ack_tick(void)
+@@ -997,7 +1093,7 @@ static void dsp_ack_tick(void)
              continue;
          {
              volatile uint32_t *w = (volatile uint32_t *)
@@ -6151,7 +6824,7 @@ index 0f1c02e..b370707 100644
              if (*w)
                  *w = 0;
          }
-@@ -1121,18 +1138,15 @@ static void counter_mirrors_tick(void)
+@@ -1121,18 +1217,15 @@ static void counter_mirrors_tick(void)
  
          if (!fence_readable(g_counter_mirrors[i].device_ptr_va, 4))
              continue;
@@ -6173,7 +6846,7 @@ index 0f1c02e..b370707 100644
              if (*dst != src)
                  *dst = src;
          }
-@@ -1294,28 +1308,65 @@ uint32_t xbox_Nv2aFenceWordVa(void)
+@@ -1294,28 +1387,65 @@ uint32_t xbox_Nv2aFenceWordVa(void)
      return 0;
  }
  
@@ -6246,7 +6919,7 @@ index 0f1c02e..b370707 100644
              if (*fence != put)
                  *fence = put;
          }
-@@ -1373,7 +1424,7 @@ static void framebuffer_probe_tick(void)
+@@ -1373,7 +1503,7 @@ static void framebuffer_probe_tick(void)
      last_ms = now;
      if ((size_t)s_fb_va + s_fb_pitch * s_fb_height > g_memory_size)
          return;
@@ -6255,7 +6928,7 @@ index 0f1c02e..b370707 100644
      n = (s_fb_pitch * s_fb_height) / 4;
      for (i = 0; i < n; i++) {
          sum = sum * 33u + p[i];
-@@ -1449,6 +1500,147 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
+@@ -1449,6 +1579,147 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
      return (volatile uint32_t *)((char *)g_nv2a_memory + offset);
  }
  
@@ -6403,7 +7076,7 @@ index 0f1c02e..b370707 100644
  static DWORD WINAPI nv2a_ack_thread(LPVOID param)
  {
      volatile uint32_t *regs = (volatile uint32_t *)param;
-@@ -1515,6 +1707,49 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1515,6 +1786,49 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
              DWORD now_ms = GetTickCount();
              uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
@@ -6453,7 +7126,7 @@ index 0f1c02e..b370707 100644
              if (!flip_held
                      && (put != last_put || (now_ms - last_put_ms) > 2000)) {
                  /* Survey the segment the title just submitted, once. */
-@@ -1627,8 +1862,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1627,8 +1941,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              static uint32_t last_start = 0xFFFFFFFFu;
              uint32_t start = *(volatile uint32_t *)((char *)regs + 0x600800);
              if (start != last_start) {
@@ -6465,7 +7138,7 @@ index 0f1c02e..b370707 100644
                  fflush(stderr);
              }
          }
-@@ -1647,21 +1884,59 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1647,21 +1963,59 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
           * up XNet. A live clock is also just the truth -- KeTickCount ticks on
           * hardware whether or not anyone is asleep. GetTickCount() shares the
           * millisecond unit, so the rate matches. */
@@ -6527,7 +7200,7 @@ index 0f1c02e..b370707 100644
      if (g_nv2a_ack_thread) {
          fprintf(stderr, "  NV2A busy-bit ack: %zu register(s) acknowledged\n",
                  sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]));
-@@ -1837,15 +2112,15 @@ int recomp_guest_longjmp(uint32_t buf_va, uint32_t value)
+@@ -1837,15 +2191,15 @@ int recomp_guest_longjmp(uint32_t buf_va, uint32_t value)
          /* The callee-saved registers and the stack, exactly as the CRT's
           * longjmp restores them: esp is the setjmp-time esp plus the return
           * address that setjmp's own ret would have popped. */
@@ -6548,7 +7221,7 @@ index 0f1c02e..b370707 100644
          g_ebp     = g_seh_ebp;
  
          s_jmp_used = i + 1;   /* the inner buffers died with their frames */
-@@ -1944,7 +2219,7 @@ static int watch_is_code(uint32_t va)
+@@ -1944,7 +2298,7 @@ static int watch_is_code(uint32_t va)
  static void watch_report(void)
  {
      const uint8_t *mem = (const uint8_t *)g_memory_offset;
@@ -6557,7 +7230,7 @@ index 0f1c02e..b370707 100644
      uint32_t esp = g_esp, i, shown = 0;
  
      if (now == g_watch_last)
-@@ -1962,7 +2237,7 @@ static void watch_report(void)
+@@ -1962,7 +2316,7 @@ static void watch_report(void)
          uint32_t v;
          if (!peek_readable(slot))
              break;
@@ -6566,7 +7239,7 @@ index 0f1c02e..b370707 100644
          if (watch_is_code(v)) {
              fprintf(stderr, "         [esp+%-4u] %08X\n", i * 4u, v);
              shown++;
-@@ -1979,7 +2254,7 @@ static void watch_report(void)
+@@ -1979,7 +2333,7 @@ static void watch_report(void)
              if (!peek_readable(slot))
                  break;
              fprintf(stderr, "         raw[esp+%-4u] %08X\n", i * 4u,
@@ -6575,7 +7248,7 @@ index 0f1c02e..b370707 100644
          }
      }
      fflush(stderr);
-@@ -2226,7 +2501,7 @@ static int watch_resolve(uint32_t *out)
+@@ -2226,7 +2580,7 @@ static int watch_resolve(uint32_t *out)
      for (k = 0; k < g_watch_derefs; k++) {
          if (!peek_readable(a))
              return 0;
@@ -6584,7 +7257,7 @@ index 0f1c02e..b370707 100644
          if (!a)
              return 0;
      }
-@@ -2295,8 +2570,7 @@ static int watch_arm(uint32_t va)
+@@ -2295,8 +2649,7 @@ static int watch_arm(uint32_t va)
                          "not armed\n", g_watch_va);
          return 0;
      }
@@ -6594,7 +7267,7 @@ index 0f1c02e..b370707 100644
      /* The page holding the guest dword, in host terms. */
      g_watch_page = (void *)(((uintptr_t)((const uint8_t *)g_memory_offset
                                           + g_watch_va)) & ~(uintptr_t)4095);
-@@ -2363,13 +2637,13 @@ void xbox_PeekSample(const char *label)
+@@ -2363,13 +2716,13 @@ void xbox_PeekSample(const char *label)
              end++;
          a = (uint32_t)va;
          for (k = 0; k < derefs && ok; k++) {
@@ -6610,7 +7283,7 @@ index 0f1c02e..b370707 100644
          else
              fprintf(stderr, " [%08X]=??", a);
          q = (*end == ',') ? end + 1 : end;
-@@ -2450,7 +2724,7 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+@@ -2450,7 +2803,7 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
          uint32_t a = esp + i * 4;
          if (a < XBOX_STACK_BASE || a >= XBOX_STACK_TOP) break;
          fprintf(stderr, "    GS %08X %08X\n", a,
@@ -6619,7 +7292,84 @@ index 0f1c02e..b370707 100644
      }
      fflush(stderr);
      /* Counts only, without the report's lock: the thread being reported
-@@ -2766,7 +3040,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2522,6 +2875,76 @@ volatile uint64_t g_icall_count = 0;
+ 
+ static void xbox_heap_reset_base(void);
+ 
++/* TEMP DIAG: which of the guest windows are mapped, and how. Written to a file
++ * because the toolkit's stderr during layout init never reaches logcat. */
++static FILE *lay_file(void)
++{
++    static FILE *f;
++    static int tried;
++    if (!tried) {
++        tried = 1;
++        f = fopen("/sdcard/Android/data/com.douglashalse.ssx3/files/ssx3/layout.log", "w");
++        if (!f)
++            f = fopen("layout.log", "w");
++    }
++    return f;
++}
++
++
++static void lay_report(void)
++{
++#if !defined(_WIN32)
++    struct { const void *mapped; const char *name; uint64_t base, size; } w[] = {
++        { g_memory_base,   "RAM     ", XBOX_BASE_ADDRESS, (uint64_t)g_memory_size },
++        { g_contig_memory, "contig  ", XBOX_CONTIG_BASE,  XBOX_CONTIG_SIZE },
++        { g_nv2a_memory,   "nv2a    ", XBOX_NV2A_BASE,    XBOX_NV2A_SIZE },
++        { g_mcpx_memory,   "mcpx    ", XBOX_MCPX_BASE,    XBOX_MCPX_SIZE },
++        { g_flash_memory,  "flash   ", XBOX_FLASH_BASE,   XBOX_FLASH_SIZE },
++    };
++    FILE *m, *out = lay_file();
++    char line[512];
++    size_t i;
++    if (!out)
++        return;
++    m = fopen("/proc/self/maps", "r");
++    fprintf(out, "memory offset %p\n", (void *)g_memory_offset);
++    /* The span a fault address has to be read against: without it the guest VA
++     * printed beside a fault cannot be told from host memory near it. */
++    fprintf(out, "span    : base %p size %#llx whole-window %d\n", (void *)g_span_base,
++            (unsigned long long)g_span_size, (int)g_span_whole_window);
++    for (i = 0; i < sizeof w / sizeof w[0]; i++) {
++        uintptr_t want = (uintptr_t)w[i].mapped;
++        int shown = 0;
++        if (!want) {
++            fprintf(out, "%s: not mapped (window %llu MB)\n", w[i].name,
++                    (unsigned long long)(w[i].size >> 20));
++            continue;
++        }
++        if (m) {
++            rewind(m);
++            while (fgets(line, sizeof line, m)) {
++                unsigned long long lo, hi;
++                char perms[8];
++                if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3)
++                    continue;
++                if ((unsigned long long)want >= lo && (unsigned long long)want < hi) {
++                    fprintf(out, "%s: guest %08llX host %p perms %s range %llX-%llX\n",
++                            w[i].name, (unsigned long long)(want - g_memory_offset),
++                            (void *)want, perms, lo, hi);
++                    shown = 1;
++                    break;
++                }
++            }
++        }
++        if (!shown)
++            fprintf(out, "%s: guest %08llX host %p is in NO mapping\n",
++                    w[i].name, (unsigned long long)(want - g_memory_offset), (void *)want);
++    }
++    if (m)
++        fclose(m);
++    fflush(out);
++#endif
++}
+ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+ {
+     g_force_return = getenv("RECOMP_FORCE_RETURN") != NULL;
+@@ -2766,7 +3189,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       * Helper macro: convert Xbox VA to actual mapped address.
       * When g_memory_offset == 0 (ideal case), this is identity.
       */
@@ -6628,7 +7378,7 @@ index 0f1c02e..b370707 100644
  
      /*
       * Copy XBE header to base address.
-@@ -2989,7 +3263,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2989,7 +3412,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
               * slots, and kernel.h notes 366 is short by 12. A title importing
               * a high ordinal would have had its table truncated here. */
              for (uint32_t t = 0; t < XBOX_KERNEL_THUNK_TABLE_SIZE; t++) {
@@ -6637,7 +7387,7 @@ index 0f1c02e..b370707 100644
                  if (entry == 0) break;
                  thunk_count++;
              }
-@@ -3044,7 +3318,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3044,7 +3467,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       * We use free space in the BSS area for the fake structures.
       */
      {
@@ -6646,7 +7396,45 @@ index 0f1c02e..b370707 100644
          #define MEM32_INIT(va, val) (*(uint32_t *)XBOX_VA(va) = (uint32_t)(val))
  
          /* Fake TIB at address 0x0 */
-@@ -3335,7 +3609,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3176,6 +3599,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+      */
+     {
+         uintptr_t contig_native = XBOX_CONTIG_BASE + g_memory_offset;
++    lay_trace("contig: begin");
+         g_contig_mapping = CreateFileMappingW(
+             INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
+             0, (DWORD)XBOX_CONTIG_SIZE, NULL);
+@@ -3186,6 +3610,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+         if (!g_contig_memory)
+             g_contig_memory = layout_commit_at((LPVOID)contig_native,
+                                                XBOX_CONTIG_SIZE);
++        if (!g_contig_memory)
++            g_contig_memory = layout_take_over((void *)contig_native, XBOX_CONTIG_SIZE);
++    lay_trace("contig: taken over");
+         if (g_contig_memory) {
+             fprintf(stderr, "  Contiguous window: %u MB at Xbox VA 0x%08X\n",
+                     XBOX_CONTIG_SIZE / (1024 * 1024), XBOX_CONTIG_BASE);
+@@ -3227,6 +3654,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+     {
+         uintptr_t nv2a_native = XBOX_NV2A_BASE + g_memory_offset;
+         g_nv2a_memory = layout_commit_at((LPVOID)nv2a_native, XBOX_NV2A_SIZE);
++        if (!g_nv2a_memory)
++            g_nv2a_memory = layout_take_over((void *)nv2a_native, XBOX_NV2A_SIZE);
++    lay_trace("nv2a: taken over");
+         /* The pushbuffer survey rides on the same poll, so either
+          * variable arms it. */
+         s_nv2a_trace_kicks = getenv("RECOMP_NV2A_TRACE") != NULL;
+@@ -3268,6 +3698,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+     {
+         uintptr_t mcpx_native = XBOX_MCPX_BASE + g_memory_offset;
+         g_mcpx_memory = layout_commit_at((LPVOID)mcpx_native, XBOX_MCPX_SIZE);
++        if (!g_mcpx_memory)
++            g_mcpx_memory = layout_take_over((void *)mcpx_native, XBOX_MCPX_SIZE);
++    lay_trace("mcpx: taken over");
+         g_mcpx_regs = g_mcpx_memory;
+         if (g_mcpx_memory) {
+             /* AC'97 codec ready.
+@@ -3335,7 +3768,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                      |= MCPX_AC97_CODEC_READY;
                  /* Before the trap is armed: this write would otherwise be
                   * the first thing to fault. */
@@ -6655,7 +7443,27 @@ index 0f1c02e..b370707 100644
                  fprintf(stderr, "  AC97: codec reported ready at 0x%08X"
                                  " (DirectSound will initialise)\n",
                          XBOX_MCPX_BASE + MCPX_AC97_CODEC_STATUS);
-@@ -3584,11 +3858,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3356,6 +3789,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+ 
+         g_flash_memory = layout_commit_at((LPVOID)flash_native,
+                                           XBOX_FLASH_SIZE);
++        if (!g_flash_memory)
++            g_flash_memory = layout_take_over((void *)flash_native, XBOX_FLASH_SIZE);
++    lay_trace("flash: taken over");
+         if (g_flash_memory) {
+             fprintf(stderr, "  Flash ROM aperture: %u MB at Xbox VA "
+                     "0x%08X (zeroed, not a real BIOS image)\n",
+@@ -3397,6 +3833,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+         g_kernel_memory = g_contig_memory
+             ? (void *)kernel_native
+             : layout_commit_at((LPVOID)kernel_native, KERNEL_ALLOC_SIZE);
++        if (!g_kernel_memory)
++            g_kernel_memory = layout_take_over((void *)kernel_native, KERNEL_ALLOC_SIZE);
++    lay_trace("kernel: taken over");
+         if (g_kernel_memory) {
+             /* Zero-fill then set e_lfanew = 0x80 (offset to PE header).
+              * With the rest zeroed, NumberOfSections = 0 and the INIT
+@@ -3584,11 +4023,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                          " contiguous window is not mapped\n");
              } else {
                  volatile uint32_t *via_tiled =
@@ -6669,7 +7477,20 @@ index 0f1c02e..b370707 100644
                  uint32_t saved = *via_contig;
  
                  *via_tiled = 0xA5C30F17u;
-@@ -3796,6 +4068,19 @@ ptrdiff_t xbox_GetMemoryOffset(void)
+@@ -3618,8 +4055,12 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+     if (g_win_window_size)
+         win_settle_placeholders();
+ #endif
++    lay_trace("init: before WatchInit");
+     xbox_WatchInit();
++    lay_trace("init: after WatchInit");
+     fprintf(stderr, "xbox_MemoryLayoutInit: complete\n");
++    lay_trace("init: before report");
++    lay_report();
+     return TRUE;
+ }
+ 
+@@ -3796,6 +4237,19 @@ ptrdiff_t xbox_GetMemoryOffset(void)
      return g_memory_offset;
  }
  
@@ -6689,7 +7510,7 @@ index 0f1c02e..b370707 100644
  /* ── Dynamic heap allocator ────────────────────────────────
   *
   * Simple bump allocator for MmAllocateContiguousMemory and similar.
-@@ -3945,7 +4230,7 @@ static int g_thread_stacks_used = 0;
+@@ -3945,7 +4399,7 @@ static int g_thread_stacks_used = 0;
  uint32_t xbox_AllocThreadTib(void)
  {
      /* XBOX_VA is scoped to the loader; the same arithmetic, spelled here. */
@@ -6698,7 +7519,7 @@ index 0f1c02e..b370707 100644
      const uint32_t tib_size = 0x40;
      uint32_t tib, block, thread_data, total;
  
-@@ -4636,7 +4921,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
+@@ -4636,7 +5090,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
              }
              g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
              result = g_heap_blocks[i].addr;
@@ -6707,7 +7528,7 @@ index 0f1c02e..b370707 100644
              return result;
          }
      }
-@@ -4683,7 +4968,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
+@@ -4683,7 +5137,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
      g_heap_next = result + size;
  
      /* Zero-fill the allocated block (Xbox memory is always zeroed) */
@@ -6738,7 +7559,7 @@ index dc7cd4b..dde45d0 100644
 +
  #endif /* XBOX_MEMORY_LAYOUT_H */
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
-index deeb2c2..e360f77 100644
+index deeb2c2..8c4c8ad 100644
 --- a/src/platform/win32_compat.c
 +++ b/src/platform/win32_compat.c
 @@ -38,8 +38,10 @@
@@ -6883,11 +7704,175 @@ index deeb2c2..e360f77 100644
  #else
      struct sysinfo si;
      if (sysinfo(&si) != 0) return FALSE;
+@@ -2372,3 +2438,142 @@ PVOID AddVectoredExceptionHandler(ULONG First, PVECTORED_EXCEPTION_HANDLER Handl
+ ULONG RemoveVectoredExceptionHandler(PVOID h) { (void)h; return 1; }
+ 
+ #endif /* !_WIN32 */
++
++/* ---- Paths and INI files ----------------------------------------------- */
++
++DWORD GetModuleFileNameA(void *module, char *out, DWORD size)
++{
++    ssize_t n = readlink("/proc/self/exe", out, size ? size - 1 : 0);
++
++    (void)module;
++    if (n <= 0 || (DWORD)n >= size)
++        return 0;
++    out[n] = 0;
++    return (DWORD)n;
++}
++
++/* The first 'key=value' of [section]; def when the file, section or key is
++ * missing. Trailing spaces and CR are dropped from the value. */
++UINT GetPrivateProfileIntA(const char *section, const char *key, INT def,
++                           const char *path)
++{
++    char line[512], want[128];
++    FILE *f;
++    int in = 0;
++
++    if (!path || !(f = fopen(path, "r")))
++        return (UINT)def;
++    snprintf(want, sizeof want, "%s", key ? key : "");
++    while (fgets(line, sizeof line, f)) {
++        char *p = line, *e;
++
++        while (*p == ' ' || *p == '\t')
++            p++;
++        e = p + strlen(p);
++        while (e > p && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t'))
++            *--e = 0;
++        if (*p == '[' || *p == ';' || *p == '#') {
++            if (*p == '[') {
++                char *close = strchr(p, ']');
++                if (close) *close = 0;
++                in = section && !strcmp(p + 1, section);
++            }
++            continue;
++        }
++        if (!in)
++            continue;
++        {
++            char *eq = strchr(p, '=');
++
++            if (!eq)
++                continue;
++            *eq = 0;
++            e = eq;
++            while (e > p && (e[-1] == ' ' || e[-1] == '\t'))
++                *--e = 0;
++            if (strcmp(p, want))
++                continue;
++            fclose(f);
++            return (UINT)atoi(eq + 1);
++        }
++    }
++    fclose(f);
++    return (UINT)def;
++}
++
++/* Sets (or with value == NULL removes) one key of [section], keeping every
++ * other line. Written through a .tmp beside the file, then renamed. */
++BOOL WritePrivateProfileStringA(const char *section, const char *key,
++                                const char *value, const char *path)
++{
++    char src[1024], dst[1024], line[512], want[128];
++    FILE *f, *out;
++    int in = 0, done = 0, written_section = 0;
++
++    if (!path || !*path)
++        return 0;
++    snprintf(src, sizeof src, "%s", path);
++    snprintf(dst, sizeof dst, "%s.tmp", path);
++    snprintf(want, sizeof want, "%s", key ? key : "");
++    f = fopen(src, "r");
++    out = fopen(dst, "w");
++    if (!out) {
++        if (f) fclose(f);
++        return 0;
++    }
++    while (f && fgets(line, sizeof line, f)) {
++        char *p = line, *e;
++        char kept[512];
++
++        snprintf(kept, sizeof kept, "%s", line);
++        while (*p == ' ' || *p == '\t')
++            p++;
++        if (*p == '[') {
++            if (in && !done && value) {
++                fprintf(out, "%s=%s\n", want, value);
++                done = 1;
++            }
++            if (in && !done && !value)
++                done = 1;
++            e = p + strlen(p);
++            while (e > p && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t'))
++                *--e = 0;
++            {
++                char *close = strchr(p, ']');
++                if (close) *close = 0;
++                in = section && !strcmp(p + 1, section);
++                if (in) written_section = 1;
++            }
++            fputs(kept, out);
++            continue;
++        }
++        if (in && !done) {
++            char probe[512], *eq;
++
++            snprintf(probe, sizeof probe, "%s", p);
++            if ((eq = strchr(probe, '=')) != NULL) {
++                char *t = eq;
++
++                *eq = 0;
++                while (t > probe && (t[-1] == ' ' || t[-1] == '\t'))
++                    *--t = 0;
++                if (!strcmp(probe, want)) {
++                    if (value)
++                        fprintf(out, "%s=%s\n", want, value);
++                    done = 1;
++                    continue;
++                }
++            }
++        }
++        fputs(kept, out);
++    }
++    if (f)
++        fclose(f);
++    if (value && !done) {
++        if (!written_section)
++            fprintf(out, "[%s]\n", section ? section : "");
++        fprintf(out, "%s=%s\n", want, value);
++    }
++    fclose(out);
++    return rename(dst, src) == 0;
++}
+\ No newline at end of file
 diff --git a/src/platform/win32_compat.h b/src/platform/win32_compat.h
-index 2b7859c..06c5563 100644
+index 2b7859c..b8fa8d0 100644
 --- a/src/platform/win32_compat.h
 +++ b/src/platform/win32_compat.h
-@@ -187,6 +187,7 @@ DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask);
+@@ -71,6 +71,19 @@ extern "C" {
+ #define CP_ACP    0u
+ #define CP_UTF8   65001u
+ 
++/* ---- Paths and INI files ----------------------------------------------- */
++/* The port's in-game menu reads launcher.ini and asks for the executable's
++ * folder; both are Win32 calls, so they are here rather than in the port. */
++#ifndef MAX_PATH
++#define MAX_PATH 260
++#endif
++
++DWORD GetModuleFileNameA(void *module, char *out, DWORD size);
++UINT  GetPrivateProfileIntA(const char *section, const char *key, INT def,
++                           const char *path);
++BOOL  WritePrivateProfileStringA(const char *section, const char *key,
++                                const char *value, const char *path);
++
+ /* ---- Callback typedefs ------------------------------------------------- */
+ typedef DWORD (WINAPI *LPTHREAD_START_ROUTINE)(LPVOID lpParameter);
+ typedef VOID  (WINAPI *PAPCFUNC)(ULONG_PTR Parameter);
+@@ -187,6 +200,7 @@ DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask);
  BOOL   GetProcessAffinityMask(HANDLE process, DWORD_PTR *process_mask,
                                DWORD_PTR *system_mask);
  VOID   SwitchToThread(void);
@@ -6895,7 +7880,7 @@ index 2b7859c..06c5563 100644
  DWORD  QueueUserAPC(PAPCFUNC func, HANDLE thread, ULONG_PTR data);
  
  /* ---- Sleep ------------------------------------------------------------ */
-@@ -247,6 +248,7 @@ unsigned int _clearfp(void);   /* clear pending FPU exception flags */
+@@ -247,6 +261,7 @@ unsigned int _clearfp(void);   /* clear pending FPU exception flags */
  
  /* MSVC stack alloca alias. <alloca.h> provides the underlying function. */
  #include <alloca.h>
@@ -6903,7 +7888,7 @@ index 2b7859c..06c5563 100644
  #define _alloca(n) alloca(n)
  
  /* ---- Win32 file API (POSIX-backed) ----------------------------------- */
-@@ -462,7 +464,7 @@ VOID RaiseException(DWORD code, DWORD flags, DWORD nargs, const ULONG_PTR *args)
+@@ -462,7 +477,7 @@ VOID RaiseException(DWORD code, DWORD flags, DWORD nargs, const ULONG_PTR *args)
   * 
   * Note: GCC needs correct struct. This is from nxdk
   * */
@@ -6993,10 +7978,19 @@ index 8aa0b35..3b6b3b5 100644
  /* Report counts at exit, so a run says whether the driver ever looked. */
  void xbox_OhciReport(void);
 diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
-index bd00f3f..c5d269b 100644
+index bd00f3f..06ed0f1 100644
 --- a/src/usb/usb_gamepad.c
 +++ b/src/usb/usb_gamepad.c
-@@ -442,6 +442,55 @@ static void pad_script_compact(unsigned long t)
+@@ -17,6 +17,8 @@
+ #include <stdlib.h>
+ 
+ #include <string.h>
++#include <time.h>
++#include <android/log.h>
+ #include <ctype.h>
+ 
+ /* ---- descriptors ------------------------------------------------------- */
+@@ -442,6 +444,55 @@ static void pad_script_compact(unsigned long t)
      s_script_len = n;
  }
  
@@ -7052,7 +8046,7 @@ index bd00f3f..c5d269b 100644
  /* Read whatever has been appended to RECOMP_PAD_LIVE since last time, and
   * schedule each complete line at t. Polled at most every 50 ms. */
  static void pad_live_poll(unsigned long t)
-@@ -452,10 +501,14 @@ static void pad_live_poll(unsigned long t)
+@@ -452,10 +503,14 @@ static void pad_live_poll(unsigned long t)
      static unsigned long last_poll;
      static char pending[512];
      static size_t npending;
@@ -7068,7 +8062,7 @@ index bd00f3f..c5d269b 100644
      if (!checked) {
          checked = 1;
          path = getenv("RECOMP_PAD_LIVE");
-@@ -478,26 +531,8 @@ static void pad_live_poll(unsigned long t)
+@@ -478,26 +533,8 @@ static void pad_live_poll(unsigned long t)
          consumed++;
          if (c == '\n' || c == '\r') {
              if (npending) {
@@ -7096,7 +8090,7 @@ index bd00f3f..c5d269b 100644
                  npending = 0;
              }
          } else if (npending < sizeof pending - 1) {
-@@ -556,6 +591,46 @@ static void pad_script_apply(int pad, uint8_t *out)
+@@ -556,8 +593,72 @@ static void pad_script_apply(int pad, uint8_t *out)
      }
  }
  
@@ -7142,8 +8136,34 @@ index bd00f3f..c5d269b 100644
 +
  int usb_gamepad_report(int pad, uint8_t *out, int max)
  {
++#if defined(__ANDROID__)
++    /* RECOMP_PAD_TRACE: how often the guest asks the emulated pad for a
++     * report. A screen that stops asking is a different fault from one that
++     * asks and ignores the answer. */
++    {
++        static int on = -1;
++        static unsigned long calls, last_sec;
++        unsigned long now;
++
++        if (on < 0)
++            on = getenv("RECOMP_PAD_TRACE") != NULL;
++        if (on) {
++            calls++;
++            now = (unsigned long)time(NULL);
++            if (now != last_sec) {
++                if (last_sec)
++                    __android_log_print(ANDROID_LOG_INFO, "SSX3PAD",
++                                        "%lu reports/s pad=%d", calls, pad);
++                calls = 0;
++                last_sec = now;
++            }
++        }
++    }
++#endif
      XBOX_INPUT_STATE state;
-@@ -611,6 +686,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+     const XBOX_GAMEPAD *g;
+     uint8_t synth = synthetic_buttons();
+@@ -611,6 +712,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      if (xbox_InputGetState((DWORD)pad, &state) != 0) {
          out[2] = synth;
          pad_script_apply(pad, out);
@@ -7152,7 +8172,7 @@ index bd00f3f..c5d269b 100644
          return 20;
      }
  
-@@ -628,5 +705,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+@@ -628,5 +731,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      out[18] = (uint8_t)(g->sThumbRY & 0xFF);
      out[19] = (uint8_t)((g->sThumbRY >> 8) & 0xFF);
      pad_script_apply(pad, out);
@@ -8091,10 +9111,10 @@ index cee70c0..e33d49d 100644
  
      gpu_present_shutdown();
 diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
-index b9b8c3e..55ddaf3 100644
+index b9b8c3e..9981bca 100644
 --- a/src/video/fb_present_sdl.c
 +++ b/src/video/fb_present_sdl.c
-@@ -1,466 +1,513 @@
+@@ -1,466 +1,553 @@
  /**
 - * Show the guest framebuffer in a window: the POSIX half of fb_present.c.
 - *
@@ -8141,6 +9161,10 @@ index b9b8c3e..55ddaf3 100644
 +#define _GNU_SOURCE
 +#include <SDL2/SDL.h>
 +#include "keyboard_sdl.h"     /* src/input: keys into the pad stand-in */
++#include "ui_overlay.h"       /* the port's own screens, over the frame */
++#if defined(__ANDROID__)
++#include "touch_pad.h"        /* the on-screen controls */
++#endif
 +#include "video_player.h"
  #include <pthread.h>
 -#include <sched.h>
@@ -8164,28 +9188,17 @@ index b9b8c3e..55ddaf3 100644
 -#define FB_H 480u
 -
 -/* ── Handoff: three slots, one each for writer, reader and the ready frame ── */
-+static volatile int  s_fb_running;
-+static uint32_t      s_fb_va, s_fb_pitch, s_fb_width = 640, s_fb_height = 480;
-+static uint32_t     *s_rgb;
-+static uint32_t     *s_present[2];
-+static volatile int  s_present_idx = -1;
-+static char          s_title[48] = "Xbox Recomp";
-+static volatile int  s_flips, s_frame_draws;
- 
+-
 -struct fb_slot {
 -    uint8_t *px;
 -    size_t   cap;
 -    uint32_t bpp;
 -};
-+/* The window's client area in pixels (see fb_present.c). */
-+static volatile int s_client_w, s_client_h;
- 
+-
 -/* What the window takes from SDL, and gives back on every way out. */
 -#define FBWIN_SDL_SUBSYSTEMS \
 -    (SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER)
-+/* No frame counter in this presenter; the port's setting is still accepted. */
-+void xbox_FramebufferSetFpsOverlay(int on) { (void)on; }
- 
+-
 -static struct fb_slot  s_slot[3];
 -static int             s_back = 0, s_ready = 1, s_front = 2;
 -static uint64_t        s_ready_seq;          /* frames published */
@@ -8201,6 +9214,24 @@ index b9b8c3e..55ddaf3 100644
 -static uint32_t s_frame_draws;
 -
 -static uint64_t now_ms(void)
++static volatile int  s_fb_running;
++static uint32_t      s_fb_va, s_fb_pitch, s_fb_width = 640, s_fb_height = 480;
++static uint32_t     *s_rgb;
++static uint32_t     *s_present[2];
++static volatile int  s_present_idx = -1;
++static char          s_title[48] = "Xbox Recomp";
++static volatile int  s_flips, s_frame_draws;
++
++/* The window's client area in pixels (see fb_present.c). */
++static volatile int s_client_w, s_client_h;
++
++/* No frame counter in this presenter; the port's setting is still accepted. */
++void xbox_FramebufferSetFpsOverlay(int on) { (void)on; }
++int  xbox_FramebufferFpsOverlayOn(void) { return 0; }
++void xbox_FramebufferSetFullscreen(int on) { (void)on; }
++int  xbox_FramebufferIsFullscreen(void) { return 0; }
++void xbox_FramebufferMenu(const char *text) { (void)text; }
++
 +int xbox_FramebufferClientSize(int *w, int *h)
  {
 -    struct timespec ts;
@@ -8676,14 +9707,6 @@ index b9b8c3e..55ddaf3 100644
 -            SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
 -        return guest_main();
--    }
--    SDL_RenderSetLogicalSize(ren, (int)FB_W, (int)FB_H);
--    {
--        SDL_RendererInfo ri;
--        if (SDL_GetRendererInfo(ren, &ri) == 0)
--            fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u, SDL %s renderer,"
--                    " vsync %s); guest runs on a pthread\n",
--                    FB_W, FB_H, ri.name, vsync ? "on" : "off");
 +    SDL_Texture *tex, *hi_tex = NULL;
 +    uint32_t *hi_rgb = NULL, hi_w = 0, hi_h = 0;
 +    double t0 = 0;
@@ -8692,6 +9715,26 @@ index b9b8c3e..55ddaf3 100644
 +    (void)unused;
 +    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
 +        fprintf(stderr, "  [FBWIN] SDL video init failed: %s\n", SDL_GetError());
++        s_fb_running = 0;
++        return NULL;
+     }
+-    SDL_RenderSetLogicalSize(ren, (int)FB_W, (int)FB_H);
+-    {
+-        SDL_RendererInfo ri;
+-        if (SDL_GetRendererInfo(ren, &ri) == 0)
+-            fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u, SDL %s renderer,"
+-                    " vsync %s); guest runs on a pthread\n",
+-                    FB_W, FB_H, ri.name, vsync ? "on" : "off");
++    win = SDL_CreateWindow("Xbox Recomp - Framebuffer",
++                           SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
++                           (int)s_fb_width, (int)s_fb_height,
++                           SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
++    ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
++    tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
++                                  SDL_TEXTUREACCESS_STREAMING,
++                                  (int)s_fb_width, (int)s_fb_height) : NULL;
++    if (!tex) {
++        fprintf(stderr, "  [FBWIN] window setup failed: %s\n", SDL_GetError());
 +        s_fb_running = 0;
 +        return NULL;
      }
@@ -8719,19 +9762,7 @@ index b9b8c3e..55ddaf3 100644
 -        SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
 -        return guest_main();
-+    win = SDL_CreateWindow("Xbox Recomp - Framebuffer",
-+                           SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-+                           (int)s_fb_width, (int)s_fb_height,
-+                           SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
-+    ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
-+    tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
-+                                  SDL_TEXTUREACCESS_STREAMING,
-+                                  (int)s_fb_width, (int)s_fb_height) : NULL;
-+    if (!tex) {
-+        fprintf(stderr, "  [FBWIN] window setup failed: %s\n", SDL_GetError());
-+        s_fb_running = 0;
-+        return NULL;
-     }
+-    }
 -
 -    while (!quit && !guest_done) {
 -        SDL_Event ev;
@@ -8767,6 +9798,9 @@ index b9b8c3e..55ddaf3 100644
 -            s_front = s_ready;
 -            s_ready = t;
 +    SDL_RenderSetLogicalSize(ren, (int)s_fb_width, (int)s_fb_height);
++#if defined(__ANDROID__)
++    touch_pad_init();
++#endif
 +    s_rgb = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
 +    fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
 +            s_fb_width, s_fb_height);
@@ -8784,8 +9818,27 @@ index b9b8c3e..55ddaf3 100644
 +                _exit(0);
 +            }
 +            xbox_InputSdlEvent(&e);           /* keys, mouse buttons, focus */
++            if (e.type == SDL_FINGERDOWN || e.type == SDL_FINGERUP ||
++                e.type == SDL_FINGERMOTION) {
++                int ww = 0, wh = 0;
++
++                /* tfinger is normalised to the window, and a port screen
++                 * works in its pixels. */
++                SDL_GetWindowSize(win, &ww, &wh);
++                if (ww > 0 && wh > 0 &&
++                    xbox_UiTouch(e.tfinger.x * (float)ww, e.tfinger.y * (float)wh,
++                                 e.type == SDL_FINGERDOWN ? 0
++                                 : e.type == SDL_FINGERUP ? 2 : 1))
++                    continue;
++#if defined(__ANDROID__)
++                touch_pad_event(&e, ren);
++#endif
++            }
 +            if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
 +                int vk = sdl_to_vk(e.key.keysym.sym);
++
++                if (vk && xbox_UiKey(vk, e.type == SDL_KEYDOWN))
++                    continue;
 +                /* RECOMP_KEY_TRACE: each key as it arrives, as in fb_present.c,
 +                 * with SDL's name for it -- tells "never reached the window"
 +                 * (a desktop shortcut or media key) from "arrived unmapped". */
@@ -8855,10 +9908,15 @@ index b9b8c3e..55ddaf3 100644
 +            if (hi_tex && hi_rgb) {
 +                if (fresh) {
 +                    xbox_FramebufferApplyGamma(hi_rgb, (size_t)hi_w * hi_h);
++                    xbox_UiDraw(hi_rgb, hi_w, hi_h);
 +                    SDL_UpdateTexture(hi_tex, NULL, hi_rgb, (int)(hi_w * 4));
 +                }
 +                SDL_RenderClear(ren);
 +                SDL_RenderCopy(ren, hi_tex, NULL, NULL);
++#if defined(__ANDROID__)
++                if (!xbox_UiBlocksInput())
++                    touch_pad_render(ren);
++#endif
 +                SDL_RenderPresent(ren);
 +                snap_trigger_poll(hi_rgb, hi_w, hi_h);
 +                goto shown;
@@ -8906,9 +9964,14 @@ index b9b8c3e..55ddaf3 100644
 -            t_title = now;
 -            flips_title = f;
 +        xbox_FramebufferApplyGamma(s_rgb, (size_t)s_fb_width * s_fb_height);
++        xbox_UiDraw(s_rgb, s_fb_width, s_fb_height);
 +        SDL_UpdateTexture(tex, NULL, s_rgb, (int)(s_fb_width * 4));
 +        SDL_RenderClear(ren);
 +        SDL_RenderCopy(ren, tex, NULL, NULL);
++#if defined(__ANDROID__)
++        if (!xbox_UiBlocksInput())
++            touch_pad_render(ren);
++#endif
 +        SDL_RenderPresent(ren);
 +        snap_trigger_poll(NULL, 0, 0);
 +shown:
@@ -9645,10 +10708,10 @@ index 4e14e91..8891786 100644
  #endif
 diff --git a/src/video/touch_pad.c b/src/video/touch_pad.c
 new file mode 100644
-index 0000000..9e1c030
+index 0000000..e3cbae2
 --- /dev/null
 +++ b/src/video/touch_pad.c
-@@ -0,0 +1,906 @@
+@@ -0,0 +1,1086 @@
 +/* On-screen controls for Android -- see touch_pad.h.
 + *
 + * A port of the "gamepad" touch overlay from LibertyRecompAndroid
@@ -9690,17 +10753,17 @@ index 0000000..9e1c030
 +#define FILL_R   90
 +#define FILL_G   90
 +#define FILL_B   90
-+#define FILL_A   55
++#define FILL_A   72
 +
-+#define HELD_R  200
-+#define HELD_G  200
-+#define HELD_B  200
-+#define HELD_A  105
++#define HELD_R  225
++#define HELD_G  225
++#define HELD_B  225
++#define HELD_A  140
 +
-+#define RING_R  215
-+#define RING_G  215
-+#define RING_B  215
-+#define RING_A  105
++#define RING_R  235
++#define RING_G  235
++#define RING_B  235
++#define RING_A  150
 +
 +#define LABEL_R 230
 +#define LABEL_G 230
@@ -9730,7 +10793,7 @@ index 0000000..9e1c030
 +    BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT,
 +    BTN_START, BTN_BACK,
 +    BTN_A, BTN_B, BTN_X, BTN_Y,
-+    BTN_LB, BTN_LT, BTN_RB, BTN_RT
++    BTN_LT, BTN_RT, BTN_HAND
 +};
 +
 +typedef struct {
@@ -9756,14 +10819,18 @@ index 0000000..9e1c030
 +static uint8_t s_digital;
 +static uint8_t s_analog[8];       /* A B X Y Black White L R */
 +static int     s_held[CONTROL_COUNT];
++static size_t  s_nctrl;
 +
 +static float   s_stick_x[2], s_stick_y[2];
 +static float   s_stick_ox[2], s_stick_oy[2];
 +static int     s_stick_owned[2];
 +
-+typedef struct { SDL_FingerID id; int ctrl; } finger;
++typedef struct { SDL_FingerID id; int ctrl; unsigned buttons; } finger;
 +static finger  s_fingers[MAX_FINGERS];
 +static int     s_nfingers;
++
++/* Where the face diamond was built, so its zone can be derived from a touch. */
++static float   s_face_cx, s_face_cy, s_face_r;
 +
 +/* The D-pad is one zone, not four buttons: a finger lands on it and then slides
 + * between directions the way a thumb moves across the pad on the console, which
@@ -9783,49 +10850,50 @@ index 0000000..9e1c030
 +static void build_layout(control *c, float w, float h)
 +{
 +    size_t n = 0;
++    /* Two columns on the left: the triggers and the stick hug the edge, the
++     * D-pad sits inboard of them. tx is measured to the circle, so L and R end
++     * up the same distance from their own edge. */
 +    float lx = 0.12f * w;
++    float tx = 0.085f * w;
 +
 +    memset(c, 0, sizeof(control) * CONTROL_COUNT);
 +
 +    /* Sticks first. The right stick has no resting place: it appears where the
-+     * camera finger lands. */
-+    c[n++] = (control){ KIND_STICK, lx, 0.72f * h, 0.105f * h, BTN_NONE, 0, "L", kLabel };
++     * board-press finger lands. */
++    c[n++] = (control){ KIND_STICK, tx, 0.60f * h, 0.105f * h, BTN_NONE, 0, "L", kLabel };
 +    c[n++] = (control){ KIND_STICK, w * 0.75f, 0.60f * h, 0.095f * h, BTN_NONE, 1, "R", kLabel };
 +
 +    /* D-pad, right of the left stick. */
 +    {
-+        float dx = lx + 0.26f * h, dy = 0.86f * h, arm = 0.078f * h, dr = 0.042f * h;
++        float dx = lx + 0.26f * h, dy = 0.80f * h, arm = 0.097f * h, dr = 0.052f * h;
 +        c[n++] = (control){ KIND_ARROW, dx, dy - arm, dr, BTN_UP, 0, "", kLabel };
 +        c[n++] = (control){ KIND_ARROW, dx, dy + arm, dr, BTN_DOWN, 1, "", kLabel };
 +        c[n++] = (control){ KIND_ARROW, dx - arm, dy, dr, BTN_LEFT, 2, "", kLabel };
 +        c[n++] = (control){ KIND_ARROW, dx + arm, dy, dr, BTN_RIGHT, 3, "", kLabel };
 +    }
 +
-+    /* LT over LB above the left stick. The reference also puts L3 here; SSX 3
-+     * binds nothing to a stick click, so the button would be dead. */
-+    {
-+        float br = 0.048f * h;
-+        c[n++] = (control){ KIND_TRIGGER, lx, 0.355f * h, br, BTN_LT, 0, "LT", kLabel };
-+        c[n++] = (control){ KIND_BUTTON, lx, 0.475f * h, br, BTN_LB, 0, "LB", kLabel };
-+    }
++    /* One larger trigger per side, where the trigger and bumper pair used to sit:
++     * SSX 3 binds nothing to a bumper that a trigger does not already do. */
++    c[n++] = (control){ KIND_TRIGGER, tx, 0.265f * h, 0.080f * h, BTN_LT, 0, "L", kLabel };
 +
 +    /* A/B/X/Y diamond in the lower right, with the Xbox 360 letter colours. */
 +    {
-+        float fx = w - 0.52f * h, fy = 0.80f * h, fs = 0.097f * h, fr = 0.052f * h;
++        float fx = w - (lx + 0.26f * h), fy = 0.80f * h;
++        float fs = 0.097f * h, fr = 0.052f * h;
 +        SDL_Color a = FACE_A, b = FACE_B, x = FACE_X, y = FACE_Y;
 +        c[n++] = (control){ KIND_BUTTON, fx, fy + fs, fr, BTN_A, 0, "A", a };
 +        c[n++] = (control){ KIND_BUTTON, fx + fs, fy, fr, BTN_B, 0, "B", b };
 +        c[n++] = (control){ KIND_BUTTON, fx - fs, fy, fr, BTN_X, 0, "X", x };
 +        c[n++] = (control){ KIND_BUTTON, fx, fy - fs, fr, BTN_Y, 0, "Y", y };
++        s_face_cx = fx; s_face_cy = fy; s_face_r = fs;
++        /* One handstand button where White and Black sat: the game gives both
++         * of those buttons the same handstand, so a pair is two ways to ask for
++         * one thing. */
++        c[n++] = (control){ KIND_BUTTON, fx + 2.57f * fs, fy + 0.575f * fs, fr,
++                            BTN_HAND, 0, "HAND", kLabel };
 +    }
 +
-+    /* RT over RB at the right edge (no R3, for the same reason). */
-+    {
-+        float br = 0.048f * h;
-+        float rx = w - 0.17f * h;
-+        c[n++] = (control){ KIND_TRIGGER, rx, 0.47f * h, br, BTN_RT, 1, "RT", kLabel };
-+        c[n++] = (control){ KIND_BUTTON, rx, 0.59f * h, br, BTN_RB, 0, "RB", kLabel };
-+    }
++    c[n++] = (control){ KIND_TRIGGER, w - tx, 0.265f * h, 0.080f * h, BTN_RT, 1, "R", kLabel };
 +
 +    /* BACK and START in the middle of the top edge. */
 +    {
@@ -9833,6 +10901,8 @@ index 0000000..9e1c030
 +        c[n++] = (control){ KIND_BUTTON, 0.44f * w, 0.075f * h, sr, BTN_BACK, 0, "BACK", kLabel };
 +        c[n++] = (control){ KIND_BUTTON, 0.56f * w, 0.075f * h, sr, BTN_START, 0, "START", kLabel };
 +    }
++
++    s_nctrl = n;
 +}
 +
 +/* ---- drawing ---------------------------------------------------------- */
@@ -9928,26 +10998,38 @@ index 0000000..9e1c030
 +    static const unsigned char A[7] = { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 };
 +    static const unsigned char B[7] = { 0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E };
 +    static const unsigned char C[7] = { 0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E };
++    static const unsigned char D[7] = { 0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E };
 +    static const unsigned char E[7] = { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F };
 +    static const unsigned char K[7] = { 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11 };
 +    static const unsigned char L[7] = { 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F };
++    static const unsigned char P[7] = { 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10 };
 +    static const unsigned char R[7] = { 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11 };
 +    static const unsigned char S[7] = { 0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E };
 +    static const unsigned char T[7] = { 0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 };
 +    static const unsigned char X[7] = { 0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11 };
 +    static const unsigned char Y[7] = { 0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04 };
++    static const unsigned char H[7] = { 0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 };
++    static const unsigned char I[7] = { 0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E };
++    static const unsigned char N[7] = { 0x11, 0x19, 0x19, 0x15, 0x13, 0x13, 0x11 };
++    static const unsigned char W[7] = { 0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11 };
 +    static const unsigned char N3[7] = { 0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E };
 +
 +    switch (ch) {
 +        case 'A': return A;
 +        case 'B': return B;
 +        case 'C': return C;
++        case 'D': return D;
 +        case 'E': return E;
++        case 'H': return H;
++        case 'I': return I;
 +        case 'K': return K;
 +        case 'L': return L;
++        case 'N': return N;
++        case 'P': return P;
 +        case 'R': return R;
 +        case 'S': return S;
 +        case 'T': return T;
++        case 'W': return W;
 +        case 'X': return X;
 +        case 'Y': return Y;
 +        case '3': return N3;
@@ -10013,6 +11095,7 @@ index 0000000..9e1c030
 +    SDL_Color fill = held ? (SDL_Color){ HELD_R, HELD_G, HELD_B, HELD_A }
 +                          : (SDL_Color){ FILL_R, FILL_G, FILL_B, FILL_A };
 +    SDL_Color ring = { RING_R, RING_G, RING_B, RING_A };
++    SDL_Color label = c->label_color;
 +
 +    if (c->r <= 0.0f)
 +        return;
@@ -10022,8 +11105,10 @@ index 0000000..9e1c030
 +        float cy = held ? s_stick_oy[c->index] : c->y;
 +        float kx, ky;
 +
-+        /* The camera stick shows only while it is being used. */
-+        if (c->index == 1 && !held)
++        /* Neither stick is drawn at rest: any touch on empty screen space works
++         * the stick of that half, so a parked ring only reads as a control that
++         * has to be hit. */
++        if (!held)
 +            return;
 +        fill_circle(ren, disc, cx, cy, c->r, fill);
 +        ring_circle(ren, cx, cy, c->r, ring);
@@ -10056,7 +11141,7 @@ index 0000000..9e1c030
 +    }
 +
 +    if (c->label && c->label[0])
-+        draw_label(ren, c->label, c->x, c->y, c->r, c->label_color);
++        draw_label(ren, c->label, c->x, c->y, c->r, label);
 +}
 +
 +/* ---- pad state -------------------------------------------------------- */
@@ -10098,13 +11183,17 @@ index 0000000..9e1c030
 +        { BTN_START, 0x10, -1 }, { BTN_BACK,  0x20, -1 },
 +        { BTN_A,     0x00,  0 }, { BTN_B,     0x00,  1 },
 +        { BTN_X,     0x00,  2 }, { BTN_Y,     0x00,  3 },
-+        /* The original Xbox pad has analog L/R instead of LB/RB: a bumper
-+         * sends the same trigger, fully pressed. */
-+        { BTN_LB,    0x00,  6 }, { BTN_LT,    0x00,  6 },
-+        { BTN_RB,    0x00,  7 }, { BTN_RT,    0x00,  7 },
++        /* Analog channels, in the pad's own order: A B X Y Black White L R. */
++        { BTN_LT,    0x00,  6 }, { BTN_RT,    0x00,  7 },
 +    };
 +    size_t i;
 +
++    /* Black and White are the same handstand in SSX 3, so one button sets both
++     * and whichever the guest looks at is satisfied. */
++    if (button == BTN_HAND) {
++        s_analog[4] = s_analog[5] = (uint8_t)(on ? 255 : 0);
++        return;
++    }
 +    for (i = 0; i < sizeof map / sizeof map[0]; i++) {
 +        if (map[i].button != button)
 +            continue;
@@ -10265,10 +11354,19 @@ index 0000000..9e1c030
 +}
 +
 +/* The button under a finger, or the stick of that half of the screen. */
++static unsigned buttons_at(const control *c, float px, float py);
++static int nearest_button(const control *c, unsigned mask, float px, float py);
++
 +static int hit_test(const control *c, float px, float py, float w)
 +{
 +    int best = -1, i;
 +    float best_distance = 1e30f;
++    unsigned under = buttons_at(c, px, py);
++
++    /* A thumb inside a button's capture ring means that button, even where the
++     * point would otherwise fall through to a stick's resting place. */
++    if (under)
++        return nearest_button(c, under, px, py);
 +
 +    /* The whole pad is a hit, out to the rim of an arrow and a little past it,
 +     * so a thumb sliding across it never falls through to the stick. */
@@ -10316,7 +11414,7 @@ index 0000000..9e1c030
 +        }
 +    }
 +
-+    for (i = 0; i < CONTROL_COUNT; i++) {
++    for (i = 0; i < (int)s_nctrl; i++) {
 +        float capture, distance;
 +        if (c[i].r <= 0.0f || c[i].kind == KIND_STICK)
 +            continue;
@@ -10330,6 +11428,121 @@ index 0000000..9e1c030
 +    if (best >= 0)
 +        return best;
 +    return px < w * 0.5f ? 0 : 1;   /* controls 0 and 1 are the sticks */
++}
++
++/* The diamond works the way the D-pad does: each axis fires on its own once the
++ * finger is off the centre that way, so a thumb planted between Y and B is
++ * both. Four separate circles only ever overlapped in a narrow lens between
++ * neighbours and not at all across the diamond. */
++#define FACE_SWITCH  0.45f
++#define FACE_REACH   1.42f
++
++
++static unsigned face_zone(const control *c, float px, float py)
++{
++    float dx = px - s_face_cx, dy = py - s_face_cy;
++    float t = FACE_SWITCH * s_face_r, lim = FACE_REACH * s_face_r;
++    unsigned mask = 0;
++    int i;
++
++    if (s_face_r <= 0.0f || dx * dx + dy * dy > lim * lim)
++        return 0;
++
++    for (i = 0; i < (int)s_nctrl; i++) {
++        int on;
++
++        switch (c[i].button) {
++        case BTN_Y: on = dy <= -t; break;
++        case BTN_A: on = dy >= t; break;
++        case BTN_X: on = dx <= -t; break;
++        case BTN_B: on = dx >= t; break;
++        default: continue;
++        }
++        if (on)
++            mask |= 1u << i;
++    }
++    if (!mask) {
++        /* Dead centre still means a button: whichever way the thumb leans. */
++        int want = fabsf(dx) > fabsf(dy) ? (dx < 0.0f ? BTN_X : BTN_B)
++                                         : (dy < 0.0f ? BTN_Y : BTN_A);
++
++        for (i = 0; i < (int)s_nctrl; i++)
++            if (c[i].button == want) {
++                mask = 1u << i;
++                break;
++            }
++    }
++    return mask;
++}
++
++/* Buttons under a point: the diamond by its axes, everything else by a capture
++ * ring wider than the drawn circle. */
++static unsigned buttons_at(const control *c, float px, float py)
++{
++    unsigned mask = face_zone(c, px, py);
++    int i;
++
++    for (i = 0; i < (int)s_nctrl; i++) {
++        float r, dx, dy;
++
++        if (c[i].kind != KIND_BUTTON && c[i].kind != KIND_TRIGGER)
++            continue;
++        if (c[i].button == BTN_A || c[i].button == BTN_B ||
++            c[i].button == BTN_X || c[i].button == BTN_Y)
++            continue;           /* the diamond is a zone, not four circles */
++        r = c[i].r * 1.55f;
++        dx = px - c[i].x;
++        dy = py - c[i].y;
++        if (dx * dx + dy * dy <= r * r)
++            mask |= 1u << i;
++    }
++    return mask;
++}
++
++static int nearest_button(const control *c, unsigned mask, float px, float py)
++{
++    int i, best = -1;
++    float best_d = 1e30f;
++
++    for (i = 0; i < (int)s_nctrl; i++) {
++        float dx, dy, d;
++
++        if (!(mask & (1u << i)))
++            continue;
++        dx = px - c[i].x;
++        dy = py - c[i].y;
++        d = dx * dx + dy * dy;
++        if (d < best_d) {
++            best_d = d;
++            best = i;
++        }
++    }
++    return best >= 0 ? best : 0;
++}
++
++/* The pad state is the union of every finger's set, so two fingers may hold the
++ * same button and one of them lifting does not release it. */
++static void apply_buttons(const control *c)
++{
++    static unsigned logged;
++    unsigned all = 0;
++    int i, f;
++
++    for (f = 0; f < s_nfingers; f++)
++        all |= s_fingers[f].buttons;
++    if (all != logged) {
++        logged = all;
++        TLOG("buttons %04x", all);
++    }
++    for (i = 0; i < (int)s_nctrl; i++) {
++        int want = (int)((all >> i) & 1u);
++
++        if (s_held[i] == want)
++            continue;
++        s_held[i] = want;
++        if (c[i].button != BTN_NONE)
++            set_button(c[i].button, want);
++    }
 +}
 +
 +static int finger_slot(SDL_FingerID id)
@@ -10389,6 +11602,24 @@ index 0000000..9e1c030
 +    }
 +}
 +
++int touch_pad_buttons(unsigned short *buttons, unsigned char *analog)
++{
++    static const unsigned short face[4] = { 0x1000, 0x2000, 0x4000, 0x8000 };
++    int i;
++
++    if (!s_enabled || s_pad_present || !buttons)
++        return 0;
++    *buttons |= s_digital;
++    for (i = 0; i < 4; i++)
++        if (s_analog[i] >= 128)
++            *buttons |= face[i];
++    if (analog)
++        for (i = 0; i < 8; i++)
++            if (s_analog[i] > analog[i])
++                analog[i] = s_analog[i];
++    return 1;
++}
++
 +int touch_pad_enabled(void)
 +{
 +    return s_enabled && !s_pad_present;
@@ -10425,6 +11656,7 @@ index 0000000..9e1c030
 +    switch (e->type) {
 +        case SDL_FINGERDOWN: {
 +            SDL_FingerID id = e->tfinger.fingerId;
++            unsigned mask = 0;
 +
 +            if (s_pad_present || s_nfingers >= MAX_FINGERS || finger_slot(id) >= 0)
 +                return;
@@ -10438,7 +11670,6 @@ index 0000000..9e1c030
 +                if (s_dp_id >= 0)
 +                    return;             /* one finger owns the D-pad */
 +                s_dp_id = id;
-+                dpad_start(ctrl, px, py);
 +            } else if (ctrl[index].kind == KIND_STICK) {
 +                /* A stick centres under the finger, kept fully on screen; one
 +                 * finger per stick. */
@@ -10454,16 +11685,25 @@ index 0000000..9e1c030
 +                                           ? (float)s_win_h - ctrl[index].r : py);
 +                s_stick_x[stick] = s_stick_y[stick] = 0.0f;
 +            } else {
-+                s_held[index] = 1;
-+                if (ctrl[index].button != BTN_NONE)
-+                    set_button(ctrl[index].button, 1);
++                /* Every button under the thumb, not only the nearest. A landing
++                 * on the rim between two still takes the closest one. */
++                mask = buttons_at(ctrl, px, py);
++                if (!mask)
++                    mask = 1u << index;
 +            }
++            s_fingers[s_nfingers].id = id;
++            s_fingers[s_nfingers].ctrl = index;
++            s_fingers[s_nfingers].buttons = mask;
++            s_nfingers++;
++
++            if (ctrl[index].kind == KIND_ARROW)
++                dpad_start(ctrl, px, py);
++            else if (ctrl[index].kind != KIND_STICK)
++                apply_buttons(ctrl);
++
 +            if (getenv("RECOMP_TOUCH_TRACE"))
 +                TLOG("down id=%lld %.0f,%.0f -> %d %s", (long long)id, (double)px,
 +                     (double)py, index, ctrl[index].label);
-+            s_fingers[s_nfingers].id = id;
-+            s_fingers[s_nfingers].ctrl = index;
-+            s_nfingers++;
 +            return;
 +        }
 +        case SDL_FINGERMOTION: {
@@ -10480,8 +11720,13 @@ index 0000000..9e1c030
 +                return;
 +            }
 +            index = s_fingers[slot].ctrl;
-+            if (ctrl[index].kind != KIND_STICK)
++            if (ctrl[index].kind != KIND_STICK) {
++                if (ctrl[index].kind != KIND_ARROW) {
++                    s_fingers[slot].buttons = buttons_at(ctrl, px, py);
++                    apply_buttons(ctrl);
++                }
 +                return;
++            }
 +            stick = ctrl[index].index;
 +            {
 +                float x = (px - s_stick_ox[stick]) / (ctrl[index].r * 0.85f);
@@ -10513,9 +11758,7 @@ index 0000000..9e1c030
 +                s_stick_owned[stick] = 0;
 +                s_stick_x[stick] = s_stick_y[stick] = 0.0f;
 +            } else {
-+                s_held[index] = 0;
-+                if (ctrl[index].button != BTN_NONE)
-+                    set_button(ctrl[index].button, 0);
++                apply_buttons(ctrl);
 +            }
 +            return;
 +        }
@@ -10549,7 +11792,7 @@ index 0000000..9e1c030
 +     * window pixels, so drop that transform for these draws. */
 +    SDL_RenderGetLogicalSize(ren, &saved_w, &saved_h);
 +    SDL_RenderSetLogicalSize(ren, 0, 0);
-+    for (i = 0; i < CONTROL_COUNT; i++)
++    for (i = 0; i < (int)s_nctrl; i++)
 +        draw_control(ren, disc, &ctrl[i], s_held[i]);
 +    SDL_RenderSetLogicalSize(ren, saved_w, saved_h);
 +}
@@ -10557,10 +11800,10 @@ index 0000000..9e1c030
 +#endif /* __ANDROID__ */
 diff --git a/src/video/touch_pad.h b/src/video/touch_pad.h
 new file mode 100644
-index 0000000..9eae157
+index 0000000..1a0875a
 --- /dev/null
 +++ b/src/video/touch_pad.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,40 @@
 +/* On-screen controls for Android.
 + *
 + * The pad is drawn over the presented frame and reports as pad 0 through the
@@ -10591,6 +11834,14 @@ index 0000000..9eae157
 +
 +/* 1 when the pad is showing. */
 +int touch_pad_enabled(void);
++
++/* The pad's buttons and pressures in the shape a port screen reads them
++ * (XInput bits for A B X Y). A screen driven only by xbox_ui_buttons would
++ * otherwise never see the phone's own pad: the pad writes the emulated
++ * device's report, and the host's button hook is a different path.
++ * Returns 1 while the pad is up. */
++int touch_pad_buttons(unsigned short *buttons, unsigned char *analog);
++
 +
 +#endif /* XBOX_TOUCH_PAD_H */
 diff --git a/src/video/ui_overlay.c b/src/video/ui_overlay.c

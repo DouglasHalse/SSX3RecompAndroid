@@ -277,8 +277,18 @@ The launcher's choices are these environment variables:
 | `RECOMP_AUDIO_CHANNELS` | `2` | `6` = 5.1 surround output (the game mixes front, centre and rear speakers; Windows); stereo uses a proper downmix |
 | `RECOMP_MSAA` | `4` | anti-aliasing: `0` off, `2`, `4`, `8` samples (as far as the GPU goes); cut-out edges (trees, fences) are smoothed too |
 | `RECOMP_HDTEX` | `hd-textures` | the HD texture pack (Bl4ckH4nd's, see below) and its `ssx3_map.txt`; `0` = off |
+| `RECOMP_HDTEX_PRELOAD` | `1` | the HD pack is read into memory in the background at start (~170 MB), so a texture seen for the first time does not wait for the disk; `0` = read each file at first use |
 | `RECOMP_FPS30` | `0` | `1` = keep the game's own 30 FPS stretches (split screen, Metro-City's tunnel); by default they render at 60 |
 | `RECOMP_FPS_OVERLAY` | `0` | `1` = start with the FPS counter on. On Android it is the launcher's **FPS counter** switch, and the line reads `FPS 60`; on Windows F3 toggles it and the line also carries frames shown and the slowest frame |
+| `RECOMP_MBLUR` | off | motion blur strength (the launcher uses `0.5`): camera blur and speed streaks, riders kept sharp |
+| `RECOMP_CAM` | `0` | `1` = the modern race camera (smoother follow, look-ahead, wider view with speed, landing shake) |
+| `RECOMP_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `critical`: how much the session log keeps (the launcher's "Log detail") |
+| `RECOMP_PERF_SLOW_FPS` | `50` | a stretch of seconds below this FPS is logged with when and where it happened |
+| `RECOMP_INK` | `0` | `1` = the Ink & Color look: richer colours and black ink outlines on the 3D world (the HUD and menus keep their look); in the Linux launcher, not yet the Windows one |
+| `RECOMP_INK_COLOR` | `100` | Ink & Color: how much richer the colours get, `0`..`100` |
+| `RECOMP_INK_SHARPEN` | `100` | Ink & Color: contrast-adaptive sharpening, `0`..`100` |
+| `RECOMP_INK_LINES` | `100` | Ink & Color: outline strength, `0`..`100` (far lines are lighter) |
+
 
 **Keyboard.** The game window must have focus. Remap keys and controller
 inputs in the launcher (**Controls...**: click a box, press the key or the
@@ -298,6 +308,20 @@ can also be edited by hand (`keys.example.ini` lists the names).
 | F12 | Mark a problem in the log | F4 | HD textures on/off |
 | F5 | Draw distance Normal / Far / Maximum | F6 | Rider shadows on/off |
 | F7 | Boost cheat on/off | F8 | Autopilot on/off |
+| F1 | Settings menu | Back + Start | Settings menu (controller) |
+
+**Settings menu (F1, or Back + Start on a controller).** The launcher's
+settings that can change while playing, on an overlay over the game:
+resolution, anti-aliasing, texture filtering, draw distance, rider shadows,
+HD textures, motion blur, CRT filter, modern camera, HUD at the screen
+edges, FPS counter, fullscreen, log detail, boost cheat and autopilot. Up /
+Down picks a line, Left / Right (or Enter / A) changes it, Esc / B or F1
+closes it; opening it during a race pauses the game. Shadow quality and
+audio output are listed too but take effect from the next start. **Save as
+launcher defaults** writes the choices to `launcher.ini`, so the launcher
+starts with them next time. Windows only for now.
+
+<img src="docs/screenshots/54-settings-menu-16x9.jpg" width="760" alt="The in-game settings menu over a paused race">
 
 F4-F6 change the setting until the game is closed, show it on screen and
 write it to the log. F12 and F4-F8 also work on Linux (without the
@@ -361,10 +385,11 @@ scripts/sync-windows.sh --game   # copy to C:\Code\Xbox for the MSVC build
 cmd.exe /c 'C:\Code\Xbox\ssx3-recomp\tools\build.bat'
 ```
 
-**Linux** (x86-64, or arm64 on Asahi). You need GCC or Clang, CMake,
+**Linux** (x86-64, or arm64 on Asahi). `scripts/linux-setup.sh <your rip folder or .iso>` does the
+steps below in one go and says which packages are missing. By hand: you need GCC or Clang, CMake,
 Ninja, SDL2, SDL2_ttf, fontconfig, the Vulkan headers, glslc, git and
 Python 3.9+ (Arch: `sdl2 sdl2_ttf fontconfig vulkan-headers shaderc cmake
-ninja`).
+ninja`; Fedora: see [docs/LINUX.md](docs/LINUX.md)).
 
 ```bash
 git clone https://github.com/koenhendriks/SSX3-recomp.git ssx3-recomp && cd ssx3-recomp

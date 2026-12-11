@@ -124,6 +124,21 @@ static void cam_init(void)
                 s_k_smooth, s_fov_deg, s_k_roll, s_k_shake);
 }
 
+/* The settings menu (settings_menu.c): on or off from the next update. */
+void ssx3_LiveCamera(int on)
+{
+    if (!s_inited)
+        cam_init();
+    s_on = on != 0;
+}
+
+int ssx3_LiveCameraOn(void)
+{
+    if (!s_inited)
+        cam_init();
+    return s_on;
+}
+
 /* Player 1's rider while the race is on, and the chase camera. */
 static uint32_t player_and_camera(uint32_t state, uint32_t *cam, int *mode)
 {

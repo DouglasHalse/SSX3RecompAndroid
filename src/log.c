@@ -78,6 +78,12 @@ static int trace_asked(void)
     return 0;
 }
 
+/* The settings menu: a new threshold from now on. */
+void log_set_level(int level)
+{
+    s_level = level;
+}
+
 int log_level(void)
 {
     if (s_level < 0)
@@ -190,6 +196,8 @@ static volatile int s_pump_waiting, s_pump_reads;
 #endif
 
 static const struct { const char *tag; int level; } k_tags[] = {
+    /* only with RECOMP_FRAME_STATS (opt-in): kept at a player's level */
+    {"[FRAMES]", LOG_INFO}, {"[GLASS]", LOG_INFO}, {"[HOLDSTACK]", LOG_INFO},
     /* C9: the always-on diagnostics; opt-in traces stay DEBUG (the default
      * for any [TAG] line) */
     {"[NV2A-WARN]", LOG_WARN}, {"[APU-WARN]", LOG_WARN}, {"[ABI]", LOG_WARN},
@@ -252,7 +260,33 @@ static void out(const char *p, size_t n)
     }
 #elif defined(_WIN32)
     DWORD w;
-    WriteFile(s_pump_out, p, (DWORD)n, &w, NULL);
+    {
+        /* RECOMP_LOG_WRITE_STATS=1: the slowest file write, said every 5 s
+         * (a stalled write fills the pipe and every thread that logs waits) */
+        static int stats = -1;
+        static LARGE_INTEGER f, last_say;
+        static double worst;
+        LARGE_INTEGER a, b;
+        if (stats < 0) {
+            stats = getenv("RECOMP_LOG_WRITE_STATS") != NULL;
+            QueryPerformanceFrequency(&f);
+        }
+        if (stats) QueryPerformanceCounter(&a);
+        WriteFile(s_pump_out, p, (DWORD)n, &w, NULL);
+        if (stats) {
+            double ms;
+            QueryPerformanceCounter(&b);
+            ms = (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)f.QuadPart;
+            if (ms > worst) worst = ms;
+            if ((double)(b.QuadPart - last_say.QuadPart) / (double)f.QuadPart >= 5.0) {
+                char line[96];
+                int k = snprintf(line, sizeof line, "[LOGPUMP] slowest log file write in 5 s: %.1f ms\r\n", worst);
+                last_say = b;
+                worst = 0;
+                WriteFile(s_pump_out, line, (DWORD)k, &w, NULL);
+            }
+        }
+    }
 #else
     while (n) {
         ssize_t w = write(s_pump_out, p, n);
@@ -270,22 +304,57 @@ static void out(const char *p, size_t n)
 #define EOL "\n"
 #endif
 
+/* The flight-recorder ring is written by the pump thread and flushed by
+ * whichever thread logs an ERROR, with nothing between them. The flush freed
+ * every slot and reset the head while the pump was storing the next line, so a
+ * slot was freed twice and scudo aborted the run with "invalid chunk state
+ * when deallocating". */
+static volatile int s_ring_lock;
+
+static void ring_acquire(void)
+{
+    while (__atomic_exchange_n(&s_ring_lock, 1, __ATOMIC_ACQUIRE))
+        ;
+}
+
+static void ring_release(void)
+{
+    __atomic_store_n(&s_ring_lock, 0, __ATOMIC_RELEASE);
+}
+
 static void ring_flush(void)
 {
     static const char hd[] = "----- flight recorder: the lines below the log level before this -----" EOL;
     static const char tl[] = "----- end of the flight recorder -----" EOL;
-    int i;
-    if (!s_ring_n)
+    char *taken[LOG_RING];
+    int n, head, i;
+
+    ring_acquire();
+    n = s_ring_n;
+    head = s_ring_head;
+    for (i = 0; i < LOG_RING; i++) {
+        taken[i] = s_ring[i];
+        s_ring[i] = NULL;
+    }
+    s_ring_head = s_ring_n = 0;
+    ring_release();
+    if (!n) {
+        for (i = 0; i < LOG_RING; i++)
+            free(taken[i]);
         return;
+    }
     out(hd, sizeof hd - 1);
-    for (i = 0; i < s_ring_n; i++) {
-        char *l = s_ring[(s_ring_head + LOG_RING - s_ring_n + i) % LOG_RING];
+    for (i = 0; i < n; i++) {
+        char *l = taken[(head + LOG_RING - n + i) % LOG_RING];
+
+        if (!l)
+            continue;
         out(l, strlen(l));
         out(EOL, sizeof EOL - 1);
     }
     out(tl, sizeof tl - 1);
-    for (i = 0; i < LOG_RING; i++) { free(s_ring[i]); s_ring[i] = NULL; }
-    s_ring_head = s_ring_n = 0;
+    for (i = 0; i < LOG_RING; i++)
+        free(taken[i]);
 }
 
 static int grade(const char *l, size_t n, int *stamped)
@@ -412,10 +481,12 @@ static void pump_line(const char *l, size_t n)
         memcpy(copy, stamp, sl);
         memcpy(copy + sl, l, n);
         copy[sl + n] = 0;
+        ring_acquire();
         free(s_ring[s_ring_head]);
         s_ring[s_ring_head] = copy;
         s_ring_head = (s_ring_head + 1) % LOG_RING;
         if (s_ring_n < LOG_RING) s_ring_n++;
+        ring_release();
         return;
     }
     /* the same message again (the timestamp aside): counted ("upload buffer

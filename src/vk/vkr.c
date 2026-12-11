@@ -32,24 +32,19 @@
 #include <time.h>
 #endif
 
-/* Android ships the Vulkan 1.3 headers, and the NDK's libvulkan.so stub
- * exports neither the Vulkan 1.4 core push-descriptor command nor its KHR
- * alias. The layout flag has the same value under the KHR name; the command
- * itself is resolved from the device after creation (VK_KHR_push_descriptor,
- * which every driver this runs on has). */
+/* Fetched from the device: loaders before Vulkan 1.4 (Ubuntu 24.04's 1.3.275)
+ * do not export vkCmdPushDescriptorSet, and a 1.3 driver has only the KHR one.
+ * The NDK's 1.3 stub exports neither and spells the layout flag with the KHR
+ * name, so on Android the pointer is KHR-typed and the flag aliased. */
 #if defined(__ANDROID__) && !defined(VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT)
 #define VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT \
         VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR
 #define SSX3_VK_PUSH_DESC_EXT 1
-static PFN_vkCmdPushDescriptorSetKHR ssx3_push_desc;
-static void vkCmdPushDescriptorSet(VkCommandBuffer cb, VkPipelineBindPoint bp,
-                                   VkPipelineLayout lay, uint32_t set,
-                                   uint32_t n, const VkWriteDescriptorSet *w)
-{
-    if (ssx3_push_desc)
-        ssx3_push_desc(cb, bp, lay, set, n, w);
-}
+static PFN_vkCmdPushDescriptorSetKHR vkr_push_desc;
+#else
+static PFN_vkCmdPushDescriptorSet vkr_push_desc;
 #endif
+#define vkCmdPushDescriptorSet vkr_push_desc
 
 static double vkr_now_ms(void)
 {
@@ -111,6 +106,7 @@ typedef struct {
     uint8_t *rbh_map;
     int rbh_noncoherent;
     VkDeviceSize rb_bytes, rbh_bytes;   /* what the mappings actually hold */
+    uint32_t rbh_w, rbh_h;          /* its size, taken at submit */
     int busy;                       /* submitted, read-back not released yet */
     /* RECOMP_VKR_GPUPROF: a timestamp after every draw of the frame */
     VkQueryPool qp;
@@ -173,7 +169,7 @@ struct VkrContext {
     pthread_cond_t pj_cond;
     struct PipeEntry *pj_head, *pj_tail;
     int pj_started, pj_quit, pj_done;
-    struct SamplerEntry { uint32_t key; VkSampler s; } samplers[16];
+    struct SamplerEntry { uint32_t key; VkSampler s; } samplers[64];
     int nsamplers;
 
     VkrTex *white;                  /* 1x1 fallback for unbound stages */
@@ -182,6 +178,8 @@ struct VkrContext {
     uint64_t tex_bytes;
     int bc7;                        /* BC7 sampling: -1 not asked yet */
     float aniso;                    /* RECOMP_ANISO: max anisotropy, 0 = off */
+    float aniso_max;                /* the device's limit; 0 = no anisotropic filtering */
+    VkSampleCountFlags samples_ok;  /* MSAA counts colour + depth (+ stencil) allow */
     int tex_mips;                   /* RECOMP_TEX_MIPS: -1 not read yet */
     /* Lookup by key: open addressing over indices into texs (-1 empty),
      * a power of two at least twice ntexs. The linear search it replaces
@@ -300,6 +298,7 @@ struct VkrContext {
      * (vkr_scene_set). sc_in: a copy of the frame for it to read. */
     int scene;
     float sc_p[9];                  /* mblur | near mindist edge cap speed s0 s1 reach */
+    float ink_p[4];                 /* Ink & Color: colour, sharpen, lines (0..1), on */
     VkrScene cam;
     int cam_valid;
     VkDescriptorSetLayout sc_dsl;
@@ -769,7 +768,19 @@ static void scene_config(VkrContext *c)
                     c->sc_p[1 + i] = (float)atof(eq + 1);
         }
     }
-    c->scene = c->sc_p[0] > 0.0f;
+    /* RECOMP_INK=1: the Ink & Color look (specs: ssx3-mods.md), with
+     * RECOMP_INK_COLOR / _SHARPEN / _LINES at 0..100 (each 100 when unset). */
+    {
+        static const char *const ink_env[3] = {"RECOMP_INK_COLOR", "RECOMP_INK_SHARPEN", "RECOMP_INK_LINES"};
+        e = getenv("RECOMP_INK");
+        c->ink_p[3] = e && *e && *e != '0' ? 1.0f : 0.0f;
+        for (i = 0; i < 3; i++) {
+            const char *v = getenv(ink_env[i]);
+            float x = v && *v ? (float)atof(v) / 100.0f : 1.0f;
+            c->ink_p[i] = x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x;
+        }
+    }
+    c->scene = c->sc_p[0] > 0.0f || c->ink_p[3] > 0.0f;
 }
 
 /* scene.frag as a fullscreen triangle (crt.vert) into the colour target. */
@@ -840,6 +851,9 @@ static int make_scene(VkrContext *c)
     fprintf(stderr, "[VKR] scene pass on: mblur %.2f (near %.0f, mindist %.0f, edge %.2f, cap %.0f,"
             " speed %.3f from %.0f to %.0f, reach %.0f)\n", c->sc_p[0], c->sc_p[1], c->sc_p[2], c->sc_p[3],
             c->sc_p[4], c->sc_p[5], c->sc_p[6], c->sc_p[7], c->sc_p[8]);
+    if (c->ink_p[3] > 0.0f)
+        fprintf(stderr, "[VKR] Ink & Color on: colour %.0f%%, sharpen %.0f%%, lines %.0f%%\n",
+                c->ink_p[0] * 100.0f, c->ink_p[1] * 100.0f, c->ink_p[2] * 100.0f);
     return 1;
 }
 
@@ -1126,7 +1140,8 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
 
 static VkSampler get_sampler(VkrContext *c, uint32_t au, uint32_t av, int linear)
 {
-    uint32_t key = (au & 7) | (av & 7) << 3 | (uint32_t)(linear != 0) << 6;
+    uint32_t key = (au & 7) | (av & 7) << 3 | (uint32_t)(linear != 0) << 6
+                 | (uint32_t)(linear && c->aniso > 1.0f ? c->aniso : 0.0f) << 8;
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     VkSamplerAddressMode m[2];
     uint32_t a[2] = {au, av}, k;
@@ -1135,7 +1150,7 @@ static VkSampler get_sampler(VkrContext *c, uint32_t au, uint32_t av, int linear
     for (i = 0; i < c->nsamplers; i++)
         if (c->samplers[i].key == key)
             return c->samplers[i].s;
-    if (c->nsamplers == 16)
+    if (c->nsamplers == 64)
         return c->samplers[0].s;
     for (k = 0; k < 2; k++)
         switch (a[k]) {
@@ -1184,6 +1199,8 @@ VkrContext *vkr_create(void)
     VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     void *map;
     int f;
+    uint32_t dev_api;
+    const char *push_ext = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
 
     if (!c) return NULL;
     c->bc7 = -1;
@@ -1227,18 +1244,27 @@ VkrContext *vkr_create(void)
         const char *e = getenv("RECOMP_VK_LEGACY");
 
         vkGetPhysicalDeviceProperties(c->phys, &p);
+        dev_api = p.apiVersion;
         fq.pNext = &have;
         vkGetPhysicalDeviceFeatures2(c->phys, &fq);
         c->legacy = !(p.apiVersion >= VK_API_VERSION_1_3
                       && have.dynamicRendering && have.synchronization2);
         if (e && *e)
             c->legacy = *e != '0';
-        fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u.%u, vendor %04X)%s%s\n",
-                p.deviceName, VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion),
-                VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
-                VK_VERSION_PATCH(p.driverVersion), p.vendorID,
-                c->legacy ? ", render pass path" : ", dynamic rendering",
-                (e && *e) ? " (RECOMP_VK_LEGACY)" : "");
+        /* NVIDIA packs the driver version 10.8.8.6 bits, others like Vulkan */
+        if (p.vendorID == 0x10DE)
+            fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u)%s%s\n", p.deviceName,
+                    VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion),
+                    p.driverVersion >> 22, (p.driverVersion >> 14) & 0xFF,
+                    c->legacy ? ", render pass path" : ", dynamic rendering",
+                    (e && *e) ? " (RECOMP_VK_LEGACY)" : "");
+        else
+            fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u.%u, vendor %04X)%s%s\n",
+                    p.deviceName, VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion),
+                    VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
+                    VK_VERSION_PATCH(p.driverVersion), p.vendorID,
+                    c->legacy ? ", render pass path" : ", dynamic rendering",
+                    (e && *e) ? " (RECOMP_VK_LEGACY)" : "");
         snprintf(c->apiver, sizeof c->apiver, "%u.%u", VK_VERSION_MAJOR(p.apiVersion),
                  VK_VERSION_MINOR(p.apiVersion));
         snprintf(c->devname, sizeof c->devname, "%s", p.deviceName);
@@ -1289,11 +1315,14 @@ VkrContext *vkr_create(void)
              * grazing angles, where plain filtering blurs a few metres ahead. */
             const char *e = getenv("RECOMP_ANISO");
             float want = e && *e ? (float)atof(e) : 16.0f;
-            if (pf.samplerAnisotropy && want > 1.0f) {
+            if (pf.samplerAnisotropy) {
+                /* enabled whatever was asked: the settings menu may turn it on */
                 en.samplerAnisotropy = VK_TRUE;
+                c->aniso_max = pp.limits.maxSamplerAnisotropy;
+            }
+            if (pf.samplerAnisotropy && want > 1.0f)
                 c->aniso = want < pp.limits.maxSamplerAnisotropy ? want
                                                                  : pp.limits.maxSamplerAnisotropy;
-            }
             fprintf(stderr, "[VKR] anisotropic filtering %s (%.0fx)\n",
                     c->aniso > 1.0f ? "on" : "off", c->aniso > 1.0f ? c->aniso : 1.0f);
         }
@@ -1338,21 +1367,43 @@ VkrContext *vkr_create(void)
         s_both_ext[2] = NULL;
     }
 #ifdef SSX3_VK_PUSH_DESC_EXT
-    /* Push descriptors through VK_KHR_push_descriptor (Android). */
+    /* Android ships Vulkan 1.3 headers, so push descriptors come from the
+     * extension on either path. */
     di.enabledExtensionCount   = c->legacy ? 2u : 1u;
     di.ppEnabledExtensionNames = c->legacy ? s_both_ext : s_push_ext;
-#else
-    f14.pushDescriptor = VK_TRUE;
-    f13.pNext = &f14;
-    (void)s_both_ext;
-#endif
     di.pNext = &f13; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi;
     if (vkCreateDevice(c->phys, &di, NULL, &c->dev) != VK_SUCCESS) goto fail;
-#ifdef SSX3_VK_PUSH_DESC_EXT
-    ssx3_push_desc = (PFN_vkCmdPushDescriptorSetKHR)
+    vkr_push_desc = (PFN_vkCmdPushDescriptorSetKHR)
         vkGetDeviceProcAddr(c->dev, "vkCmdPushDescriptorSetKHR");
-    if (!ssx3_push_desc) {
+    if (!vkr_push_desc) {
         fprintf(stderr, "[VKR] VK_KHR_push_descriptor is not available\n");
+        goto fail;
+    }
+#else
+    if (VK_API_VERSION_MINOR(dev_api) >= 4 || VK_API_VERSION_MAJOR(dev_api) > 1) {
+        f14.pushDescriptor = VK_TRUE;
+        f13.pNext = &f14;
+    } else {
+        VkExtensionProperties ext[512];
+        uint32_t ne = 512, k;
+
+        if (vkEnumerateDeviceExtensionProperties(c->phys, NULL, &ne, ext) < 0) ne = 0;
+        for (k = 0; k < ne && strcmp(ext[k].extensionName, push_ext); k++)
+            ;
+        if (k == ne) {
+            fprintf(stderr, "[VKR] the driver has Vulkan %u.%u without %s: needs Vulkan 1.4 or that extension\n",
+                    VK_API_VERSION_MAJOR(dev_api), VK_API_VERSION_MINOR(dev_api), push_ext);
+            goto fail;
+        }
+        di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = &push_ext;
+    }
+    di.pNext = &f13; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi;
+    if (vkCreateDevice(c->phys, &di, NULL, &c->dev) != VK_SUCCESS) goto fail;
+    vkr_push_desc = (PFN_vkCmdPushDescriptorSet)vkGetDeviceProcAddr(c->dev, "vkCmdPushDescriptorSet");
+    if (!vkr_push_desc)
+        vkr_push_desc = (PFN_vkCmdPushDescriptorSet)vkGetDeviceProcAddr(c->dev, "vkCmdPushDescriptorSetKHR");
+    if (!vkr_push_desc) {
+        fprintf(stderr, "[VKR] the driver has no push descriptors (Vulkan 1.4 or VK_KHR_push_descriptor)\n");
         goto fail;
     }
 #endif
@@ -1426,6 +1477,7 @@ VkrContext *vkr_create(void)
         ok = pp.limits.framebufferColorSampleCounts & pp.limits.framebufferDepthSampleCounts
            & (c->has_stencil ? pp.limits.framebufferStencilSampleCounts : ~0u);
         c->samples = VK_SAMPLE_COUNT_1_BIT;
+        c->samples_ok = ok;
         for (int n = 8; n > 1; n >>= 1)
             if (want >= n && (ok & (VkSampleCountFlags)n)) {
                 c->samples = (VkSampleCountFlagBits)n;
@@ -1686,6 +1738,16 @@ static int flush_wait(VkrContext *c)
     c->up_full_said = 0;
     c->upload_serial++;
     return 1;
+}
+
+/* Room for bytes more in the upload buffer, submitting what is recorded to
+ * empty it when not: a texture pack's large textures at a race start filled
+ * it, and the draws after them were dropped. */
+static int buf_room(VkrContext *c, size_t bytes)
+{
+    if (((c->buf_used + 255) & ~255u) + bytes <= VKR_BUF_BYTES)
+        return 1;
+    return bytes + 256 <= VKR_BUF_BYTES && flush_wait(c) && !c->buf_used;
 }
 
 void vkr_offscreen_done(VkrContext *c);
@@ -2357,9 +2419,10 @@ static void tex_index_add(VkrContext *c, VkrTex *t)
 int vkr_tex_update(VkrContext *c, VkrTex *t, uint64_t key, const uint32_t *pixels)
 {
     VkBufferImageCopy cp = {0};
-    uint32_t off = (c->buf_used + 15) & ~15u, bytes = t->w * t->h * 4;
-    if (off + bytes > VKR_BUF_BYTES || !begin_cmd(c))
+    uint32_t off, bytes = t->w * t->h * 4;
+    if (!buf_room(c, bytes) || !begin_cmd(c))
         return 0;
+    off = (c->buf_used + 15) & ~15u;
     end_pass(c);
     memcpy(c->buf_map + off, pixels, bytes);
     c->up_tex += off + bytes - c->buf_used;
@@ -2407,10 +2470,11 @@ VkrTex *vkr_tex_create_ex(VkrContext *c, uint64_t key, uint32_t w, uint32_t h,
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     VkBufferImageCopy cp = {0};
-    uint32_t off = (c->buf_used + 15) & ~15u, bytes = w * h * 4;
+    uint32_t off, bytes = w * h * 4;
     int m;
 
-    if (!t || !w || !h || off + bytes > VKR_BUF_BYTES) { free(t); return NULL; }
+    if (!t || !w || !h || !buf_room(c, bytes)) { free(t); return NULL; }
+    off = (c->buf_used + 15) & ~15u;
     if (c->tex_mips < 0) {
         const char *e = getenv("RECOMP_TEX_MIPS");
         c->tex_mips = !(e && *e == '0');
@@ -2520,12 +2584,16 @@ VkrTex *vkr_tex_create_bc7(VkrContext *c, uint64_t key, uint32_t w, uint32_t h,
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     VkBufferImageCopy cp[16];
-    uint32_t off = (c->buf_used + 15) & ~15u, l, lw, lh;
+    uint32_t off, l, lw, lh;
     size_t pos = 0;
     int m;
 
-    if (!vkr_has_bc7(c) || !w || !h || !mips || mips > 16 || off + size > VKR_BUF_BYTES - VKR_DRAW_RESERVE)
+    /* HD replacements keep VKR_DRAW_RESERVE free for the frame's draws and
+     * wait for the next frame when they do not fit (no mid-frame submit). */
+    if (!vkr_has_bc7(c) || !w || !h || !mips || mips > 16
+        || ((c->buf_used + 15) & ~15u) + size > VKR_BUF_BYTES - VKR_DRAW_RESERVE)
         return NULL;
+    off = (c->buf_used + 15) & ~15u;
     for (l = 0, lw = w, lh = h; l < mips; l++) {       /* the levels fit in data */
         pos += (size_t)((lw + 3) / 4) * ((lh + 3) / 4) * 16;
         lw = lw > 1 ? lw / 2 : 1; lh = lh > 1 ? lh / 2 : 1;
@@ -2631,6 +2699,7 @@ int vkr_draw(VkrContext *c, const VkrVertex *v, uint32_t nverts,
         c->white = vkr_tex_create(c, 0x77686974ull, 1, 1, &white);
         if (!c->white) return 0;
     }
+    buf_room(c, (size_t)nverts * sizeof *v + (size_t)nidx * 4 + sizeof st->u + 512);
     if (!begin_cmd(c)) return 0;
     begin_pass(c);
     vb = (c->buf_used + 15) & ~15u;
@@ -2727,6 +2796,7 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
         c->white = vkr_tex_create(c, 0x77686974ull, 1, 1, &white);
         if (!c->white) return 0;
     }
+    buf_room(c, (size_t)in_bytes + (size_t)nidx * 4 + prog_bytes + sizeof c->vsh_consts + sizeof st->u + 512);
     if (!begin_cmd(c)) return 0;
     begin_pass(c);
     if (c->vsh_serial != c->upload_serial) {
@@ -2850,6 +2920,78 @@ void vkr_set_aspect(VkrContext *c, float aspect)
     }
 }
 
+/* ---- settings changed while running (the in-game settings menu) ----------
+ * Called on the render thread between frames; a 1 return means the target
+ * has to be rebuilt (vkr_set_target) before the next draw. */
+
+/* Internal resolution as a frame height (480 = the guest's own). */
+int vkr_live_height(VkrContext *c, uint32_t height)
+{
+    float s = height >= 240 ? (float)height / 480.0f : 1.0f, f;
+    if (s < 1.0f) s = 1.0f;
+    if (s > 8.0f) s = 8.0f;
+    if (s == c->scale)
+        return 0;
+    f = c->scale > 0.0f ? c->scale_x / c->scale : 1.0f;   /* the widescreen factor stays */
+    c->scale = s;
+    c->scale_x = s * f;
+    fprintf(stderr, "[VKR] live: internal resolution x%.2f (%u lines)\n", s, (unsigned)(480.0f * s));
+    return 1;
+}
+
+/* MSAA 0/1 (off), 2, 4 or 8, at most what the device allows. */
+int vkr_live_msaa(VkrContext *c, int n)
+{
+    VkSampleCountFlagBits want = VK_SAMPLE_COUNT_1_BIT;
+    for (int k = 8; k > 1; k >>= 1)
+        if (n >= k && (c->samples_ok & (VkSampleCountFlags)k)) {
+            want = (VkSampleCountFlagBits)k;
+            break;
+        }
+    if (want == c->samples)
+        return 0;
+    c->samples = want;                  /* pipelines are keyed by it */
+    fprintf(stderr, "[VKR] live: MSAA %ux\n", (unsigned)want);
+    return 1;
+}
+
+/* Anisotropic filtering, 0/1 = off; new samplers from the next draw. */
+void vkr_live_aniso(VkrContext *c, float v)
+{
+    float a = v > 1.0f && c->aniso_max > 1.0f ? (v < c->aniso_max ? v : c->aniso_max) : 0.0f;
+    if (a != c->aniso) {
+        c->aniso = a;
+        fprintf(stderr, "[VKR] live: anisotropic filtering %s (%.0fx)\n", a > 1.0f ? "on" : "off",
+                a > 1.0f ? a : 1.0f);
+    }
+}
+
+/* Motion blur strength, 0 = off. The pass is built the first time. */
+int vkr_live_mblur(VkrContext *c, float strength)
+{
+    int was = c->scene;
+    if (strength > 0.0f && !c->sc_pipe && !make_scene(c))
+        return 0;
+    c->sc_p[0] = strength;
+    /* the scene pass also carries Ink & Color (RECOMP_INK) */
+    c->scene = (strength > 0.0f || c->ink_p[3] > 0.0f) && c->sc_pipe;
+    c->tags = c->scene && c->dual_src;
+    fprintf(stderr, "[VKR] live: motion blur %s\n", strength > 0.0f ? "on" : "off");
+    return c->scene != was;             /* its image comes with the target */
+}
+
+/* The CRT shader on or off. Built the first time. */
+int vkr_live_crt(VkrContext *c, int on)
+{
+    if (on && !c->crt_pipe && !make_crt(c))
+        return 0;
+    if ((on != 0) == (c->crt != 0))
+        return 0;
+    c->crt = on != 0;
+    fprintf(stderr, "[VKR] live: CRT %s\n", c->crt ? "on" : "off");
+    return 1;
+}
+
 uint32_t vkr_width(const VkrContext *c) { return c->w; }
 uint32_t vkr_height(const VkrContext *c) { return c->h; }
 
@@ -2955,10 +3097,11 @@ static void scene_pass(VkrContext *c)
 
     VkViewport vp = {0, 0, (float)c->sw, (float)c->sh, 0.0f, 1.0f};
     VkRect2D sc = {{0, 0}, {c->sw, c->sh}};
-    float u[68];
-    uint32_t off = (c->buf_used + 255) & ~255u, k;
-    if (off + sizeof u > VKR_BUF_BYTES)
+    float u[72];
+    uint32_t off, k;
+    if (!buf_room(c, sizeof u) || !begin_cmd(c))
         return;
+    off = (c->buf_used + 255) & ~255u;
     memcpy(u, c->cam.inv_m, 64);
     memcpy(u + 16, c->cam.prev_m, 64);
     u[32] = c->sc_p[0]; u[33] = c->sc_p[1]; u[34] = c->sc_p[2]; u[35] = c->tags ? 1.0f : 0.0f;
@@ -2978,6 +3121,7 @@ static void scene_pass(VkrContext *c)
         u[52 + 2 * k] = c->cam.rider_v[k][0];
         u[53 + 2 * k] = c->cam.rider_v[k][1];
     }
+    memcpy(u + 68, c->ink_p, sizeof c->ink_p);
     memcpy(c->buf_map + off, u, sizeof u);
     c->buf_used = off + (uint32_t)sizeof u;
 
@@ -3068,6 +3212,10 @@ int vkr_flip_submit(VkrContext *c)
     int slot = c->cur;
     VkImage frame;                       /* the finished, single-sample image */
     vkr_offscreen_done(c);               /* the frame is the main target's */
+    /* The flip thread reads the slot later, when c->sw/sh may be a render-to-texture
+     * target's (a 512x512 shadow map): keep the frame's own size with it. */
+    c->fr[slot].rbh_w = c->sw;
+    c->fr[slot].rbh_h = c->sh;
     if (!begin_cmd(c)) return -1;
     frame = c->resolved ? c->resolved : c->color;
     if (c->squeeze_all > 0.5f) {
@@ -3217,7 +3365,7 @@ const uint8_t *vkr_frame_pixels_full(VkrContext *c, int slot, uint32_t *w, uint3
         mr.memory = c->fr[slot].rbh_mem; mr.offset = 0; mr.size = VK_WHOLE_SIZE;
         vkInvalidateMappedMemoryRanges(c->dev, 1, &mr);
     }
-    *w = c->main.sw; *h = c->main.sh;
+    *w = c->fr[slot].rbh_w; *h = c->fr[slot].rbh_h;
     return c->fr[slot].rbh_map;
 }
 

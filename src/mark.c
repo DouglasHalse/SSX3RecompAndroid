@@ -173,6 +173,10 @@ static DWORD WINAPI mark_thread(LPVOID unused)
         {
             extern void ssx3_LiveKeysPoll(void);    /* live.c: F4 / F5 / F6 */
             ssx3_LiveKeysPoll();
+            {
+                extern void ssx3_SettingsMenuPoll(void);   /* settings_menu.c: F1 */
+                ssx3_SettingsMenuPoll();
+            }
         }
         if (!keyboard_seen) {
             int vk;

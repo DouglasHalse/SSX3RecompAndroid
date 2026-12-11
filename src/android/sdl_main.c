@@ -100,13 +100,13 @@ static void setenv_def(const char *k, const char *v)
 /* Optional knobs without a rebuild: <root>/recomp.cfg, one KEY=VALUE per line,
  * '#' starts a comment. Real environment variables win, and the values are
  * applied before the port reads them (they are read from ssx3_main onwards). */
-static void load_env_file(const char *root)
+static void load_env_file_named(const char *root, const char *name)
 {
     char path[1200], line[512];
     FILE *f;
     int n = 0;
 
-    snprintf(path, sizeof path, "%s/recomp.cfg", root);
+    snprintf(path, sizeof path, "%s/%s", root, name);
     f = fopen(path, "r");
     if (!f)
         return;
@@ -136,6 +136,16 @@ static void load_env_file(const char *root)
     fclose(f);
     if (n)
         fprintf(stderr, "[ANDROID] %d setting(s) from %s\n", n, path);
+}
+
+/* recomp.cfg is rewritten by the settings screen, so experiments live in
+ * env.cfg beside it, which nothing else writes. Android 11 refuses adb a write
+ * into the app's own directory, so a copy in Download is read as well. */
+static void load_env_file(const char *root)
+{
+    load_env_file_named(root, "recomp.cfg");
+    load_env_file_named(root, "env.cfg");
+    load_env_file_named("/sdcard/Download", "ssx3-env.cfg");
 }
 
 /* stdout/stderr go through a pipe that a thread copies into logcat, so a
@@ -214,6 +224,15 @@ int main(int argc, char **argv)
     setenv("TMPDIR", root, 1);
 
     load_env_file(root);
+    /* The port writes its own log file: stderr is a pipe nobody drains on
+     * Android, and a run that fills it stops where it stands. The crash report
+     * and the trace files are written beside it. */
+    {
+        char elog[1200];
+
+        snprintf(elog, sizeof elog, "%s/stderr.log", root);
+        setenv_def("RECOMP_STDERR_LOG", elog);
+    }
     ssx3_SettingsLoad();
 
     /* Display: the window is the phone's screen; render internally at a

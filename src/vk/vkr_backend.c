@@ -18,10 +18,11 @@
 #define F_OK 0
 #else
 #include <unistd.h>
+#include "platform/win32_compat.h"   /* LONG, InterlockedExchange */
 #endif
 
 /* RECOMP_VKR_STATS=1: where the backend's time goes, once a second. */
-static double s_t[6];            /* draw total, lookup+hash, decode+upload, vkr_draw, flip */
+static double s_t[8];            /* draw total, lookup+hash, decode+upload, vkr_draw, flip, -, decode, create */
 static unsigned s_n[3];          /* draws, texture creates, flips */
 static int s_stats = -1;
 
@@ -49,8 +50,8 @@ static void stats_tick(void)
     if (t - last < 1000.0)
         return;
     fprintf(stderr, "[VKRSTAT] draws %u tex-creates %u flips %u | ms/s: draw-total %.0f lookup+hash %.0f"
-            " decode+upload %.0f vkr_draw %.0f flip %.0f\n", s_n[0], s_n[1], s_n[2],
-            s_t[0], s_t[1], s_t[2], s_t[3], s_t[4]);
+            " decode+upload %.0f (decode %.0f, hd+create %.0f) vkr_draw %.0f flip %.0f\n", s_n[0], s_n[1], s_n[2],
+            s_t[0], s_t[1], s_t[2], s_t[6], s_t[7], s_t[3], s_t[4]);
     memset(s_t, 0, sizeof s_t); memset(s_n, 0, sizeof s_n);
     last = t;
 }
@@ -705,7 +706,11 @@ static void bind_textures(VkrDrawState *st)
             uint32_t *px = (uint32_t *)malloc((size_t)ti.width * rows * 4);
             int rt = is_rt(ti.offset), j;
             uint64_t key = ti.hash;
-            if (px && nv2a_exec_tex_decode(k, px)) {
+            double td0 = s_stats ? now_ms() : 0;
+            int decoded = px && nv2a_exec_tex_decode(k, px);
+            if (s_stats) s_t[6] += now_ms() - td0;
+            if (decoded) {
+                double tc0 = s_stats ? now_ms() : 0;
                 /* A render target redrawn every frame: one texture per
                  * address, updated in place, not a new one per frame. */
                 VkrTex *old = NULL;
@@ -715,7 +720,7 @@ static void bind_textures(VkrDrawState *st)
                      * key nothing looks up, so the next frame tries again. */
                     uint64_t pk = hdtex_key(px, ti.width, ti.height);
                     int r;
-                    hdtex_dump(pk, px, ti.width, ti.height, ti.format);
+                    hdtex_dump(pk, ti.offset, now_ms(), px, ti.width, ti.height, ti.format);
                     r = hdtex_get(s_vk, pk, ti.hash, &tex);
                     if (r < 0)
                         key = ti.hash ^ 0x8000000000000000ull;
@@ -739,6 +744,7 @@ static void bind_textures(VkrDrawState *st)
                         s_nrt_tex++;
                     }
                 }
+                if (s_stats) s_t[7] += now_ms() - tc0;
             }
             free(px);
             if (s_stats) { s_t[2] += now_ms() - t1; s_n[1]++; }
@@ -1061,21 +1067,41 @@ static HudGroup s_hud_groups[HUD_MAX_BOXES];   /* last frame's elements */
 static int      s_hud_ngroups;
 static int      s_hud_trace = -1, s_hud_trace_frame, s_hud_order;
 static int      s_hud_menu;                    /* a menu was up this frame */
+/* Menu or not, decided once per frame at the flip before it (be_flip), not
+ * per draw. This runs on the GPU executor, frames behind the game, and read
+ * the game's screen state live: a menu opening mid-frame, or a screen's
+ * state word read while the game changed it (briefing 4 -> 5), split one
+ * frame into half menu layout, half HUD layout -- a flicker as the briefing
+ * and the end-of-race menus came up. Held HUD_MENU_HOLD frames after the
+ * menu was last seen, so its closing frames (still in flight) and a stray
+ * read keep the middle. -1: not decided yet (the first frame). */
+#define HUD_MENU_HOLD 30
+static int      s_hud_frame_menu = -1, s_hud_menu_hold;
 static double   s_hud_trace_t;
 
 /* The layout runs in widescreen in game; with a menu up its pieces are still
  * recorded (so the first frame after the menu closes knows its elements) but
  * nothing moves. */
+static volatile int s_hud_edges = -1;   /* RECOMP_HUD_EDGES; the settings menu */
+
+static unsigned s_hud_gen;      /* the settings generation s_hud_edges was read at */
+
+static int hud_edges_setting(void)
+{
+    if (s_hud_edges < 0 || s_hud_gen != ssx3_SettingsGeneration()) {
+        const char *e = getenv("RECOMP_HUD_EDGES");
+        s_hud_edges = !(e && *e == '0');
+        s_hud_gen = ssx3_SettingsGeneration();
+    }
+    return s_hud_edges;
+}
+
+void ssx3_LiveHudEdges(int on) { s_hud_edges = on != 0; s_hud_gen = ssx3_SettingsGeneration(); }
+int ssx3_LiveHudEdgesOn(void) { return hud_edges_setting(); }
+
 static int hud_edges_on(void)
 {
-    static int on = -1;
-    static unsigned gen;
-    if (on < 0 || gen != ssx3_SettingsGeneration()) {
-        const char *e = getenv("RECOMP_HUD_EDGES");
-        on = !(e && *e == '0');
-        gen = ssx3_SettingsGeneration();
-    }
-    return on && ssx3_WidescreenNow();
+    return hud_edges_setting() && ssx3_WidescreenNow();
 }
 
 static int hud_near(const HudBox *a, const HudBox *b, float dx)
@@ -1302,7 +1328,7 @@ static float hud_shift(const Nv2aVshOutput *v, uint32_t n)
     int g, menu;
     if (!n || !hud_edges_on())
         return 0.0f;
-    menu = ssx3_InGameMenuUp();
+    menu = s_hud_frame_menu >= 0 ? s_hud_frame_menu : ssx3_InGameMenuUp();
     s_hud_menu |= menu;
     for (i = 0; i < n; i++) {
         if (v[i].pos[3] != 1.0f)
@@ -1919,6 +1945,35 @@ int ssx3_LiveShadowsOn(void)
     return !s_no_shadows;
 }
 
+/* The in-game settings menu (src/settings_menu.c): render settings, handed
+ * over here from its thread and applied on the render thread at the next
+ * flip (live_apply), where the target may be rebuilt. -1 = no change. */
+static volatile LONG s_live_pending;
+static volatile LONG s_live_val[5] = {-1, -1, -1, -1, -1};   /* height, msaa, aniso, mblur x100, crt */
+
+void ssx3_LiveRender(int what, int value)
+{
+    if (what < 0 || what >= 5)
+        return;
+    InterlockedExchange(&s_live_val[what], value);
+    InterlockedExchange(&s_live_pending, 1);
+}
+
+static void live_apply(void)
+{
+    LONG v;
+    int rebuild = 0;
+    if (!s_vk || !InterlockedExchange(&s_live_pending, 0))
+        return;
+    if ((v = InterlockedExchange(&s_live_val[0], -1)) >= 0) rebuild |= vkr_live_height(s_vk, (uint32_t)v);
+    if ((v = InterlockedExchange(&s_live_val[1], -1)) >= 0) rebuild |= vkr_live_msaa(s_vk, (int)v);
+    if ((v = InterlockedExchange(&s_live_val[2], -1)) >= 0) vkr_live_aniso(s_vk, (float)v);
+    if ((v = InterlockedExchange(&s_live_val[3], -1)) >= 0) rebuild |= vkr_live_mblur(s_vk, (float)v / 100.0f);
+    if ((v = InterlockedExchange(&s_live_val[4], -1)) >= 0) rebuild |= vkr_live_crt(s_vk, (int)v);
+    if (rebuild && s_w && !vkr_set_target(s_vk, s_w, s_h, (float)s_zmax))
+        s_w = s_h = 0;      /* rebuilt at the next draw */
+}
+
 /* for the player mark's state line: 0 without a renderer */
 int ssx3_RenderInfo(uint32_t *w, uint32_t *h, uint32_t *msaa, uint64_t *tex_bytes)
 {
@@ -2377,6 +2432,11 @@ static void be_flip(const Nv2aTarget *t)
     if (s_hud_trace < 0)
         s_hud_trace = getenv("RECOMP_HUD_TRACE") ? atoi(getenv("RECOMP_HUD_TRACE")) : 0;
     hud_build_groups();                 /* this frame's elements, for the next */
+    if (ssx3_InGameMenuUp())
+        s_hud_menu_hold = HUD_MENU_HOLD;
+    else if (s_hud_menu_hold > 0)
+        s_hud_menu_hold--;
+    s_hud_frame_menu = s_hud_menu_hold > 0;
     s_spike_frame++;
     s_hud_order = 0;
     if (s_hud_trace_frame)
@@ -2465,6 +2525,7 @@ static void be_flip(const Nv2aTarget *t)
     s_cam.valid = 0;
     s_scene_sent = s_scene_ran = 0;
     follow_window();
+    live_apply();
 }
 
 static const Nv2aExecBackend s_backend = {be_draw, be_clear, be_flip, be_draw_vsh};

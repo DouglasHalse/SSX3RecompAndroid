@@ -26,6 +26,7 @@
 #endif
 #include <SDL.h>
 #include <SDL_ttf.h>
+#include "mods_list.h"
 #include <fontconfig/fontconfig.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -86,6 +87,13 @@ static const Choice k_shadows[] = {
     {"Original (128x128)", "1"},
     {"High (512x512)", "4"},
     {"Ultra (1024x1024)", "8"},
+};
+static const Choice k_pct[] = {
+    {"Off (0 %)", "0"},
+    {"25 %", "25"},
+    {"50 %", "50"},
+    {"75 %", "75"},
+    {"100 %", "100"},
 };
 static const Choice k_msaa[] = {
     {"Off", "0"},
@@ -182,6 +190,7 @@ static void ini_save(void)
 static char s_path[PATH_MAX];
 static int s_res, s_aspect, s_msaa, s_aniso, s_drawdist, s_shadows;
 static int s_crt, s_hdtex, s_hudedges, s_skipintro, s_fastboot, s_debugmenu, s_moneycheat;
+static int s_ink, s_ink_color = 4, s_ink_sharpen = 4, s_ink_lines = 4;   /* Ink & Color; k_pct indices */
 static int s_loglevel = 2;
 static int s_game_ok;
 static char s_status[512];
@@ -305,6 +314,10 @@ static void load_settings(void)
     s_fastboot = ini_int("fast_boot", 1);
     s_debugmenu = ini_int("debug_menu", 0);
     s_moneycheat = ini_int("money_cheat", 0);
+    s_ink = ini_int("ink", 0);
+    s_ink_color = ini_int("ink_color", 4);
+    s_ink_sharpen = ini_int("ink_sharpen", 4);
+    s_ink_lines = ini_int("ink_lines", 4);
     s_loglevel = ini_int("log_level", 2);
     update_status();
 }
@@ -325,6 +338,10 @@ static void save_settings(void)
     ini_set_int("fast_boot", s_fastboot);
     ini_set_int("debug_menu", s_debugmenu);
     ini_set_int("money_cheat", s_moneycheat);
+    ini_set_int("ink", s_ink);
+    ini_set_int("ink_color", s_ink_color);
+    ini_set_int("ink_sharpen", s_ink_sharpen);
+    ini_set_int("ink_lines", s_ink_lines);
     ini_set_int("log_level", s_loglevel);
     ini_save();
 }
@@ -545,6 +562,60 @@ static void message(const char *text)
 
 /* Replaces the launcher with the game, which inherits its settings through
  * the environment. Returns only on failure. */
+/* The game's working directory holds hd-textures/, mods/ and keys.ini: the
+ * launcher's folder in a release, its parent in the source tree (build-linux/). */
+static void game_cwd(char *out, size_t n)
+{
+    char here[PATH_MAX + 16], up[PATH_MAX + 32];
+    snprintf(out, n, "%s", s_dir);
+    snprintf(here, sizeof here, "%s/hd-textures", s_dir);
+    snprintf(up, sizeof up, "%s/../hd-textures", s_dir);
+    if (!dir_exists(here) && dir_exists(up))
+        snprintf(out, n, "%s/..", s_dir);
+}
+
+/* ---- asset mods: mods/load-order.txt, read by the game (docs/MODS.md) ----- */
+
+static ModEntry s_mods[MODS_LIST_MAX];
+static int s_nmods;
+
+/* The folder the game reads: RECOMP_MODS_DIR (from the game's folder) or mods/. */
+static void mods_dir(char *out, size_t n)
+{
+    const char *e = getenv("RECOMP_MODS_DIR");
+    char cwd[PATH_MAX + 16];
+    game_cwd(cwd, sizeof cwd);
+    if (e && *e == '/')
+        snprintf(out, n, "%s", e);
+    else
+        snprintf(out, n, "%s/%s", cwd, e && *e ? e : "mods");
+}
+
+static void mods_scan(void)
+{
+    char dir[PATH_MAX + 16];
+    mods_dir(dir, sizeof dir);
+    s_nmods = mods_list_scan(dir, s_mods, MODS_LIST_MAX);
+}
+
+static void mods_save(void)
+{
+    char dir[PATH_MAX + 16];
+    mods_dir(dir, sizeof dir);
+    mods_list_save(dir, s_mods, s_nmods);
+}
+
+static void open_mods(void)
+{
+    char dir[PATH_MAX + 16];
+    mods_dir(dir, sizeof dir);
+    mkdir(dir, 0755);
+    {
+        char *argv[] = { "xdg-open", dir, NULL };
+        spawn_detached(argv);
+    }
+}
+
 static void play(void)
 {
     char exe[PATH_MAX + 16], cwd[PATH_MAX + 16], buf[64];
@@ -558,7 +629,8 @@ static void play(void)
         return;
     }
     save_settings();
-    have_dm = SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(s_win), &dm) == 0 && dm.h > 0;
+    /* --play has no window: the main display then. */
+    have_dm = SDL_GetDesktopDisplayMode(s_win ? SDL_GetWindowDisplayIndex(s_win) : 0, &dm) == 0 && dm.h > 0;
 
     env_set("RECOMP_GAME_DIR", s_path);
     env_set("RECOMP_KEYBOARD", "1");
@@ -581,6 +653,10 @@ static void play(void)
     env_set("RECOMP_CRT", s_crt ? "1" : NULL);
     env_set("RECOMP_HDTEX", s_hdtex ? NULL : "0");
     env_set("RECOMP_HUD_EDGES", s_hudedges ? NULL : "0");
+    env_set("RECOMP_INK", s_ink ? "1" : NULL);
+    env_set("RECOMP_INK_COLOR", s_ink ? pick(k_pct, N(k_pct), s_ink_color) : NULL);
+    env_set("RECOMP_INK_SHARPEN", s_ink ? pick(k_pct, N(k_pct), s_ink_sharpen) : NULL);
+    env_set("RECOMP_INK_LINES", s_ink ? pick(k_pct, N(k_pct), s_ink_lines) : NULL);
     env_set("RECOMP_SKIP_INTRO", s_skipintro ? "1" : "0");
     env_set("RECOMP_FAST_BOOT", s_fastboot ? NULL : "0");
     env_set("RECOMP_DEBUG_MENU", s_debugmenu ? "1" : NULL);
@@ -592,16 +668,8 @@ static void play(void)
         env_set("RECOMP_USB_PADS", buf);
     }
 
-    /* The working directory holds hd-textures/ and keys.ini: the launcher's
-     * folder in a release, its parent in the source tree (build-linux/). */
-    snprintf(cwd, sizeof cwd, "%s", s_dir);
-    {
-        char here[PATH_MAX + 16], up[PATH_MAX + 32];
-        snprintf(here, sizeof here, "%s/hd-textures", s_dir);
-        snprintf(up, sizeof up, "%s/../hd-textures", s_dir);
-        if (!dir_exists(here) && dir_exists(up))
-            snprintf(cwd, sizeof cwd, "%s/..", s_dir);
-    }
+    game_cwd(cwd, sizeof cwd);
+    mods_save();
 
     /* tcgetpgrp, not isatty: the guest CRT defines isatty (see log.c). */
     if (tcgetpgrp(STDERR_FILENO) == -1) {
@@ -692,7 +760,8 @@ static void frame(int x, int y, int w, int h, SDL_Color c)
 }
 
 /* Draws text with its top-left at (x, y), clipped to max_w logical pixels
- * (0 = none); wrap > 0 wraps at that width. Returns the height used. */
+ * (0 = none; > 0 keeps the end, < 0 keeps the start); wrap > 0 wraps at that
+ * width. Returns the height used. */
 static int text(TTF_Font *f, const char *s, int x, int y, SDL_Color c, int max_w, int wrap)
 {
     SDL_Surface *sf;
@@ -714,6 +783,8 @@ static int text(TTF_Font *f, const char *s, int x, int y, SDL_Color c, int max_w
         /* Too long for its box: keep the end, which is what tells two paths apart. */
         src.x = src.w - S(max_w);
         src.w = S(max_w);
+    } else if (max_w < 0 && src.w > S(-max_w)) {
+        src.w = S(-max_w);              /* a label: keep its start */
     }
     dst.x = S(x);
     dst.y = S(y);
@@ -759,7 +830,8 @@ static void check_mark(int x, int y, int size, SDL_Color c)
 /* ---- widgets: immediate mode --------------------------------------------- */
 
 enum {
-    W_NONE, W_PATH, W_RES, W_ASPECT, W_MSAA, W_ANISO, W_DRAWDIST, W_SHADOWS, W_LOGLEVEL
+    W_NONE, W_PATH, W_RES, W_ASPECT, W_MSAA, W_ANISO, W_DRAWDIST, W_SHADOWS, W_LOGLEVEL,
+    W_INK_COLOR, W_INK_SHARPEN, W_INK_LINES
 };
 
 static int s_mx = -1, s_my = -1, s_click;       /* logical mouse, one click per frame */
@@ -799,7 +871,7 @@ static void checkbox(int x, int y, int w, const char *label, int *val)
         fill(x, y + 3, 16, 16, hot ? C_HOVER : C_BG);
         frame(x, y + 3, 16, 16, C_BORDER);
     }
-    text(s_font, label, x + 24, y + (22 - font_h(s_font)) / 2, C_TEXT, 0, 0);
+    text(s_font, label, x + 24, y + (22 - font_h(s_font)) / 2, C_TEXT, -(w - 24), 0);
     if (hot && s_click)
         *val = !*val;
 }
@@ -948,7 +1020,21 @@ static int draw_form(int *want_play)
     checkbox(L, y, 440, "HD textures (Bl4ckH4nd's HD texture pack)", &s_hdtex);
     y += 24;
     checkbox(L, y, 440, "HUD at the screen edges (widescreen)", &s_hudedges);
-    y += 34;
+    y += 24;
+    checkbox(L, y, 520, "Ink & Color: richer colours and black ink outlines (3D world only)", &s_ink);
+    y += 28;
+    if (s_ink) {
+        row_label("Color", L + 24, y, RH);
+        combo(W_INK_COLOR, CX, y, CW, RH, k_pct, N(k_pct), &s_ink_color);
+        y += RH + 6;
+        row_label("Sharpen", L + 24, y, RH);
+        combo(W_INK_SHARPEN, CX, y, CW, RH, k_pct, N(k_pct), &s_ink_sharpen);
+        y += RH + 6;
+        row_label("Ink lines", L + 24, y, RH);
+        combo(W_INK_LINES, CX, y, CW, RH, k_pct, N(k_pct), &s_ink_lines);
+        y += RH + 6;
+    }
+    y += 6;
 
     heading("Game", L, y);
     y += 26;
@@ -964,6 +1050,38 @@ static int draw_form(int *want_play)
     row_label("Log detail", L, y, RH);
     combo(W_LOGLEVEL, CX, y, CW, RH, k_loglevel, N(k_loglevel), &s_loglevel);
     y += RH + 12;
+
+    heading("Asset mods", L, y);
+    y += 24;
+    if (!s_nmods) {
+        y += text(s_font, "No mods yet. A mod is a folder in mods/ that mirrors the game folder "
+                          "(data/...), and can bring a textures/ pack (docs/MODS.md).",
+                  L, y, C_DIM, 0, WIN_W - 2 * L);
+        y += 6;
+    } else {
+        y += text(s_font, "Lower in the list wins when two mods change the same file.",
+                  L, y, C_DIM, 0, WIN_W - 2 * L);
+        y += 4;
+    }
+    for (i = 0; i < s_nmods; i++, y += 26) {
+        checkbox(L, y, WIN_W - 2 * L - 130, s_mods[i].label, &s_mods[i].on);
+        if (button(WIN_W - L - 122, y, 58, 22, "Up", 0, i > 0)) {
+            ModEntry tmp = s_mods[i - 1];
+            s_mods[i - 1] = s_mods[i];
+            s_mods[i] = tmp;
+        }
+        if (button(WIN_W - L - 58, y, 58, 22, "Down", 0, i + 1 < s_nmods)) {
+            ModEntry tmp = s_mods[i + 1];
+            s_mods[i + 1] = s_mods[i];
+            s_mods[i] = tmp;
+        }
+    }
+    y += 4;
+    if (button(L, y, 150, 28, "Open mods folder", 0, 1))
+        open_mods();
+    if (button(L + 160, y, 90, 28, "Refresh", 0, 1))
+        mods_scan();
+    y += 28 + 16;
 
     heading("Controllers", L, y);
     y += 24;
@@ -1043,13 +1161,33 @@ int main(int argc, char **argv)
 {
     char *slash;
     int running = 1, height = 760;
-    (void)argc;
-
     if (!realpath("/proc/self/exe", s_dir) && !realpath(argv[0], s_dir))
         snprintf(s_dir, sizeof s_dir, ".");
     if ((slash = strrchr(s_dir, '/')) != NULL)
         *slash = 0;
     snprintf(s_ini, sizeof s_ini, "%s/launcher.ini", s_dir);
+
+    /* --play: the saved settings, straight into the game, no window -- for a
+     * desktop "Play" icon or Steam's gaming mode, where only a controller is at
+     * hand. The same steps as the Play button. */
+    if (argc > 1 && !strcmp(argv[1], "--play")) {
+        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
+            fprintf(stderr, "launcher: SDL_Init: %s\n", SDL_GetError());
+            return 1;
+        }
+        ini_load();
+        load_settings();
+        mods_scan();                    /* play() saves the mod list: read it first */
+        update_pads();
+        update_status();
+        if (!s_game_ok) {
+            fprintf(stderr, "launcher: %s\n", s_status);
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SSX 3", s_status, NULL);
+            return 1;
+        }
+        play();                         /* returns only if the game could not start */
+        return 1;
+    }
 
     if (!getenv("SDL_VIDEO_WAYLAND_WMCLASS") && !getenv("SDL_VIDEO_X11_WMCLASS")) {
         setenv("SDL_VIDEO_WAYLAND_WMCLASS", "ssx3-launcher", 1);
@@ -1083,6 +1221,7 @@ int main(int argc, char **argv)
 
     ini_load();
     load_settings();
+    mods_scan();
     update_pads();
     {
         /* Size the window to the form: one layout pass while hidden. */
