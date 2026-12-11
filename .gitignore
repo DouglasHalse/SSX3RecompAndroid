@@ -99,7 +99,7 @@ disk
 build-web/
 
 # Android builds
-build-android/
+build-android*/
 build-android-x64/
 
 # Runtime junk: the game writes its partition images into the working tree,
