@@ -104,6 +104,11 @@ set(GAME_SOURCES
 if(WIN32)
     add_executable(${PROJECT_NAME} WIN32 ${GAME_SOURCES} ${RECOMP_GEN_SOURCES})
 elseif(ANDROID)
+    # 16 KB pages: a 16 KB-page device refuses a library whose PT_LOAD
+    # alignment is 4 KB, and the NDK still links 4 KB by default. SDL2 has to
+    # be built the same way (docs/android/PAGES.md); build_apk.sh checks all
+    # three libraries and stops if one of them is not.
+    add_link_options(-Wl,-z,max-page-size=16384)
     # The recompiled guest is plain C, so it builds for arm64 unchanged. The
     # APK loads this as libmain.so: SDL2's Java activity (SDLActivity) calls
     # SDL_main in it. main.c's main() is renamed so src/android/sdl_main.c can
