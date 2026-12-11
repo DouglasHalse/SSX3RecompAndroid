@@ -47,7 +47,7 @@ newer, arm64). The first time, Android asks whether to allow installs from this 
 
 Open the app, tap **IMPORT** and pick your own SSX 3 disc image. The
 app checks that it is the PAL disc this port was built from, extracts it into its own
-storage with a progress bar (about 2.3 GB), and **Play** appears when that finishes.
+storage with a progress bar (about 2.1 GB), and **Play** appears when that finishes.
 No game data is included here, and none is downloaded.
 
 Saves from the previous release carry over: nothing in this one changes where the
