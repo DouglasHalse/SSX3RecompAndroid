@@ -10,6 +10,7 @@ Files the port writes beside the game data, in
 | `layout.log` | the windows after init: guest address, host address, permissions, range |
 | `signals.log` | one line per entry into the crash handler: signal, `si_code`, `si_addr`, `pc`, guest `esp` |
 | `crash.txt` | the report the handler writes: signal, registers, fault address, the maps line of `pc` and of the fault, backtrace |
+| `vkr_pipe_<vendor>_<device>_<driver>_v1.bin` | the driver's pipeline cache for this device and driver. Safe to delete; it rebuilds over the first few minutes |
 
 `signals.log` exists because the report is written once and the signal is
 re-raised: by then the thread can be anywhere, so the report can describe the
@@ -32,3 +33,8 @@ changed and the run repeated without touching the APK. The port logs
 no effect is usually a file that was not read. `/sdcard/Download` is **not** a
 reliable channel: the port reads `ssx3-env.cfg` there too, but a stale copy is
 easy to leave behind and it silently wins.
+
+Two knobs this build adds:
+
+    RECOMP_VK_WAIT_MS=8000     # a fence may stay unsignalled this long before the run stops and says why
+    RECOMP_TUNE=1              # pin the game thread to the fastest CPU cluster (the nicer priority is tried either way)

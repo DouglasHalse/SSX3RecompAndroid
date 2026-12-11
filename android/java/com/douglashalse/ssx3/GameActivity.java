@@ -27,13 +27,44 @@ public class GameActivity extends org.libsdl.app.SDLActivity {
     protected void onResume() {
         super.onResume();
         hideSystemBars();
+        requestFrameRate();
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus)
+        if (hasFocus) {
             hideSystemBars();
+            requestFrameRate();
+        }
+    }
+
+    /**
+     * The game renders 60 frames a second whatever the panel does; without this
+     * a 120 Hz phone shows each of them twice and pays the display for 120.
+     * The call belongs to the surface SDL presents into, not to the window.
+     */
+    private void requestFrameRate() {
+        android.view.SurfaceView v = findSurface(getWindow().getDecorView());
+        if (v == null || v.getHolder().getSurface() == null)
+            return;
+        android.view.Surface s = v.getHolder().getSurface();
+        if (s.isValid())
+            s.setFrameRate(60.0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+    }
+
+    private static android.view.SurfaceView findSurface(android.view.View v) {
+        if (v instanceof android.view.SurfaceView)
+            return (android.view.SurfaceView) v;
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                android.view.SurfaceView s = findSurface(g.getChildAt(i));
+                if (s != null)
+                    return s;
+            }
+        }
+        return null;
     }
 
     private void hideSystemBars() {

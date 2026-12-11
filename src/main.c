@@ -1484,21 +1484,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 
 #if defined(__ANDROID__)
-    /* RECOMP_STDERR_LOG: send stderr to a file. The log pipe loses lines while
-     * the layout is being set up, and a run that dies there leaves nothing to
-     * read otherwise. */
-    {
-        const char *sl = getenv("RECOMP_STDERR_LOG");
-        if (sl && *sl && freopen(sl, "w", stderr)) {
-            char so[1200];
-            setvbuf(stderr, NULL, _IONBF, 0);
-            /* Both streams: the status lines are printf, and a run that
-             * is killed loses them from the log pipe. */
-            snprintf(so, sizeof so, "%s.out", sl);
-            if (freopen(so, "w", stdout))
-                setvbuf(stdout, NULL, _IONBF, 0);
-        }
-    }
+    /* RECOMP_STDERR_LOG still names the file the startup log goes to, but the
+     * redirect happens in src/android/sdl_main.c: it tees the log pipe into
+     * that file. freopen() on a stderr that was dup2()'d onto the pipe trips
+     * fdsan ("fd 2 is owned by FILE* ...") and aborts the launch. */
 #endif
 
     boot_trace("step1: load XBE");

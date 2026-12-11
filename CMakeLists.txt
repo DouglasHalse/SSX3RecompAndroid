@@ -89,6 +89,7 @@ set(GAME_SOURCES
     src/in_game_menu.c
     src/settings_page.c
     src/ui_font.c
+    src/android/thread_tune.c
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c
     # src/custom_renderer.c
@@ -285,7 +286,10 @@ else()
 endif()
 
 # ctest: the texture dump skips surfaces redrawn every frame (tests/hdtex_dump_test.c).
-if(UNIX AND SSX3_VULKAN)
+# A host test target: Android could not run it, and the mods layer it links is
+# not in every pinned toolkit.
+if(UNIX AND NOT ANDROID AND SSX3_VULKAN
+   AND EXISTS ${XBOXRECOMP_DIR}/src/kernel/kernel_mods.c)
     enable_testing()
     # vkr_hdtex.c opens game files through the mods layer, which the test needs to link.
     add_executable(hdtex_dump_test tests/hdtex_dump_test.c src/vk/vkr_hdtex.c

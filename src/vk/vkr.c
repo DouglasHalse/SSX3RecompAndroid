@@ -30,6 +30,7 @@
 #define strtok_r strtok_s
 #else
 #include <time.h>
+#include <unistd.h>
 #endif
 
 /* Fetched from the device: loaders before Vulkan 1.4 (Ubuntu 24.04's 1.3.275)
@@ -143,6 +144,13 @@ struct VkrContext {
     VkCommandBuffer cmd;
     VkFence fence;
     VkPhysicalDeviceMemoryProperties mem;
+    /* The driver's own pipeline cache, kept on disk between runs: without it
+     * the first minutes of a route recompile what the last run already built.
+     * Keyed by device and driver version, so a driver update starts empty. */
+    VkPipelineCache pcache;
+    pthread_mutex_t pc_lock;        /* pcache is externally synchronised */
+    int pcache_dirty;               /* pipelines since the last save */
+    double pcache_saved_at;
 
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
@@ -240,6 +248,7 @@ struct VkrContext {
     int legacy;
     char apiver[16];   /* what the settings screen shows the driver gave */
     char devname[256];
+    char driverv[32];
     /* The render passes and framebuffers the legacy path begins passes with: a
      * pass is keyed by its attachment formats and sample count, a framebuffer
      * by its pass and views (a target change makes new views). */
@@ -311,6 +320,153 @@ struct VkrContext {
     VkDeviceMemory sc_in_mem;
     VkImageView sc_in_view;
 };
+
+/* ---- pipeline cache and bounded waits --------------------------------- */
+
+#define VKR_PCACHE_VERSION 1
+
+static void vkr_fatal_exit(int code)
+{
+#ifdef _WIN32
+    ExitProcess((UINT)code);
+#else
+    _exit(code);
+#endif
+}
+
+/* A fence that never signals is a frozen picture with no explanation. Bound
+ * the wait so the run can say which device and driver failed to finish. */
+static uint64_t wait_timeout_ns(void)
+{
+    const char *e = getenv("RECOMP_VK_WAIT_MS");
+    long ms = e && *e ? atol(e) : 0;
+
+    return (uint64_t)(ms > 0 ? ms : 8000) * 1000000ull;
+}
+
+static int wait_fence(VkrContext *c, VkFence f, const char *what)
+{
+    uint64_t t = wait_timeout_ns();
+    VkResult r = vkWaitForFences(c->dev, 1, &f, VK_TRUE, t);
+
+    if (r == VK_SUCCESS)
+        return 1;
+    fprintf(stderr, "[VKR] %s: the GPU did not finish in %llu ms (VkResult %d) -- %s, "
+            "driver %s, Vulkan %s\n", what, (unsigned long long)(t / 1000000ull), (int)r,
+            c->devname, c->driverv, c->apiver);
+    fprintf(stderr, "[VKR] %s: a submission that never completes cannot be recovered in-process\n",
+            what);
+    fflush(NULL);
+    vkr_fatal_exit(70);
+    return 0;
+}
+
+static void pcache_name(const VkPhysicalDeviceProperties *p, char *out, size_t n)
+{
+    snprintf(out, n, "vkr_pipe_%04x_%04x_%u_v%d.bin", p->vendorID, p->deviceID,
+             p->driverVersion, VKR_PCACHE_VERSION);
+}
+
+/* Load the blob for this device and driver, if one was saved. A corrupt or
+ * foreign blob is ignored: the driver validates it and starts empty. */
+static void pcache_open(VkrContext *c, const VkPhysicalDeviceProperties *p)
+{
+    VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    char name[96];
+    void *blob = NULL;
+    long len = 0;
+    FILE *f;
+
+    pcache_name(p, name, sizeof name);
+    if ((f = fopen(name, "rb")) != NULL) {
+        fseek(f, 0, SEEK_END);
+        len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (len > 64 && len < (64L << 20) && (blob = malloc((size_t)len)) != NULL) {
+            if (fread(blob, 1, (size_t)len, f) == (size_t)len) {
+                ci.initialDataSize = (size_t)len;
+                ci.pInitialData = blob;
+            } else {
+                free(blob);
+                blob = NULL;
+                len = 0;
+            }
+        } else {
+            len = 0;
+        }
+        fclose(f);
+    }
+    if (vkCreatePipelineCache(c->dev, &ci, NULL, &c->pcache) != VK_SUCCESS) {
+        ci.initialDataSize = 0;
+        ci.pInitialData = NULL;
+        if (vkCreatePipelineCache(c->dev, &ci, NULL, &c->pcache) != VK_SUCCESS)
+            c->pcache = VK_NULL_HANDLE;
+    }
+    free(blob);
+    c->pcache_saved_at = vkr_now_ms();
+    fprintf(stderr, "[VKR] pipeline cache %s: %ld bytes\n", name, len);
+}
+
+/* Write it back through a temporary file, so a kill mid-write cannot leave a
+ * truncated cache behind. Called with pc_lock held, like every use of it. */
+static void pcache_save_locked(VkrContext *c)
+{
+    VkPhysicalDeviceProperties p;
+    char name[96], tmp[112];
+    void *blob;
+    size_t n = 0;
+    int saved = 0;
+    FILE *f;
+
+    if (c->pcache == VK_NULL_HANDLE || c->pcache_dirty == 0)
+        return;
+    vkGetPhysicalDeviceProperties(c->phys, &p);
+    pcache_name(&p, name, sizeof name);
+    if (vkGetPipelineCacheData(c->dev, c->pcache, &n, NULL) != VK_SUCCESS || n == 0)
+        return;
+    if ((blob = malloc(n)) == NULL)
+        return;
+    if (vkGetPipelineCacheData(c->dev, c->pcache, &n, blob) == VK_SUCCESS) {
+        snprintf(tmp, sizeof tmp, "%s.tmp", name);
+        if ((f = fopen(tmp, "wb")) != NULL) {
+            int ok = fwrite(blob, 1, n, f) == n;
+            fclose(f);
+            if (ok) {
+                remove(name);
+                if (rename(tmp, name) == 0) {
+                    saved = 1;
+                    fprintf(stderr, "[VKR] pipeline cache saved: %s (%zu bytes, %d pipelines)\n",
+                            name, n, c->pcache_dirty);
+                } else {
+                    remove(tmp);
+                }
+            } else {
+                remove(tmp);
+            }
+        }
+    }
+    free(blob);
+    if (saved) {
+        c->pcache_dirty = 0;
+        c->pcache_saved_at = vkr_now_ms();
+    }
+}
+
+/* Every pipeline goes through here: the cache is externally synchronised, and
+ * a save happens off the render thread's critical path when it has grown. */
+static VkResult pcache_graphics(VkrContext *c, const VkGraphicsPipelineCreateInfo *pi,
+                                VkPipeline *out)
+{
+    VkResult r;
+
+    pthread_mutex_lock(&c->pc_lock);
+    r = vkCreateGraphicsPipelines(c->dev, c->pcache, 1, pi, NULL, out);
+    if (r == VK_SUCCESS && ++c->pcache_dirty >= 16
+            && vkr_now_ms() - c->pcache_saved_at > 5000.0)
+        pcache_save_locked(c);
+    pthread_mutex_unlock(&c->pc_lock);
+    return r;
+}
 
 static VkRenderPass renderpass_for(VkrContext *c, VkFormat cf, VkFormat df,
                                    VkSampleCountFlagBits samples, int color_only, int load);
@@ -729,7 +885,7 @@ static int make_crt(VkrContext *c)
     pi.pVertexInputState = &vin; pi.pInputAssemblyState = &ia; pi.pViewportState = &vp;
     pi.pRasterizationState = &rs; pi.pMultisampleState = &ms;
     pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = c->crt_layout;
-    CK(vkCreateGraphicsPipelines(c->dev, VK_NULL_HANDLE, 1, &pi, NULL, &c->crt_pipe));
+    CK(pcache_graphics(c, &pi, &c->crt_pipe));
     fprintf(stderr, "[VKR] CRT on: curv %.2f scan %.2f mask %.2f vig %.2f ab %.2f glow %.2f "
             "bright %.2f mpitch %.1f (0 = auto) flicker %.3f noise %.2f\n",
             c->crt_p[0], c->crt_p[1], c->crt_p[2], c->crt_p[3], c->crt_p[4],
@@ -846,7 +1002,7 @@ static int make_scene(VkrContext *c)
     pi.pVertexInputState = &vin; pi.pInputAssemblyState = &ia; pi.pViewportState = &vp;
     pi.pRasterizationState = &rs; pi.pMultisampleState = &ms;
     pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = c->sc_layout;
-    CK(vkCreateGraphicsPipelines(c->dev, VK_NULL_HANDLE, 1, &pi, NULL, &c->sc_pipe));
+    CK(pcache_graphics(c, &pi, &c->sc_pipe));
     vkDestroyShaderModule(c->dev, vs, NULL);
     fprintf(stderr, "[VKR] scene pass on: mblur %.2f (near %.0f, mindist %.0f, edge %.2f, cap %.0f,"
             " speed %.3f from %.0f to %.0f, reach %.0f)\n", c->sc_p[0], c->sc_p[1], c->sc_p[2], c->sc_p[3],
@@ -1003,7 +1159,7 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = c->layout;
     {
         double t0 = vkr_now_ms();
-        if (vkCreateGraphicsPipelines(c->dev, VK_NULL_HANDLE, 1, &pi, NULL, &pipe) != VK_SUCCESS) {
+        if (pcache_graphics(c, &pi, &pipe) != VK_SUCCESS) {
             fprintf(stderr, "[VKR] pipeline creation failed\n");
             return VK_NULL_HANDLE;
         }
@@ -1268,6 +1424,9 @@ VkrContext *vkr_create(void)
         snprintf(c->apiver, sizeof c->apiver, "%u.%u", VK_VERSION_MAJOR(p.apiVersion),
                  VK_VERSION_MINOR(p.apiVersion));
         snprintf(c->devname, sizeof c->devname, "%s", p.deviceName);
+        snprintf(c->driverv, sizeof c->driverv, "%u.%u.%u",
+                 VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
+                 VK_VERSION_PATCH(p.driverVersion));
         report_write(c->legacy ? "render pass path" : "dynamic rendering",
                      c->apiver, c->devname, NULL);
     }
@@ -1408,6 +1567,11 @@ VkrContext *vkr_create(void)
     }
 #endif
     vkGetDeviceQueue(c->dev, c->qfam, 0, &c->queue);
+    {
+        VkPhysicalDeviceProperties pp;
+        vkGetPhysicalDeviceProperties(c->phys, &pp);
+        pcache_open(c, &pp);
+    }
     pci.queueFamilyIndex = c->qfam;
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     if (vkCreateCommandPool(c->dev, &pci, NULL, &c->pool) != VK_SUCCESS) goto fail;
@@ -1487,6 +1651,7 @@ VkrContext *vkr_create(void)
                 c->samples == VK_SAMPLE_COUNT_1_BIT ? " (off)" : "");
     }
     pthread_mutex_init(&c->lock, NULL);
+    pthread_mutex_init(&c->pc_lock, NULL);
     pthread_cond_init(&c->freed, NULL);
     use_frame(c, 0);
     if (!make_layout(c)) goto fail;
@@ -1712,6 +1877,12 @@ void vkr_destroy(VkrContext *c)
         vkFreeMemory(c->dev, c->fr[i].buf_mem, NULL);
         vkDestroyFence(c->dev, c->fr[i].fence, NULL);
     }
+    pthread_mutex_lock(&c->pc_lock);
+    pcache_save_locked(c);
+    if (c->pcache)
+        vkDestroyPipelineCache(c->dev, c->pcache, NULL);
+    pthread_mutex_unlock(&c->pc_lock);
+    pthread_mutex_destroy(&c->pc_lock);
     vkDestroyCommandPool(c->dev, c->pool, NULL);
     vkDestroyDevice(c->dev, NULL);
     vkDestroyInstance(c->inst, NULL);
@@ -1732,7 +1903,8 @@ static int flush_wait(VkrContext *c)
     c->recording = 0;
     si.commandBufferCount = 1; si.pCommandBuffers = &c->cmd;
     CK(vkQueueSubmit(c->queue, 1, &si, c->fence));
-    CK(vkWaitForFences(c->dev, 1, &c->fence, VK_TRUE, UINT64_MAX));
+    if (!wait_fence(c, c->fence, "upload flush"))
+        return 0;
     c->buf_used = 0;
     c->up_tex = c->up_hd = c->up_draw = 0;
     c->up_full_said = 0;
@@ -3325,7 +3497,8 @@ int vkr_flip_submit(VkrContext *c)
 const uint8_t *vkr_frame_pixels(VkrContext *c, int slot)
 {
     double w0 = vkr_now_ms();
-    CK_FRAME(vkWaitForFences(c->dev, 1, &c->fr[slot].fence, VK_TRUE, UINT64_MAX), return NULL);
+    if (!wait_fence(c, c->fr[slot].fence, "frame readback"))
+        return NULL;
     g_vkr_wait_ms = vkr_now_ms() - w0;
     prof_report(c, slot);
     if (!c->fr[slot].rb_map || (VkDeviceSize)c->main.w * c->main.h * 4 > c->fr[slot].rb_bytes) {

@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <android/log.h>
+#include "thread_tune.h"
 
 extern int ssx3_main(int argc, char **argv);        /* src/main.c, -Dmain=ssx3_main */
 extern void xbox_FramebufferWindowRunHere(void);    /* toolkit: fb_present_sdl.c */
@@ -36,6 +37,7 @@ static char **s_argv;
  * Android neither goes anywhere, so both are pointed at a pipe that a thread
  * copies into logcat: `adb logcat -s SSX3`. */
 static int s_log_fd[2];
+static FILE *s_log_file;    /* the same lines as logcat, in a file a kill cannot lose */
 
 static void *log_reader(void *unused)
 {
@@ -50,6 +52,11 @@ static void *log_reader(void *unused)
             if (buf[i] == '\n' || n >= sizeof line - 1) {
                 line[n] = 0;
                 __android_log_write(ANDROID_LOG_INFO, "SSX3", line);
+                if (s_log_file) {
+                    fputs(line, s_log_file);
+                    fputc('\n', s_log_file);
+                    fflush(s_log_file);
+                }
                 n = 0;
             } else if (buf[i] != '\r') {
                 line[n++] = buf[i];
@@ -160,6 +167,7 @@ static void log_drain(void)
 static void *game_thread(void *arg)
 {
     (void)arg;
+    ssx3_TuneThread("game", 1);
     int rc = ssx3_main(s_argc, s_argv);
     fprintf(stderr, "[ANDROID] game returned %d\n", rc);
     log_drain();
@@ -232,6 +240,11 @@ int main(int argc, char **argv)
 
         snprintf(elog, sizeof elog, "%s/stderr.log", root);
         setenv_def("RECOMP_STDERR_LOG", elog);
+    }
+    {
+        const char *sl = getenv("RECOMP_STDERR_LOG");
+        if (sl && *sl)
+            s_log_file = fopen(sl, "w");
     }
     ssx3_SettingsLoad();
 
