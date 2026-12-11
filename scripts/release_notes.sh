@@ -42,13 +42,17 @@ cat <<TAIL
 
 ### Install
 
-Download \`ssx3-android-$VERSION.apk\` below and open it on the phone (Android 11 or
+Download \`ssx3-android-$VERSION.apk\` below and open it on the phone (Android 10 or
 newer, arm64). The first time, Android asks whether to allow installs from this app.
 
-Open the app, tap **Select game image (.iso)** and pick your own SSX 3 disc image. The
+Open the app, tap **IMPORT** and pick your own SSX 3 disc image. The
 app checks that it is the PAL disc this port was built from, extracts it into its own
-storage with a progress bar (about 2.1 GB), and **Play** appears when that finishes.
+storage with a progress bar (about 2.3 GB), and **Play** appears when that finishes.
 No game data is included here, and none is downloaded.
+
+Saves from the previous release carry over: nothing in this one changes where the
+game keeps them. Uninstalling still deletes them, but the uninstaller now asks
+whether to keep the app's data first.
 
 Built from commit $COMMIT (version code $VERSION_CODE), toolkit $TOOLKIT.
 sha256 \`$SHA\`

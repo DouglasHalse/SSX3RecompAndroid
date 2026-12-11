@@ -22,14 +22,14 @@ code, the game recompilation and the renderer, is not: see
 ## Install on a phone
 
 Download `ssx3-android-<version>.apk` from the [Releases](../../releases) tab and open it on the
-phone (arm64, Android 11 or newer). Then:
+phone (arm64, Android 10 or newer). Then:
 
 1. Open **SSX 3**.
-2. Tap **Select game image (.iso)** and pick **your own** SSX 3 disc image — `.iso` or `.xiso`,
+2. Tap **IMPORT** and pick **your own** SSX 3 disc image — `.iso` or `.xiso`,
    trimmed or full redump. No game data is included in the APK and none is downloaded: the app
    reads the image, checks it against the PAL disc this port was compiled from, and refuses
    anything else.
-3. It extracts the disc into its own storage (about 2.1 GB, with a progress bar) and **Play**
+3. It extracts the disc into its own storage (about 2.3 GB, with a progress bar) and **Play**
    appears when that finishes.
 
 The imported game, your saves and the settings live under
@@ -59,7 +59,7 @@ exactly like the touch pad, with the on-screen controls hidden while it is conne
 
 | | |
 |---|---|
-| **An Android build.** | `android/` packages the port with the NDK and **no Gradle**: aapt2, javac, d8, zipalign, apksigner. arm64-v8a, minSdk 30, `libmain.so` + `libSDL2.so`, Vulkan through the phone's own driver. |
+| **An Android build.** | `android/` packages the port with the NDK and **no Gradle**: aapt2, javac, d8, zipalign, apksigner. arm64-v8a, minSdk 29 (Android 10), `libmain.so` + `libSDL2.so`, Vulkan through the phone's own driver. |
 | **It boots on a phone.** | The guest's 4 GB are reserved at a low base, because Android hands out 39-bit user addresses and refuses the fixed mappings a desktop takes for granted; the framebuffer is presented through SDL after SDL_main owns the window and the game runs on its own thread; storage is rooted in the app's own folder, which needs no permission; everything the game prints goes to logcat. |
 | **On-screen controls.** | An Xbox pad drawn over the frame — one large trigger per side, the ABXY diamond with its letter colours, a D-pad, a HAND button and BACK/START — reported as pad 0 through the same XID report a physical controller uses, so the game reads it exactly like real hardware. The face diamond and the D-pad are zones rather than four circles each, so one thumb can hold two buttons at once; the sticks have no resting ring and appear under the thumb wherever empty screen space is touched. The layout, colours and hit rules started from [LibertyRecompAndroid](https://github.com/vaduur/LibertyRecompAndroid)'s gamepad overlay (see [Inspiration](#inspiration)), including its rule that the pad **disappears while a real controller is connected**. Sticks clicks (L3/R3) are left out: SSX 3 binds nothing to them. `RECOMP_TOUCH_PAD=0` turns it off; `RECOMP_TOUCH_TRACE=1` logs what each touch hit. |
 | **Saving, loading and deleting on POSIX.** | The toolkit's file layer resolved only absolute names. A title deletes a save by opening each file *through the save folder's handle*, so on Android every delete failed while the files stayed on disk — the Windows backend had handled it from the start. Also: directory scans restart when a pattern is supplied, free their slot on close, and match with a portable glob (`fnmatch(..., FNM_CASEFOLD)` treats `*.*` literally). |
@@ -240,11 +240,10 @@ connected, and press Play. The choices are kept in `launcher.ini`.
 `ssx3_recomp.exe`, a player README; no game files) for running it without
 a build environment: unzip, run `launcher.exe`, play.
 
-On Android the launcher is drawn like the game's own front end: the state of
-the game data on a scrim over an icefield, then one wide **PLAY** tile (which
-becomes **IMPORT** until your disc is in) and three smaller ones — import,
-options, and what this build is. Import, the update check and the storage
-behaviour are unchanged; only the screen is.
+On Android the launcher is drawn like the game's own front end: an icefield,
+then one wide **PLAY** tile (which becomes **IMPORT** until your disc is in) and
+two smaller ones — options, and the logs and build report. Import, the update
+check and the storage behaviour are unchanged; only the screen is.
 
 **Options** is a section rail (Display, Graphics, Game, Advanced) with every
 value on screen: a switch for on/off, segments for a short list, a slider for a
@@ -294,7 +293,7 @@ The launcher's choices are these environment variables:
 | `RECOMP_FPS_OVERLAY` | `0` | `1` = start with the FPS counter on. On Android it is the launcher's **FPS counter** switch, and the line reads `FPS 60`; on Windows F3 toggles it and the line also carries frames shown and the slowest frame |
 | `RECOMP_MBLUR` | off | motion blur strength (the launcher uses `0.5`): camera blur and speed streaks, riders kept sharp |
 | `RECOMP_CAM` | `0` | `1` = the modern race camera (smoother follow, look-ahead, wider view with speed, landing shake) |
-| `RECOMP_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `critical`: how much the session log keeps (the launcher's "Log detail") |
+| `RECOMP_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `critical`: how much the session log keeps (the launcher's "Log level") |
 | `RECOMP_PERF_SLOW_FPS` | `50` | a stretch of seconds below this FPS is logged with when and where it happened |
 | `RECOMP_INK` | `0` | `1` = the Ink & Color look: richer colours and black ink outlines on the 3D world (the HUD and menus keep their look); in the Linux launcher, not yet the Windows one |
 | `RECOMP_INK_COLOR` | `100` | Ink & Color: how much richer the colours get, `0`..`100` |
@@ -359,7 +358,7 @@ included; two controllers enable Multi Play.
 **Logs.** Each run's log is kept in `logs\` (the last 20; `logs\latest.txt`
 names the newest). At the default level it reads as the session's story --
 settings, menus, events with results and frame rate, saves, money spent,
-warnings, how it ended; the launcher's "Log detail" (or
+warnings, how it ended; the launcher's "Log level" (or
 `RECOMP_LOG_LEVEL=trace|debug|info|warn|error|critical`) turns detail up or
 down. F12, or both thumbsticks clicked, writes a marked line plus a
 snapshot (`mark_<time>.bmp`). A crash also leaves a minidump there

@@ -2,7 +2,7 @@
 
 The port needs, at minimum:
 
-- Android 9 or newer (API 26+), `arm64-v8a`.
+- Android 10 or newer (API 29+), `arm64-v8a`.
 - A Vulkan 1.1 driver.
 - `VK_KHR_push_descriptor` (the draw path pushes descriptor sets; there is no
   plain-descriptor fallback yet).
