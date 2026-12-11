@@ -77,12 +77,20 @@ exactly like the touch pad, with the on-screen controls hidden while it is conne
 | Android emulator, x86-64 | SwiftShader (software Vulkan) | 1.3 | Used to test logic and input; far too slow to play |
 
 **Expected to work** (not tested here): any arm64 device with **Vulkan 1.3** and
-`VK_KHR_push_descriptor`, on Android 11 or newer —
+`VK_KHR_push_descriptor`, on Android 10 or newer —
 
 - Snapdragon 8 Gen 1 / 2 / 3 (Adreno 730 / 740 / 750)
 - Snapdragon 888 / 870 (Adreno 660 / 650)
 - Exynos 2200 / 2400 and Tensor G3 / G4 (Xclipse, Mali-G715 / G730)
 - Dimensity 9200 / 9300 (Immortalis-G715 / G720)
+
+**Older drivers take the render pass path.** Without Vulkan 1.3 dynamic rendering and
+`synchronization2` the renderer draws with classic render passes instead, and then needs
+only `VK_EXT_extended_dynamic_state` and `VK_KHR_push_descriptor` — both common on
+Vulkan 1.1 flagship drivers, the Snapdragon 855-era Adreno 640 among them. Same shaders,
+same game; only how a pass is opened and closed differs. `RECOMP_VK_LEGACY=1` forces that
+path, and a refusal names the extension the driver lacked. **This path has not been run
+on real Vulkan 1.1 hardware yet.**
 
 Mali parts that lack BC (DXT) texture compression are expected to run: the renderer asks
 the driver and decodes those textures in software when it cannot, so expect slower frames rather
@@ -90,15 +98,19 @@ than a refusal.
 
 **Not expected to work:**
 
-- **Vulkan 1.2 or older** (older midrange Adreno and Mali parts): the renderer needs dynamic
-  rendering, `synchronization2` and push descriptors from Vulkan 1.3.
+- **Vulkan 1.1 without `VK_KHR_push_descriptor` or `VK_EXT_extended_dynamic_state`**
+  (some older Mali drivers): the renderer refuses, and says which one is missing.
 - **32-bit-only devices**: the APK ships `arm64-v8a` only.
 - **Windows and Linux**: nothing here improves on upstream — use
   [koenhendriks/SSX3-recomp](https://github.com/koenhendriks/SSX3-recomp) for those.
 
-**You need:** Android 11 (API 30) or newer, arm64-v8a, about 2.5 GB free for the game data,
+**You need:** Android 10 (API 29) or newer, arm64-v8a, about 2.5 GB free for the game data,
 and your own rip of the **PAL** disc. A USA or Japanese disc is refused: the recompiled code is
 the PAL build, and the two are different code at the same addresses.
+
+On Android 10 the app's own folder works as it does elsewhere, but `/sdcard/Download/ssx3`
+does not: with `targetSdk 34` scoped storage applies, so import the disc through the file
+picker rather than from Download, and edit `ssx3.cfg` in the app's folder.
 
 ## Inspiration
 
