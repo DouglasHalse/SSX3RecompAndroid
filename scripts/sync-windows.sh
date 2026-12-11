@@ -19,8 +19,8 @@ DEST="${WIN_DEST:-/mnt/c/Code/Xbox}"
 mkdir -p "$DEST/ssx3-recomp" "$DEST/xboxrecomp"
 rsync -rc --itemize-changes --exclude .git --exclude .venv --exclude 'tools/*/output' \
     --exclude tools/ghidra_naming/work --exclude tools/ghidra_naming/export \
-    "$PARENT/xboxrecomp/" "$DEST/xboxrecomp/" | grep -v '^\.d' || true
-rsync -rc --itemize-changes --exclude .git --exclude decomp --exclude '*.log' \
+    "$HERE/third_party/xboxrecomp/" "$DEST/xboxrecomp/" | grep -v '^\.d' || true
+rsync -rc --itemize-changes --exclude .git --exclude third_party --exclude decomp --exclude '*.log' \
     "$HERE/" "$DEST/ssx3-recomp/" | grep -v '^\.d' || true
 # the build's version for the session log (cmake/build_info.cmake): the
 # Windows copy has no .git

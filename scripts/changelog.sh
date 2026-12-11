@@ -54,4 +54,4 @@ changelog() {   # <directory> <base> <ref> <prefix>
 [ -n "$BASE" ] || exit 0        # first release: no range to describe
 
 changelog "$ROOT" "$BASE" "$REF" ""
-changelog "$ROOT/../xboxrecomp" "$BASE_TOOLKIT" "$TOOLKIT_REF" "toolkit: "
+changelog "$ROOT/third_party/xboxrecomp" "$BASE_TOOLKIT" "$TOOLKIT_REF" "toolkit: "

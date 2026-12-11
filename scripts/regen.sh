@@ -12,7 +12,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TK="${TK:-$(dirname "$HERE")/xboxrecomp}"
+TK="${TK:-$HERE/third_party/xboxrecomp}"
 PY="${PY:-$TK/.venv/bin/python}"
 if [ -z "${XBE:-}" ]; then
     XBE="$(dirname "$HERE")/SSX3/default.xbe"
