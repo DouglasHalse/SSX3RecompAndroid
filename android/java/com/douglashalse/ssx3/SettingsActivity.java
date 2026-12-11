@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.RectF;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.MotionEvent;
 import android.view.View;
@@ -48,9 +49,12 @@ public class SettingsActivity extends Activity {
         readReport();
         setContentView(options = new Options());
         options.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets i = insets.getInsets(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            options.setInsets(i.left, i.top, i.right, i.bottom);
+            /* API 30, like the launcher's: on 29 the page keeps its margins. */
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Insets i = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                options.setInsets(i.left, i.top, i.right, i.bottom);
+            }
             return insets;
         });
         hideSystemBars();

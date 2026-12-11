@@ -8,6 +8,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.ParcelFileDescriptor;
@@ -87,9 +88,14 @@ public class LauncherActivity extends Activity {
         backdropArt = loadBackdrop();
         setContentView(home = new Home());
         home.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets i = insets.getInsets(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            home.setInsets(i.left, i.top, i.right, i.bottom);
+            /* getInsets(int) and WindowInsets.Type are API 30; below that the
+             * listener only exists to keep the tiles out of the cutout, and the
+             * page already carries its own margins. */
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Insets i = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                home.setInsets(i.left, i.top, i.right, i.bottom);
+            }
             return insets;
         });
         hideSystemBars();

@@ -117,7 +117,9 @@ public class GameActivity extends org.libsdl.app.SDLActivity {
         if (v == null || v.getHolder().getSurface() == null)
             return;
         android.view.Surface s = v.getHolder().getSurface();
-        if (s.isValid())
+        /* setFrameRate(float, int) is API 30. On 29 the panel keeps whatever
+         * rate it chose, which costs battery but nothing else. */
+        if (s.isValid() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
             s.setFrameRate(60.0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
     }
 
