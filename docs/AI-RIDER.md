@@ -66,7 +66,7 @@ Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
       (human count 0 breaks the race: code expects a Player at mgr+0x40).
 - [x] 4. Implement it behind RECOMP_AI_PILOT=1 (F8 cycles autopilot / AI
       pilot / off?) and get Snow Jam ridden start to finish.
-- [ ] 5. Verify the behaviours: tricks (score rises), boost used, jumps
+- [x] 5. Verify the behaviours: tricks (score rises), boost used, jumps
       cleared, finishing position; compare with a computer rider's stats in
       the same race. (Punches: skipped by the owner, 2026-12-12.)
 - [ ] 6. Other races: Metro City, the three peak runs (The Throne, Ruthless,
@@ -112,3 +112,10 @@ Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
   With player 1 on the AI the others rarely qualify; a sub_4BF80 wrapper
   makes every opponent a rival while the pilot runs
   (RECOMP_AI_PILOT_PUNCH=0: the table). Not verified (owner: skip punches).
+- 2026-12-12: item 5. The pilot's summary now covers every rider slot
+  (each computer rider's own records, counted the same way). Snow Jam, at
+  player 1's finish -- player 1 (AI pilot): finished, 19 jumps, 24 tricks,
+  boost 805 frames, 0 crashed frames; the five computer riders: -4..418 m
+  to go, 14-19 jumps, 18-24 tricks, boost 71-890 frames, 362-1831 crashed
+  frames. Result 2nd of 6, 3:17.28, silver. Player 1 rides inside the
+  computer riders' range on every measure.

@@ -42,6 +42,7 @@ extern void sub_000196E0(void);                   /* ComputerRider: AI fields in
 extern void sub_0001A330_gen(void);               /* ComputerRider: input record */
 extern void sub_000217D0(void);                   /* rider state (on the base) */
 
+#define AIR_RIDERS 8
 #define AIR_SHADOW_SIZE 0x1000                    /* > 0xFB4, the AI's fields */
 #define AIR_VTABLE      0x00282570u               /* ComputerRider's own vtable */
 
@@ -54,18 +55,20 @@ static volatile int s_in_pilot;                   /* the AI is running for playe
 static int s_zero_at = -1, s_done_at = -1;        /* event entry at 0 m / finished */
 /* What the AI did this event, from the records it wrote (states and bits
  * per docs/ai-rider-notes.md section 1). */
-static struct {
+static struct air_stats {
     int ev;
     unsigned frames, st_frames[9], boost, punches, jumps, tricks, resets;
     uint32_t prev0;
     uint32_t prev_st;
-} s_st = { -1 };
+} s_sts[AIR_RIDERS];                              /* per rider slot; 0 = player 1 */
 
-static void stats_add(uint32_t st, uint32_t r0)
+static void stats_add(int slot, uint32_t st, uint32_t r0)
 {
-    if (s_st.ev != g_ssx3_event_entries) {
+    struct air_stats *sp = &s_sts[slot];
+#define s_st (*sp)
+    if (s_st.ev != g_ssx3_event_entries + 1) {    /* +1: 0 = never used */
         memset(&s_st, 0, sizeof s_st);
-        s_st.ev = g_ssx3_event_entries;
+        s_st.ev = g_ssx3_event_entries + 1;
         s_st.prev_st = 0xFFFFFFFFu;
     }
     s_st.frames++;
@@ -84,19 +87,28 @@ static void stats_add(uint32_t st, uint32_t r0)
         s_st.resets++;
     s_st.prev0 = r0;
     s_st.prev_st = st;
+#undef s_st
 }
 
+/* At player 1's finish: what each rider's brain did this event, and how
+ * far each still had to go (the race order). */
 static void stats_log(void)
 {
-    log_msg(LOG_INFO, "AIPILOT", "event done: %u frames (riding %u, crouch %u, air %u, trick %u, gate %u, "
-            "grind? %u, crashed %u), boost %u frames, punches %u, jumps %u, tricks %u, resets %u",
-            s_st.frames, s_st.st_frames[0], s_st.st_frames[2], s_st.st_frames[4], s_st.st_frames[5],
-            s_st.st_frames[6], s_st.st_frames[7], s_st.st_frames[8], s_st.boost, s_st.punches, s_st.jumps,
-            s_st.tricks, s_st.resets);
+    int i;
+    for (i = 0; i < AIR_RIDERS; i++) {
+        const struct air_stats *sp = &s_sts[i];
+        uint32_t b = ssx3_RiderObj(i);
+        if (sp->ev != g_ssx3_event_entries + 1 || !b)
+            continue;
+        log_msg(LOG_INFO, "AIPILOT", "event done, r%d %s: %.0f m to go, %u frames (riding %u, crouch %u, "
+                "air %u, trick %u, gate %u, crashed %u), boost %u frames, punches %u, jumps %u, tricks %u, "
+                "resets %u", i, i ? "computer" : "player 1 (AI pilot)", MEMF(b + 0x530) / 100.0f, sp->frames,
+                sp->st_frames[0], sp->st_frames[2], sp->st_frames[4], sp->st_frames[5], sp->st_frames[6],
+                sp->st_frames[8], sp->boost, sp->punches, sp->jumps, sp->tricks, sp->resets);
+    }
 }
 static uint32_t s_shadow, s_shadow_base;          /* guest address, base bound to */
 
-#define AIR_RIDERS 8
 
 static int s_trace = -1;
 static struct {
@@ -218,7 +230,7 @@ static void pilot(uint32_t self, uint32_t rec)
     s_in_pilot = 1;
     guest_thiscall1(sub_0001A330_gen, s_shadow, rec);
     s_in_pilot = 0;
-    stats_add(st, MEM32(rec));
+    stats_add(0, st, MEM32(rec));
     (void)pad0; (void)pad1;
 }
 
@@ -247,6 +259,13 @@ void ssx3_AiRiderInput(uint32_t self, uint32_t rec, int is_ai)
     if (!is_ai) {
         uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx;   /* the original's, for its caller */
         pilot(self, rec);
+        g_eax = eax; g_ecx = ecx; g_edx = edx;
+    } else if (s_pilot > 0 && s_done_at != g_ssx3_event_entries) {
+        /* the computer riders' own records, for the comparison */
+        uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx, b = rider_base(self);
+        int slot = rider_slot(b);
+        if (slot > 0)
+            stats_add(slot, rider_state(b), MEM32(rec));
         g_eax = eax; g_ecx = ecx; g_edx = edx;
     }
     if (s_trace < 0) {
