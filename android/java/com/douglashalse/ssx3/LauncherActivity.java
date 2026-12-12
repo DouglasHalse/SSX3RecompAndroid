@@ -475,90 +475,125 @@ public class LauncherActivity extends Activity {
         startActivity(new Intent(this, SettingsActivity.class));
     }
 
-    /** What this build is, where the data lives, and how to reach the releases. */
+    /** The port's own directory: game data, settings, and every file a report needs. */
+    private File rootDir() {
+        return new File(getExternalFilesDir(null), "ssx3");
+    }
+
+    /** The report, in a dialog that can copy it, share it, or save it as a file. */
     private void showLogs() {
-        final String head = logHead();
         new Thread(() -> {
-            final String report = head + logcatTail();
-            runOnUiThread(() -> new AlertDialog.Builder(LauncherActivity.this)
-                    .setTitle("This build")
-                    .setMessage(report)
-                    .setPositiveButton("Copy logs", (d, w) -> copyLogs(report))
-                    .setNeutralButton("Releases", (d, w) -> openUrl(REPO_URL + "/releases"))
-                    .setNegativeButton("Close", null)
-                    .show());
+            final String report = LogReport.build(LauncherActivity.this, rootDir());
+            runOnUiThread(() -> showReportDialog(report));
         }, "log-report").start();
     }
 
-    private String logHead() {
-        String toolkit = BuildInfo.TOOLKIT.isEmpty() ? "" : " + toolkit " + BuildInfo.TOOLKIT;
-        return "Version " + BuildInfo.VERSION + "\n"
-                + "Build " + BuildInfo.COMMIT + toolkit + "\n"
-                + BuildInfo.DATE + "\n"
-                + "Device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
-                + ", Android " + android.os.Build.VERSION.RELEASE
-                + " (API " + android.os.Build.VERSION.SDK_INT + ")\n"
-                + "Game data: " + gameDir + "\n"
-                + (installed ? sizeText + " on device" : "not installed") + "\n"
-                + platformLines();
+    private void showReportDialog(final String report) {
+        final float d = getResources().getDisplayMetrics().density;
+        final int pad = (int) (14 * d);
+        final android.app.Dialog dlg = new android.app.Dialog(this);
+
+        android.widget.LinearLayout col = new android.widget.LinearLayout(this);
+        col.setOrientation(android.widget.LinearLayout.VERTICAL);
+        col.setPadding(pad, pad, pad, pad);
+        col.setBackgroundColor(0xFF0A1218);
+
+        android.widget.TextView tv = new android.widget.TextView(this);
+        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        tv.setTextSize(9.5f);
+        tv.setTextColor(0xFFCFE0EC);
+        tv.setTextIsSelectable(true);
+        tv.setText(report);
+
+        android.widget.ScrollView sc = new android.widget.ScrollView(this);
+        sc.addView(tv);
+        col.addView(sc, new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        android.widget.LinearLayout row = new android.widget.LinearLayout(this);
+        row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        row.setPadding(0, pad, 0, 0);
+
+        String[] names = {"Copy", "Share", "Save file", "Close"};
+        Runnable[] acts = {
+                () -> copyLogs(report),
+                () -> shareReport(report),
+                () -> saveReport(report),
+                dlg::dismiss,
+        };
+        for (int i = 0; i < names.length; i++) {
+            final Runnable act = acts[i];
+            android.widget.Button btn = new android.widget.Button(this);
+            btn.setText(names[i]);
+            btn.setAllCaps(false);
+            btn.setTextSize(11f);
+            btn.setBackgroundColor(i == 3 ? 0xFF16232C : 0xFF2E86AB);
+            btn.setTextColor(0xFFFFFFFF);
+            btn.setOnClickListener(v -> act.run());
+            android.widget.LinearLayout.LayoutParams lp =
+                    new android.widget.LinearLayout.LayoutParams(0,
+                            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins((int) (3 * d), 0, (int) (3 * d), 0);
+            row.addView(btn, lp);
+        }
+        col.addView(row, new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        dlg.setContentView(col);
+        dlg.setTitle("Report");
+        dlg.show();
+        android.view.Window w = dlg.getWindow();
+        if (w != null) {
+            int sw = getResources().getDisplayMetrics().widthPixels;
+            int sh = getResources().getDisplayMetrics().heightPixels;
+            w.setLayout((int) (sw * 0.92f), (int) (sh * 0.86f));
+        }
     }
 
-    /** What the platform currently asks of this app: game mode, power saver, heat. */
-    private String platformLines() {
-        StringBuilder b = new StringBuilder();
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                android.app.GameManager gm = (android.app.GameManager)
-                        getSystemService(android.app.GameManager.class);
-                int m = gm != null ? gm.getGameMode() : 0;
-                b.append("Game mode: ").append(
-                        m == android.app.GameManager.GAME_MODE_PERFORMANCE ? "performance"
-                      : m == android.app.GameManager.GAME_MODE_BATTERY ? "battery"
-                      : m == android.app.GameManager.GAME_MODE_STANDARD ? "standard"
-                      : "unsupported").append('\n');
-            }
-            android.os.PowerManager pm = (android.os.PowerManager)
-                    getSystemService(android.os.PowerManager.class);
-            if (pm != null) {
-                b.append("Power save: ").append(pm.isPowerSaveMode() ? "on" : "off").append('\n');
-                b.append("Thermal: ").append(GameActivity.thermalName(pm.getCurrentThermalStatus()))
-                        .append('\n');
-            }
-        } catch (Throwable ignored) {
-        }
-        return b.toString();
+    /** Share hands the text to any app that takes text: the GitHub app, mail, a chat. */
+    private void shareReport(String report) {
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_SUBJECT,
+                "SSX 3 report " + BuildInfo.VERSION + " (" + BuildInfo.COMMIT + ")");
+        i.putExtra(Intent.EXTRA_TEXT, report + "\n" + whereToPost());
+        startActivity(Intent.createChooser(i, "Share report"));
     }
 
-    /**
-     * The last few hundred lines the game printed. An app may read its own
-     * UID's logcat without READ_LOGS, and the game runs in this process, so its
-     * lines are ours. Empty when the reader is unavailable on the build.
-     */
-    private String logcatTail() {
-        final int keep = 400;
-        Process p = null;
-        try {
-            p = new ProcessBuilder("logcat", "-d", "-v", "threadtime", "-s", "SSX3:V")
-                    .redirectErrorStream(true).start();
-            java.util.ArrayDeque<String> tail = new java.util.ArrayDeque<String>();
-            try (java.io.BufferedReader r = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(p.getInputStream()))) {
-                String line;
-                while ((line = r.readLine()) != null) {
-                    if (tail.size() == keep) tail.removeFirst();
-                    tail.addLast(line);
-                }
-            }
-            if (tail.isEmpty())
-                return "";
-            StringBuilder b = new StringBuilder("\n--- SSX3 logcat ---\n");
-            for (String line : tail) b.append(line).append('\n');
-            return b.toString();
-        } catch (Throwable t) {
-            return "";
-        } finally {
-            if (p != null) try { p.destroy(); } catch (Throwable ignored) { }
+    /** Saves the same text under Download/ssx3, where a file manager, the
+     *  browser's upload button and adb all reach it. MediaStore asks no
+     *  permission; MANAGE_EXTERNAL_STORAGE is optional in this app. */
+    private void saveReport(String report) {
+        String name = "ssx3-report-" + BuildInfo.COMMIT + "-"
+                + new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+                        .format(new java.util.Date()) + ".txt";
+        android.content.ContentValues cv = new android.content.ContentValues();
+        cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+        cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+        cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/ssx3");
+
+        Uri out = getContentResolver().insert(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+        if (out == null) {
+            android.widget.Toast.makeText(this, "Could not save the report",
+                    android.widget.Toast.LENGTH_LONG).show();
+            return;
         }
+        try (java.io.OutputStream os = getContentResolver().openOutputStream(out)) {
+            if (os == null) throw new java.io.IOException("no stream");
+            os.write(report.getBytes("UTF-8"));
+            os.flush();
+            android.widget.Toast.makeText(this, "Saved Download/ssx3/" + name,
+                    android.widget.Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            android.widget.Toast.makeText(this, "Could not save: " + e.getMessage(),
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static String whereToPost() {
+        return "Something wrong with this build?\n" + REPO_URL + "/issues\n";
     }
 
     /** The whole report goes to the clipboard, with the place to post it. */
@@ -567,7 +602,7 @@ public class LauncherActivity extends Activity {
                 (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (cm == null) return;
         cm.setPrimaryClip(android.content.ClipData.newPlainText("SSX3 log",
-                report + "\nSomething wrong with this build?\n" + REPO_URL + "/issues\n"));
+                report + "\n" + whereToPost()));
         android.widget.Toast.makeText(this, "Copied — paste it into the report",
                 android.widget.Toast.LENGTH_SHORT).show();
     }
