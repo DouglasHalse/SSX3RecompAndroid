@@ -166,6 +166,7 @@ int vkr_frame_shared(VkrContext *c, int slot, uint32_t *w, uint32_t *h);
 /* The frame's extra images for frame rates above 60 (RECOMP_FPS): k < 0 =
  * how many, else the k-th's shared texture (-1 none). */
 int vkr_frame_shared_extra(VkrContext *c, int slot, int k);
+void vkr_shared_claim_fn(VkrContext *c, int (*claim)(int));
 void vkr_want_full(VkrContext *c, int on);
 
 #endif

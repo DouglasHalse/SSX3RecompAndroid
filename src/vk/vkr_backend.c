@@ -2530,8 +2530,11 @@ static void be_flip(const Nv2aTarget *t)
             vkr_want_full(s_vk, getenv("RECOMP_RECORD") || getenv("RECOMP_MBLUR_TEST"));
         }
         if (vkr_shared_wanted(s_vk, &sw, &sh, luid)
-            && (nh = xbox_FramebufferSharedMake(sw, sh, handles, dluid)) >= 4)
+            && (nh = xbox_FramebufferSharedMake(sw, sh, handles, dluid)) >= 4) {
+            extern int xbox_FramebufferSharedClaim(int i);
             vkr_shared_import(s_vk, handles, nh, sw, sh, dluid);
+            vkr_shared_claim_fn(s_vk, xbox_FramebufferSharedClaim);
+        }
     }
     {
         extern void ssx3_HfFlip(void);          /* hifps.c: draw matching per game frame */

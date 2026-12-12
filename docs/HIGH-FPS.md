@@ -54,6 +54,9 @@ matched: depth reprojection with the fitted camera (scene pass).
    (rider, camera, HUD, particles, shadows): no doubled HUD, no exploding
    geometry; worst-case frame time and 1% lows logged.
 4. No regression at 60 (the default stays 60 until the owner decides).
+5. AUDIO UNCHANGED: RECOMP_AUDIO_STATS=1 ([AUDIO] per second, toolkit
+   XAudio2 output) -- 48000 samples/s and 0 underruns, as at 60
+   (hifps_test.ps1 prints it; run with -Env @{RECOMP_MUTE='0'}).
 
 ## Queue
 
@@ -83,7 +86,7 @@ matched: depth reprojection with the fitted camera (scene pass).
       frame N) into its own target; snapshot it next to N-1 and N.
       Verification 3. Steps (item 4 showed the transforms ride in vertex
       attributes, so inputs AND constants are blended):
-  - [ ] 5a. xbox_vsh.vert: optional previous-frame input/constant bases and
+  - [x] 5a. xbox_vsh.vert: optional previous-frame input/constant bases and
         t in push constants (vertex range 84..96); inputs and c[] =
         mix(prev, cur, t) when t > 0; unchanged at t = 0 (verify 60 + 240).
   - [ ] 5b. Record the game frame's back-end calls (clears, targets, draws
@@ -156,3 +159,15 @@ matched: depth reprojection with the fitted camera (scene pass).
   matched draw (same n, same layout) lerp ALL vertex inputs and the
   constants between N-1 and N (static data lerps to itself; the transform
   attributes move); unmatched draws from N.
+- 2026-12-12: item 5a + fixes. xbox_vsh.vert: push constants 84..96
+  (prev_in_base, prev_const_base, hf_t; new vertex range in the pipeline
+  layout, pushed with every draw, 0 = off): inputs and c[] =
+  mix(prev, cur, hf_t) when hf_t > 0. Picture unchanged (snapshot).
+  Shared-texture CLAIM (toolkit gpu_present_shared_claim, renderer via
+  vkr_shared_claim_fn): a texture is free once the presenter has shown or
+  skipped it; the renderer copies only into claimed ones (none free = fewer
+  extra images that tick) -- no more keyed-mutex timeouts, even across a
+  170 ms presenter stall. Title bar adds "shown: N" when RECOMP_FPS is on
+  (FPS there = the game's own frames, 60). Audio check added
+  (RECOMP_AUDIO_STATS). 240: presented 239.5/s (min 231), game 60.0/60.0,
+  audio 48000 samples/s, 0 underruns; 60: all 60.0, audio 48000, 0 underruns.

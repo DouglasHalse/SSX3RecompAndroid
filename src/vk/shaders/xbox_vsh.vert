@@ -24,6 +24,12 @@ layout(push_constant) uniform PC {
     float squeeze_all;  /* 1: every vertex (pillarboxed 4:3 picture) */
     float hud_shift;    /* 2D draws anchored to a screen edge: NDC x offset after the squeeze */
     float keep_edges;   /* 1: a full-width pass -- its vertices on the screen edges stay there */
+    /* High frame rates (docs/HIGH-FPS.md): an image between two game
+     * frames blends this draw's inputs and constants with its counterpart
+     * in the previous frame, uploaded at these bases; hf_t = 0: off. */
+    layout(offset = 84) uint prev_in_base;
+    layout(offset = 88) uint prev_const_base;
+    layout(offset = 92) float hf_t;
 } pc;
 
 layout(location = 0) out vec4 v_d0;
@@ -64,13 +70,18 @@ vec4 src(uint w, uint vbase)
     vec4 s;
     if (mux == 1u)
         s = R[(w >> 2) & 15u];
-    else if (mux == 2u)
-        s = f[vbase + ((w >> 6) & 15u)];
-    else {
+    else if (mux == 2u) {
+        uint a = (w >> 6) & 15u;
+        s = f[vbase + a];
+        if (pc.hf_t > 0.0)
+            s = mix(f[pc.prev_in_base + uint(gl_VertexIndex) * pc.nin + a], s, pc.hf_t);
+    } else {
         int ci = int((w >> 20) & 255u) + (((w >> 11) & 1u) != 0u ? a0 : 0);
         if (ci < 0 || ci >= 192)
             ci = 0;
         s = f[pc.const_base + uint(ci)];
+        if (pc.hf_t > 0.0)
+            s = mix(f[pc.prev_const_base + uint(ci)], s, pc.hf_t);
     }
     s = vec4(s[(w >> 12) & 3u], s[(w >> 14) & 3u], s[(w >> 16) & 3u], s[(w >> 18) & 3u]);
     return ((w >> 10) & 1u) != 0u ? -s : s;

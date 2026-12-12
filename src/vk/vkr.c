@@ -120,6 +120,12 @@ struct VkrContext {
     uint32_t sh_w, sh_h;
     int sh_n, sh_next;
     int hf_k;                       /* images per game frame (RECOMP_FPS / 60; 1 = off) */
+    /* The blend of the next vsh draws with the previous game frame's
+     * (xbox_vsh.vert push constants 84..96): vec4 bases in the upload
+     * buffer and t; t = 0 = off (every draw pushes them). */
+    uint32_t hf_prev_in, hf_prev_const;
+    float hf_t;
+    int (*sh_claim)(int);           /* the presenter's "texture i is free: mine" (vkr_shared_claim_fn) */
     int sh_off;                     /* this submit must not use them (vkr_read_back) */
     int sh_dead;                    /* presenter stopped releasing them: readback for good */
     int sh_timeouts;                /* keyed-mutex timeouts in a row */
@@ -542,8 +548,9 @@ static int make_layout(VkrContext *c)
         {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL},
     };
     VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    VkPushConstantRange pcr[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 64},
-                                  {VK_SHADER_STAGE_FRAGMENT_BIT, 64, 20}};
+    VkPushConstantRange pcr[3] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 64},
+                                  {VK_SHADER_STAGE_FRAGMENT_BIT, 64, 20},
+                                  {VK_SHADER_STAGE_VERTEX_BIT, 84, 12}};   /* high-FPS blend (xbox_vsh.vert) */
     VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 
     c->vs = shader(c, xbox_vert_spv, xbox_vert_spv_len);
@@ -568,7 +575,7 @@ static int make_layout(VkrContext *c)
     di.bindingCount = 3; di.pBindings = b;
     CK(vkCreateDescriptorSetLayout(c->dev, &di, NULL, &c->dsl));
     li.setLayoutCount = 1; li.pSetLayouts = &c->dsl;
-    li.pushConstantRangeCount = 2; li.pPushConstantRanges = pcr;
+    li.pushConstantRangeCount = 3; li.pPushConstantRanges = pcr;
     CK(vkCreatePipelineLayout(c->dev, &li, NULL, &c->layout));
     return 1;
 }
@@ -2529,6 +2536,12 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     }
     pcu[0] = vb / 16; pcu[1] = nin ? nin : 1; pcu[2] = po / 16; pcu[3] = co / 16;
     vkCmdPushConstants(c->cmd, c->layout, VK_SHADER_STAGE_VERTEX_BIT, 32, 16, pcu);
+    {
+        uint32_t hf[3];
+        hf[0] = c->hf_prev_in; hf[1] = c->hf_prev_const;
+        memcpy(&hf[2], &c->hf_t, 4);
+        vkCmdPushConstants(c->cmd, c->layout, VK_SHADER_STAGE_VERTEX_BIT, 84, 12, hf);
+    }
     pcf[0] = st->alpha_func; pcf[1] = st->alpha_ref;
     {
         float ws = st->w_buffer ? 1.0f / c->zmax : 0.0f;
@@ -3047,6 +3060,15 @@ static int shared_copy_to(VkrContext *c, VkImage src)
     int t = c->sh_next;
     if (!c->sh_n || c->sh_off || c->sh_dead || c->sh_w != c->sw || c->sh_h != c->sh)
         return -1;
+    if (c->sh_claim) {
+        /* Only a texture the presenter has handed back (it may still hold
+         * queued frames' textures): claimed, or none this time. */
+        int tries;
+        for (tries = 0; tries < c->sh_n && !c->sh_claim(t); tries++)
+            t = (t + 1) % c->sh_n;
+        if (tries == c->sh_n)
+            return -1;
+    }
     b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     b.subresourceRange.levelCount = 1; b.subresourceRange.layerCount = 1;
     b.image = c->sh_img[t];
@@ -3314,4 +3336,11 @@ int vkr_read_back(VkrContext *c, uint8_t *out)
     if (slot >= 0)
         vkr_frame_release(c, slot);
     return px != NULL;
+}
+
+/* The presenter's claim for a shared texture (1 = free, now the renderer's);
+ * NULL = always copy into the next one. */
+void vkr_shared_claim_fn(VkrContext *c, int (*claim)(int))
+{
+    c->sh_claim = claim;
 }

@@ -8,6 +8,7 @@ param([int]$Target = 60, [int]$Seconds = 40, [switch]$Full, [string]$Dir = "", [
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Dir) { $Dir = Join-Path $root "work\hifps" }
 $e = @{ RECOMP_AUTONAV = "race,peak=0,mode=0,event=0"; RECOMP_AI_PILOT = "1"; RECOMP_FPS_STATS = "1"
+        RECOMP_AUDIO_STATS = "1"
         RECOMP_FPS = "$Target"; RECOMP_RES = "1080" }
 # Above 60 on the test monitor (59.95 Hz): no vsync, each frame presented
 # at its own time (the frames of a tick are published together, stamped
@@ -49,6 +50,13 @@ function mx($i) { if ($rows.Count) { ($rows | ForEach-Object { $_[$i] } | Measur
 "  game frames/s    avg $(avg 1) (min $(mn 1), max $(mx 1))"
 "  presented/s      avg $(avg 2) (min $(mn 2), max $(mx 2))"
 "  new presented/s  avg $(avg 3) (min $(mn 3), max $(mx 3))"
+# Audio: runs on the game's clock and must be unaffected by the frame rate.
+$au = [regex]::Matches($txt, "\[AUDIO\] second: (\d+) samples/s, underruns (\d+)") | Select-Object -Skip 15
+if ($au.Count) {
+    $rates = $au | ForEach-Object { [int]$_.Groups[1].Value }
+    $und = ($au | Select-Object -Last 1).Groups[2].Value
+    "  audio            avg {0:N0} samples/s (min {1}, max {2}), underruns {3}" -f ($rates | Measure-Object -Average).Average, ($rates | Measure-Object -Minimum).Minimum, ($rates | Measure-Object -Maximum).Maximum, $und
+}
 if ($txt -match "event result: ([^\r\n]*)") { "  race: $($matches[1])" }
 if ($txt -match "\[CRASH\]") { "  CRASH in the log" }
 $now = if (Test-Path $pidFile) { [int](Get-Content $pidFile) } else { 0 }
