@@ -2217,6 +2217,14 @@ static int be_draw_vsh(const Nv2aTarget *t, uint32_t prim, const float *in, uint
             float z0 = 0.0f;
             progs_note(p->hash, vsh_first_w(in, p, &z0));
         }
+        {
+            /* High FPS (hifps.c, RECOMP_HF_MATCH): how this draw pairs up
+             * with the previous game frame's. */
+            extern void ssx3_HfNoteDraw(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, const float *,
+                                        const void *const[4], const float (*)[4], int);
+            ssx3_HfNoteDraw(p->hash, prim, n, k, p->nin, in, (const void *const *)st.tex, p->consts,
+                            offscreen ? 2 : draw_is_2d(in, p) ? 1 : 0);
+        }
         t2 = s_stats ? now_ms() : 0;
         if (!vkr_draw_vsh(s_vk, in, n, p->nin, &p->ins[0][0], p->nins, p->hash, p->consts,
                           idx, k, &st))
@@ -2524,6 +2532,10 @@ static void be_flip(const Nv2aTarget *t)
         if (vkr_shared_wanted(s_vk, &sw, &sh, luid)
             && (nh = xbox_FramebufferSharedMake(sw, sh, handles, dluid)) >= 4)
             vkr_shared_import(s_vk, handles, nh, sw, sh, dluid);
+    }
+    {
+        extern void ssx3_HfFlip(void);          /* hifps.c: draw matching per game frame */
+        ssx3_HfFlip();
     }
     j.slot = vkr_flip_submit(s_vk);
     j.frame = s_draw_frame++;

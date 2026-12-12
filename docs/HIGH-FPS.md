@@ -73,7 +73,7 @@ matched: depth reprojection with the fitted camera (scene pass).
       the target rate (display refresh, or as fast as possible), each
       slot filled with the newest available image; still only game frames
       (repeats). Verification 1 + 4; [PRESENT] at the target rate.
-- [ ] 4. Frame capture for interpolation: keep the previous game frame's
+- [x] 4. Frame capture for interpolation: keep the previous game frame's
       draw list in the back-end (per draw: pipeline key, vertex buffer
       address/stride/count, textures, constant block) and log how well
       frame N's draws match N-1's (matched %, per category: 3D world,
@@ -129,3 +129,17 @@ matched: depth reprojection with the fitted camera (scene pass).
   RECOMP_PRESENT_TIMING=timed, set by hifps_test.ps1 for targets != 60):
   240 -> 239.8 presented/s; 120 -> 120.1/s over 97 s; 60 unchanged
   (60.0); game updates 60.0/s in all. Frames are still REPEATS (item 5).
+- 2026-12-12: item 4. RECOMP_HF_MATCH=1 ([HFMATCH] per second, hifps.c,
+  noted from be_draw_vsh, matched at each flip): Snow Jam race ~1250 3D,
+  ~120 2D, ~50 offscreen (shadow) draws per frame. Key = program +
+  primitive + vertex/index counts + textures: 3D 99.8%, 2D 100%, offscreen
+  100% matched to the previous frame. With the first vertices' inputs in
+  the key 3D matched 0%: per matched draw, vertex 0's attributes a2..a5
+  change in 89-96% of draws (avg |d| 30-50) while a0 (position) changes in
+  2% -- the meshes are object space and the WORLD TRANSFORM comes as
+  constant vertex attributes (a 4x4 in a2..a5, SET_VERTEX_DATA-style).
+  Constants c[] differ on every matched draw (global per-frame registers).
+  2D: inputs static; offscreen: a3/a4 change. So interpolation = for each
+  matched draw (same n, same layout) lerp ALL vertex inputs and the
+  constants between N-1 and N (static data lerps to itself; the transform
+  attributes move); unmatched draws from N.
