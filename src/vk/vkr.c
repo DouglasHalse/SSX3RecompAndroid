@@ -8,6 +8,11 @@
 # define VKRLOG(...) fprintf(stderr, __VA_ARGS__)
 #endif
 #include "../log.h"
+#include "../gpu_profile.h"
+
+#ifdef __ANDROID__
+# include <unistd.h>
+#endif
 
 #include "vkr_thread.h"
 #include <stdio.h>
@@ -482,13 +487,75 @@ static void pcache_save_locked(VkrContext *c)
 
 /* Every pipeline goes through here: the cache is externally synchronised, and
  * a save happens off the render thread's critical path when it has grown. */
+
+#ifdef __ANDROID__
+/* vkCreateGraphicsPipelines cannot be interrupted. When a driver never returns
+ * from it the render thread is gone and the port shows "Loading..." for ever,
+ * with no error and no way back; the only exit is out of the process. Leave a
+ * note first so the next start uses the software rasteriser instead of hanging
+ * again. A healthy driver needs milliseconds per pipeline (the slowest
+ * measured is 120 ms), so the default 20 s is far outside normal. */
+static volatile int s_pipes_done, s_pipes_started;
+static double s_pipe_progress_ms;
+static int s_pipe_stall_s = 20;
+
+static void *pipe_stall_watch(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (s_pipes_started > s_pipes_done
+                && vkr_now_ms() - s_pipe_progress_ms > 1000.0 * s_pipe_stall_s) {
+            fprintf(stderr, "[VKR] no pipeline in %d s with one in flight: this "
+                            "driver cannot build the renderer's shaders. Writing "
+                            "the software fallback; the next start uses it.\n",
+                    s_pipe_stall_s);
+            fflush(NULL);
+            gpu_profile_persist_software("pipeline compile did not finish");
+            /* stderr is a pipe that a thread copies into the log file;
+             * _exit below does not wait for it to drain. */
+            usleep(300 * 1000);
+            _exit(120);
+        }
+        usleep(100 * 1000);
+    }
+    return NULL;
+}
+
+static void pipe_stall_arm(void)
+{
+    static int armed;
+    pthread_t th;
+    const char *e;
+
+    if (armed)
+        return;
+    armed = 1;
+    e = getenv("RECOMP_GPU_STALL_S");
+    if (e && atoi(e) > 0)
+        s_pipe_stall_s = atoi(e);
+    s_pipe_progress_ms = vkr_now_ms();
+    if (pthread_create(&th, NULL, pipe_stall_watch, NULL) == 0)
+        pthread_detach(th);
+}
+#else
+static void pipe_stall_arm(void) {}
+#endif
+
 static VkResult pcache_graphics(VkrContext *c, const VkGraphicsPipelineCreateInfo *pi,
                                 VkPipeline *out)
 {
     VkResult r;
 
+    pipe_stall_arm();
     pthread_mutex_lock(&c->pc_lock);
+#ifdef __ANDROID__
+    s_pipes_started++;
+#endif
     r = vkCreateGraphicsPipelines(c->dev, c->pcache, 1, pi, NULL, out);
+#ifdef __ANDROID__
+    s_pipes_done++;
+    s_pipe_progress_ms = vkr_now_ms();
+#endif
     if (r == VK_SUCCESS && ++c->pcache_dirty >= 16
             && vkr_now_ms() - c->pcache_saved_at > 5000.0)
         pcache_save_locked(c);
@@ -1466,6 +1533,23 @@ VkrContext *vkr_create(void)
                  VK_VERSION_PATCH(p.driverVersion));
         report_write(c->legacy ? "render pass path" : "dynamic rendering",
                      c->apiver, c->devname, NULL);
+        {
+            GpuProfile gp = gpu_profile_classify(p.deviceName, p.vendorID,
+                                                 VK_VERSION_MAJOR(p.apiVersion),
+                                                 VK_VERSION_MINOR(p.apiVersion),
+                                                 VK_VERSION_MAJOR(p.driverVersion),
+                                                 VK_VERSION_MINOR(p.driverVersion));
+
+            if (gp.use_sw) {
+                fprintf(stderr, "[VKR] %s: software rasteriser kept - %s\n",
+                        gp.family, gp.reason);
+                vkDestroyInstance(c->inst, NULL);
+                c->inst = VK_NULL_HANDLE;
+                goto fail;
+            }
+            fprintf(stderr, "[VKR] profile: %s, tier %d (%s)\n",
+                    gp.family, gp.tier, gp.reason);
+        }
     }
     vkGetPhysicalDeviceMemoryProperties(c->phys, &c->mem);
     vkGetPhysicalDeviceQueueFamilyProperties(c->phys, &nq, NULL);
