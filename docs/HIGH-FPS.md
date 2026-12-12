@@ -57,7 +57,7 @@ matched: depth reprojection with the fitted camera (scene pass).
 
 ## Queue
 
-- [ ] 1. Measurement first: log game updates/s ([FPS] line: updates,
+- [x] 1. Measurement first: log game updates/s ([FPS] line: updates,
       rendered game frames, presented frames, unique presented frames per
       second) and a frame-difference counter at the presenter; a script
       `tools\hifps_test.ps1 -Target 120|144|240|0` that runs a Snow Jam
@@ -101,3 +101,10 @@ matched: depth reprojection with the fitted camera (scene pass).
 - [ ] 10. Docs: README (players), CLAUDE.md (agents), this file's log.
 
 ## Log
+- 2026-12-12: item 1. RECOMP_FPS_STATS=1 -> [FPS] once a second (src/hifps.c):
+  game updates (sub_000CC8F0 wrapper), game frames (presenter flips),
+  presented, new presented (toolkit xbox_FramebufferCounters, cumulative
+  counters in fb_present.c; Windows presenter only). tools\hifps_test.ps1
+  -Target N [-Seconds S] [-Full]: Snow Jam on the AI pilot, averages over
+  the race. Baseline (60): updates 60.0, game frames 60.0, presented 60.0,
+  new 60.0 per second (46 s of race).

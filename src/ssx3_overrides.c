@@ -772,6 +772,10 @@ void sub_000CC8F0(void)
         keep = e && *e && *e != '0';
     }
     ssx3_CamPreUpdate();                  /* the modern race camera: camera_mode.c */
+    {
+        extern void ssx3_HfUpdateTick(void);  /* hifps.c: updates per second */
+        ssx3_HfUpdateTick();
+    }
     sub_000CC8F0_gen();
     ssx3_CamPostUpdate(self);
     app = MEM32(VA(0x003A930C));
