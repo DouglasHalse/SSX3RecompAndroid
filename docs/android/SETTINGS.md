@@ -36,6 +36,7 @@ one-off).
 | Motion blur | Off / On | `RECOMP_MBLUR` |
 | HUD at screen edges | Off / On | `RECOMP_HUD_EDGES` |
 | Frame counter | Off / On | `RECOMP_FPS_OVERLAY` |
+| On-screen controls | Auto / On / Off | `RECOMP_TOUCH_PAD` |
 | Audio | Stereo / 5.1 | `RECOMP_AUDIO_CHANNELS` |
 | Skip intro | Off / On | `RECOMP_SKIP_INTRO` |
 | Fast loading | Off / On | `RECOMP_FAST_BOOT` |
@@ -54,8 +55,10 @@ directory name (`hd-textures`, or `0` for off), `RECOMP_MBLUR` a strength
 
 ## What applies when
 
-Draw distance, HUD placement and the frame counter take effect as the value
-changes: their readers look at the variable again on the next frame.
+Draw distance, HUD placement, the frame counter and the on-screen controls take
+effect as the value changes: their readers look at the variable again on the next
+frame. *Auto* hides the pad while the controller is the thing being used, and the
+next touch on the screen brings it back; *On* keeps it there beside a controller.
 
 The rest are read while the renderer or the title starts, so changing one marks
 the row with a small square and shows *restart needed* under the list. They take

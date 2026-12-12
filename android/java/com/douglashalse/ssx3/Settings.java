@@ -124,6 +124,12 @@ public final class Settings {
         ALL.add(toggle("Game", "Money cheat", "Unlocks the lodges' money cheat",
                 "money", "RECOMP_MONEY_CHEAT", false));
 
+        /* Controls */
+        ALL.add(new Opt("Controls", "On-screen controls",
+                "Auto hides the pad once a controller is used; a touch brings it back",
+                "touch_pad", "RECOMP_TOUCH_PAD",
+                new String[] {"Auto", "On", "Off"}, new String[] {"auto", "1", "0"}, 0));
+
         /* Advanced */
         ALL.add(new Opt(ADVANCED, "Log level", "How much the log records",
                 "log_level", "RECOMP_LOG_LEVEL",
