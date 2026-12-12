@@ -98,7 +98,7 @@ matched: depth reprojection with the fitted camera (scene pass).
         draws from N as they are; 2D not blended. Snapshot N-1 / t / N.
   - [x] 5d. Stamps: the in-between images at vbl + k/K and frame N one tick
         later (one frame of latency); verification 1-3.
-- [ ] 6. Matrix interpolation done right: lerp breaks rotations (shrink,
+- [x] 6. Matrix interpolation done right: lerp breaks rotations (shrink,
       shear); decompose the transform constants (camera view/projection,
       object world, bone palettes) or slerp the rotation part; detect
       camera cuts / teleports (resets, replays) and do not interpolate
@@ -200,3 +200,22 @@ matched: depth reprojection with the fitted camera (scene pass).
   riders (one in the air, one near) and camera in between, HUD steady, no
   broken geometry. Not yet judged on a real 120 Hz display (owner's main
   monitor) -- the test monitor is 60 Hz.
+- 2026-12-12: item 6. (a) Rotations: frames are 1/60 s apart; even a
+  720 deg/s spin turns 12 deg per frame, where lerping a rotation shrinks
+  by cos(6 deg) = 0.5% at most -- no decomposition needed (snapshots show
+  no shrink). (b) Pairing: among the previous frame's unused draws with the
+  same key, the one with the closest vertex-0 inputs (instances of one mesh
+  do not keep their order; the k-th-with-k-th pairing blended one tree into
+  another and made 30% of draws look like jumps). (c) Per-draw guard: a
+  matched draw whose vertex-0 attribute changed by > 50% of its own size
+  (RELATIVE: the values are camera-relative/large; RECOMP_HF_JUMP) is not
+  blended. (d) Camera cuts from the game's own camera: the scene pass's
+  fitted camera (s_cam: eye + view-projection, from the terrain program each
+  frame) moved > 4 m or turned > 25 deg in one frame -> nothing blended that
+  frame ([HFPS] camera cut). Constants were no use for this (many registers
+  change sharply every frame: c54, c57, c144 ...). 60 s race at 120: 2
+  camera cuts -- the fly-over -> race start (14.9 s, right after the
+  briefing) and an Uber trick's flash + trick camera (67.9 s, dump
+  checked) -- 0 false cuts in riding; game 60.0/60.0, presented 120.0/s,
+  audio 48000, 0 underruns. Diagnostics: RECOMP_HF_JUMPLOG ([HFJUMP],
+  [HFJUMPC] histograms), RECOMP_HF_DUMP_CUT.

@@ -95,6 +95,7 @@ _Static_assert(sizeof(VkrVertex) == sizeof(Nv2aVshOutput),
 #define PRIM_POLYGON        10
 
 static VkrContext *s_vk;
+static volatile int s_hf_cut_dump;      /* high FPS, RECOMP_HF_DUMP_CUT: dump around the next cut */
 static uint32_t s_w, s_h, s_zmax;
 static int s_dirty;                     /* drawn since the last flip */
 
@@ -377,7 +378,8 @@ static void hf_check(int slot, int extra)
     } else if (w == kw && h == kh) {
         img_sum += img_diff(full, keep[1], n, &img_mx);              /* image vs frame N */
         img_n++;
-        if (dump_at >= 0 && frames >= dump_at) {
+        if ((dump_at >= 0 && frames >= dump_at) || s_hf_cut_dump) {
+            s_hf_cut_dump = 0;
             ppm_write("hf_a_prev.ppm", keep[0], w, h);
             ppm_write("hf_b_between.ppm", full, w, h);
             ppm_write("hf_c_next.ppm", keep[1], w, h);
@@ -2204,17 +2206,159 @@ static void hf_pair(void)
         head[b] = i;
     }
     for (i = 0; i < nc; i++) {
-        int b, j, *link;
+        /* Among the previous frame's unused draws with this key, the one
+         * whose vertex-0 inputs are closest (instances of one mesh -- trees,
+         * fence segments -- need not come in the same order every frame). */
+        int b, j, *link, *best_link = NULL, best = -1, seen = 0;
+        float best_d = 3.0e38f;
+        const float *a;
         s_hf_match[i] = -1;
         if (cv[i].op != HF_VSH || !next) continue;
+        a = (const float *)(s_hf_arenav[s_hf_cur] + cv[i].in);
         b = (int)(cv[i].key % HB);
         link = &head[b];
-        for (j = *link; j >= 0; link = &next[j], j = *link)
-            if (pv[j].key == cv[i].key && pv[j].n == cv[i].n && pv[j].nin == cv[i].nin)
-                break;
-        if (j >= 0) {
-            s_hf_match[i] = j;
-            *link = next[j];                    /* used: unlink */
+        for (j = *link; j >= 0 && seen < 64; link = &next[j], j = *link) {
+            const float *q;
+            float d = 0.0f;
+            int z, m;
+            if (pv[j].key != cv[i].key || pv[j].n != cv[i].n || pv[j].nin != cv[i].nin)
+                continue;
+            seen++;
+            q = (const float *)(s_hf_arenav[s_hf_cur ^ 1] + pv[j].in);
+            m = (int)(cv[i].nin ? cv[i].nin : 1) * 4;
+            for (z = 0; z < m; z++) {
+                float x = a[z] - q[z];
+                d += x * x;
+            }
+            if (d < best_d) { best_d = d; best = j; best_link = link; }
+            if (d == 0.0f) break;
+        }
+        if (best >= 0) {
+            s_hf_match[i] = best;
+            *best_link = next[best];            /* used: unlink */
+        }
+    }
+    {
+        /* Cuts and teleports (item 6): a matched draw whose vertex-0 inputs
+         * (the transform rides there, a2..a5) changed by more than half
+         * their own size since the previous frame is not blended -- RELATIVE,
+         * because these values are camera-relative: a distant object moves
+         * hundreds of units when the camera turns a degree (~1.7%), a cut or
+         * a reset changes them by ~100%. More than 70% of the matched draws
+         * jumping = a cut (camera switch, race start, reset): nothing is
+         * blended that frame. RECOMP_HF_JUMP=<ratio> (default 0.5). */
+        static float lim = -1.0f;
+        int nm = 0, nj = 0;
+        const uint8_t *pa = s_hf_arenav[s_hf_cur ^ 1], *ca = s_hf_arenav[s_hf_cur];
+        if (lim < 0.0f) {
+            const char *e = getenv("RECOMP_HF_JUMP");
+            lim = e && *e ? (float)atof(e) : 0.5f;
+        }
+        for (i = 0; i < nc; i++) {
+            int j = s_hf_match[i], q, m;
+            const float *a, *b;
+            float d = 0.0f;
+            if (j < 0) continue;
+            nm++;
+            a = (const float *)(ca + cv[i].in); b = (const float *)(pa + pv[j].in);
+            m = (int)(cv[i].nin ? cv[i].nin : 1) * 4;
+            for (q = 0; q < m; q += 4) {             /* per attribute: |a-b| / max(|a|,|b|) */
+                float dd = 0.0f, na = 0.0f, nb = 0.0f, r;
+                int cc;
+                for (cc = 0; cc < 4; cc++) {
+                    float x = a[q + cc] - b[q + cc];
+                    dd += x * x; na += a[q + cc] * a[q + cc]; nb += b[q + cc] * b[q + cc];
+                }
+                r = sqrtf(dd) / (sqrtf(na > nb ? na : nb) + 1.0f);
+                if (r > d) d = r;
+            }
+            {   /* RECOMP_HF_JUMPLOG=1: per second, how far matched draws' vertex 0 moved */
+                static int on = -1;
+                static unsigned hist[8], att[16];
+                static double t0;
+                if (on < 0) on = getenv("RECOMP_HF_JUMPLOG") != NULL;
+                if (on) {
+                    int bkt = d < 0.001f ? 0 : d < 0.01f ? 1 : d < 0.05f ? 2 : d < 0.2f ? 3 : d < 0.5f ? 4 : d < 1.0f ? 5 : 6;
+                    hist[bkt]++;
+                    if (d >= 0.5f)              /* which attribute moved most */
+                        for (q = 0; q < m; q += 4) {
+                            float dd = 0.0f, na = 0.0f, nb = 0.0f;
+                            int cc;
+                            for (cc = 0; cc < 4; cc++) {
+                                float x = a[q + cc] - b[q + cc];
+                                dd += x * x; na += a[q + cc] * a[q + cc]; nb += b[q + cc] * b[q + cc];
+                            }
+                            if (sqrtf(dd) / (sqrtf(na > nb ? na : nb) + 1.0f) >= d * 0.999f) {
+                                att[q / 4 < 16 ? q / 4 : 15]++;
+                                break;
+                            }
+                        }
+                    if (now_ms() - t0 >= 1000.0) {
+                        fprintf(stderr, "[HFJUMP] relative <.001 %u, <.01 %u, <.05 %u, <.2 %u, <.5 %u, <1 %u, more %u;"
+                                " big ones by attribute: a0 %u a1 %u a2 %u a3 %u a4 %u a5 %u a6 %u a7 %u a8 %u\n",
+                                hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6],
+                                att[0], att[1], att[2], att[3], att[4], att[5], att[6], att[7], att[8]);
+                        memset(hist, 0, sizeof hist); memset(att, 0, sizeof att); t0 = now_ms();
+                    }
+                }
+            }
+            {   /* the constants too: the camera may ride there (relative, per register) */
+                const float (*ka)[4] = (const float (*)[4])(ca + cv[i].consts);
+                const float (*kb)[4] = (const float (*)[4])(pa + pv[j].consts);
+                float dk = 0.0f;
+                int r, worst = -1;
+                for (r = 0; r < 192; r++) {
+                    float dd = 0.0f, na = 0.0f, nb = 0.0f, x;
+                    int cc;
+                    for (cc = 0; cc < 4; cc++) {
+                        x = ka[r][cc] - kb[r][cc];
+                        dd += x * x; na += ka[r][cc] * ka[r][cc]; nb += kb[r][cc] * kb[r][cc];
+                    }
+                    x = sqrtf(dd) / (sqrtf(na > nb ? na : nb) + 1e-3f);
+                    if (x > dk) { dk = x; worst = r; }
+                }
+                {
+                    static int on = -1;
+                    static unsigned hist[7], reg[192];
+                    static double t0;
+                    if (on < 0) on = getenv("RECOMP_HF_JUMPLOG") != NULL;
+                    if (on) {
+                        int bkt = dk < 0.001f ? 0 : dk < 0.01f ? 1 : dk < 0.05f ? 2 : dk < 0.2f ? 3 : dk < 0.5f ? 4 : dk < 1.0f ? 5 : 6;
+                        hist[bkt]++;
+                        if (dk >= 0.5f && worst >= 0) reg[worst]++;
+                        if (now_ms() - t0 >= 1000.0) {
+                            char b[256];
+                            int l = 0, rr, top;
+                            for (top = 0; top < 4; top++) {        /* the 4 registers jumping most often */
+                                int bi = -1;
+                                for (rr = 0; rr < 192; rr++)
+                                    if (reg[rr] && (bi < 0 || reg[rr] > reg[bi])) bi = rr;
+                                if (bi < 0) break;
+                                l += snprintf(b + l, sizeof b - (size_t)l, " c%d x%u", bi, reg[bi]);
+                                reg[bi] = 0;
+                            }
+                            b[l] = 0;
+                            fprintf(stderr, "[HFJUMPC] constants relative <.001 %u, <.01 %u, <.05 %u, <.2 %u, "
+                                    "<.5 %u, <1 %u, more %u; jumping:%s\n", hist[0], hist[1], hist[2], hist[3],
+                                    hist[4], hist[5], hist[6], b);
+                            memset(hist, 0, sizeof hist); memset(reg, 0, sizeof reg); t0 = now_ms();
+                        }
+                    }
+                }
+            }
+            if (d > lim) { s_hf_match[i] = -1; nj++; }
+        }
+        if (nm && nj * 10 > nm * 7) {
+            for (i = 0; i < nc; i++) s_hf_match[i] = -1;
+            if (getenv("RECOMP_FPS_STATS"))
+                fprintf(stderr, "[HFPS] cut: %d of %d matched draws jumped, frame not blended\n", nj, nm);
+            {
+                static int once;
+                if (!once && getenv("RECOMP_HF_DUMP_CUT") && s_draw_frame > 1500) {
+                    once = 1;
+                    s_hf_cut_dump = 1;
+                }
+            }
         }
     }
 }
@@ -2897,6 +3041,38 @@ static void be_flip(const Nv2aTarget *t)
          * at t = k/K (5c). */
         int k;
         hf_pair();
+        {
+            /* A camera cut (fly-over to the start, a reset, a camera
+             * switch): the camera the scene pass fits from the terrain each
+             * frame (s_cam) jumped more than 4 m or turned more than 25
+             * degrees since the previous frame -- then nothing is blended. */
+            static float pe[3], pf[3];
+            static int have;
+            int cut = 0, q;
+            if (s_cam.valid) {
+                float f[3], n = 0.0f, d = 0.0f, dot = 0.0f;
+                for (q = 0; q < 3; q++) { f[q] = (float)s_cam.m[3][q]; n += f[q] * f[q]; }
+                n = sqrtf(n);
+                for (q = 0; q < 3 && n > 0.0f; q++) f[q] /= n;
+                if (have) {
+                    for (q = 0; q < 3; q++) {
+                        float x = (float)s_cam.eye[q] - pe[q];
+                        d += x * x;
+                        dot += f[q] * pf[q];
+                    }
+                    cut = d > 400.0f * 400.0f || dot < 0.906f;
+                }
+                for (q = 0; q < 3; q++) { pe[q] = (float)s_cam.eye[q]; pf[q] = f[q]; }
+                have = 1;
+            }
+            if (cut && s_hf_match) {
+                int q2;
+                for (q2 = 0; q2 < s_hf_nops; q2++) s_hf_match[q2] = -1;
+                if (getenv("RECOMP_FPS_STATS"))
+                    fprintf(stderr, "[HFPS] camera cut: not blended\n");
+                if (getenv("RECOMP_HF_DUMP_CUT") && !s_hf_cut_dump) s_hf_cut_dump = 1;
+            }
+        }
         for (k = 1; k < s_hf_k; k++) {
             FlipJob x = j;
             hf_replay((float)k / (float)s_hf_k);
