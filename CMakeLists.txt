@@ -68,6 +68,7 @@ file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 # Core game sources
 set(GAME_SOURCES
     src/main.c
+    src/gpu_profile.c
     src/log.c
     src/prof.c
     src/journal.c
@@ -288,6 +289,13 @@ else()
     enable_testing()
     add_executable(mods_list_test tests/mods_list_test.c src/launcher/mods_list.c)
     add_test(NAME mods_list_test COMMAND mods_list_test)
+endif()
+
+# ctest: the renderer table and the gpu.cfg record (tests/gpu_profile_test.c).
+if(UNIX AND NOT ANDROID)
+    enable_testing()
+    add_executable(gpu_profile_test tests/gpu_profile_test.c src/gpu_profile.c)
+    add_test(NAME gpu_profile_test COMMAND gpu_profile_test)
 endif()
 
 # ctest: the texture dump skips surfaces redrawn every frame (tests/hdtex_dump_test.c).

@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <android/log.h>
 #include "thread_tune.h"
+#include "../gpu_profile.h"
 
 extern int ssx3_main(int argc, char **argv);        /* src/main.c, -Dmain=ssx3_main */
 extern void xbox_FramebufferWindowRunHere(void);    /* toolkit: fb_present_sdl.c */
@@ -154,7 +155,11 @@ static void load_env_file_named(const char *root, const char *name)
             *--end = 0;
         if (!*p)
             continue;
-        setenv(p, val, 0);
+        /* Files are applied in order and the later one wins: recomp.cfg is what
+         * the launcher wrote and exported, env.cfg is the operator override and
+         * gpu.cfg is what a failed run recorded. Without overwrite the exports
+         * silently beat every file, and a knob set in a file does nothing. */
+        setenv(p, val, 1);
         n++;
     }
     fclose(f);
@@ -169,6 +174,7 @@ static void load_env_file(const char *root)
 {
     load_env_file_named(root, "recomp.cfg");
     load_env_file_named(root, "env.cfg");
+    load_env_file_named(root, "gpu.cfg");
     load_env_file_named("/sdcard/Download", "ssx3-env.cfg");
 }
 
@@ -246,6 +252,7 @@ int main(int argc, char **argv)
     }
     setenv("TMPDIR", root, 1);
 
+    gpu_profile_set_conf_dir(root);
     load_env_file(root);
     /* The port writes its own log file: stderr is a pipe nobody drains on
      * Android, and a run that fills it stops where it stands. The crash report

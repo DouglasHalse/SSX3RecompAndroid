@@ -135,6 +135,14 @@ public final class Settings {
                 "log_level", "RECOMP_LOG_LEVEL",
                 new String[] {"Errors only", "Warnings", "Normal", "Detailed", "Everything"},
                 new String[] {"error", "warn", "info", "debug", "trace"}, 2));
+        /* Auto is a rule, not a guess: Adreno 5xx keeps the software
+         * rasteriser because its compiler cannot build the combiner shader,
+         * and a driver that fails here is recorded in gpu.cfg. Vulkan forces
+         * the GPU path for a device the rule does not know about. */
+        ALL.add(new Opt(ADVANCED, "Renderer", "Auto picks per GPU; Vulkan forces the GPU path",
+                "gpu", "RECOMP_GPU",
+                new String[] {"Auto", "Vulkan", "Software"},
+                new String[] {"auto", "vk", "sw"}, 0));
     }
 
     private static final String PREFS = "settings";
