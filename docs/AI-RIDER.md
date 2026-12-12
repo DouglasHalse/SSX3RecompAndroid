@@ -144,3 +144,9 @@ Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
   how the game hands a rider the next section (a gate/trigger at the arch,
   or proximity to the next line's start: sub_35B30 and its callers, the path
   list the line fields at base+0x4F0.. come from).
+- 2026-12-12 (owner): the race-finish fences DO collide in the real game
+  and must be ridden around; a full AI path for the rival All Peak / peak
+  races should exist in the game data/code. Item 7 continues as: find how
+  an event's AI path set is chosen and loaded, whether the All Peak Race
+  (rival challenge) has its own continuous path, and why player 1 gets the
+  per-peak race lines that end in the fenced finishes.
