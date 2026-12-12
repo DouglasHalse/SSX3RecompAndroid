@@ -1131,7 +1131,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                 if (rl && *rl) {
                     /* Started by RecompLauncher: logs\ in its data folder
                      * for this game, not beside the player's copy. */
+                    char *p;
                     snprintf(base, sizeof base, "%s", rl);
+                    /* it may not exist yet: make it, every level */
+                    for (p = base; *p; p++)
+                        if ((*p == '\\' || *p == '/') && p > base && p[-1] != ':') {
+                            char c = *p;
+                            *p = 0;
+                            CreateDirectoryA(base, NULL);
+                            *p = c;
+                        }
+                    CreateDirectoryA(base, NULL);
                 } else {
                     GetFullPathNameA(s_game_dir, sizeof base, base, NULL);
                     if ((slash = strrchr(base, '\\')) != NULL)
@@ -1151,6 +1161,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                          st.wDay, st.wHour, st.wMinute, st.wSecond);
                 if (freopen(logp, "w", stderr))
                     setvbuf(stderr, NULL, _IONBF, 0);
+                else    /* a failed freopen leaves stderr closed: a write would abort */
+                    freopen("NUL", "w", stderr);
                 {
                     /* latest.txt: which file is this session's ("send me your log") */
                     char lp[700];
