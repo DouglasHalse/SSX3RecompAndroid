@@ -29,6 +29,9 @@ $route += $(if ($Pilot -eq "ai") { "aipilot" } else { "autopilot" })
 $e = @{ RECOMP_RES = "1080"; RECOMP_AUTONAV = "keys:$route"
         RECOMP_LOG_LEVEL = "debug" }
 if ($Pilot -eq "autopilot") { $e["RECOMP_AUTOPILOT_BOOST"] = "1" }
+# The AI's normal pace does not make the 25:00: ride at a far-behind
+# computer rider's catch-up speed (rubber band, src/ai_rider.c).
+if ($Pilot -eq "ai") { $e["RECOMP_AI_PILOT_CATCHUP"] = "1.3" }
 foreach ($k in $Env.Keys) { $e[$k] = $Env[$k] }
 & "$PSScriptRoot\live.ps1" start -Dir $Dir -Save allpeak -Env $e
 $log = Join-Path $Dir "stderr.txt"

@@ -53,6 +53,13 @@ extern int ssx3_AutopilotOn(void);                 /* autopilot.c */
 extern int ssx3_AutopilotToggle(void);
 
 static int s_pilot = -1;
+/* RECOMP_AI_PILOT_CATCHUP=<scale> (e.g. 1.3): player 1's speed scale
+ * (base+0x36C, which the physics multiply by) pinned while the pilot rides
+ * -- what the rubber band gives a computer rider far behind the leader:
+ * sub_193B0's target is 1.1 * (1 + (gap - threshold) / threshold), no upper
+ * clamp, approached by sub_1F290 at 0.05/s. For the All Peak time challenge
+ * (the AI's normal pace does not make 25:00); normal races leave it off. */
+static float s_catchup = -1.0f;
 /* Fallback at a section end (All Peak Race): the AI line of a section ends
  * inside that peak's own finish funnel, fenced off in this race, and the
  * AI (and its own reset) keeps riding into the fence. With no progress
@@ -61,6 +68,7 @@ static int s_pilot = -1;
  * end) rides until the game hands over the next section, then the AI again. */
 static int s_fb_ev = -1, s_fallback;
 static uint32_t s_sticky_path;                    /* continuation in force (below) */
+void ssx3_AiPilotPathCheck(uint32_t base, uint32_t before);
 static float s_best_d, s_fb_d;
 static uint32_t s_best_ms;
 static int s_punch_all = -1;                      /* RECOMP_AI_PILOT_PUNCH, default 1 */
@@ -235,6 +243,14 @@ static void pilot(uint32_t self, uint32_t rec)
     }
     if (!shadow_bind(base))
         return;
+    if (s_catchup < 0.0f) {
+        const char *e = getenv("RECOMP_AI_PILOT_CATCHUP");
+        s_catchup = e && *e ? (float)atof(e) : 0.0f;
+        if (s_catchup > 0.0f)
+            log_msg(LOG_INFO, "AIPILOT", "catch-up speed scale %.2f (RECOMP_AI_PILOT_CATCHUP)", s_catchup);
+    }
+    if (s_catchup > 0.0f)
+        MEMF(base + 0x36C) = s_catchup;
     {
         float d = MEMF(base + 0x530);
         uint32_t now = xbox_TickCountMs();
@@ -267,6 +283,19 @@ static void pilot(uint32_t self, uint32_t rec)
             log_msg(LOG_INFO, "AIPILOT", "no progress for 20 s %.0f m before a section's end: "
                     "the autopilot's recovery takes over", d / 100.0f);
             return;
+        }
+    }
+    /* The dead-end look-ahead also runs from here, 4 times a second: the
+     * game calls its chooser only when the rider is > 5 m off its line, at
+     * a fork or 2 m before a path's end -- on a path followed well that is
+     * too late to turn off before the fence (ERA5: switched 82 m before
+     * the end with the next path 90 m to the side). */
+    {
+        static uint32_t last_ms;
+        uint32_t now = xbox_TickCountMs();
+        if (now - last_ms >= 250) {
+            last_ms = now;
+            ssx3_AiPilotPathCheck(base, MEM32(base + 0xA78));
         }
     }
     st = rider_state(base);
