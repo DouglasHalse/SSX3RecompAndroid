@@ -45,6 +45,7 @@ final class LogReport {
         section(b, "build", buildLine(ctx));
         section(b, "device", deviceLine(ctx));
         section(b, "renderer", fileText(new File(root, "vkr_report.txt"), 0, 20));
+        section(b, "audio", audioStats(root));
         section(b, "settings", fileText(new File(root, "recomp.cfg"), 0, 80));
         if (crash != null)
             section(b, "last crash (" + stamp(crash.lastModified()) + ")",
@@ -61,6 +62,7 @@ final class LogReport {
             section(b, "build", buildLine(ctx));
             section(b, "device", deviceLine(ctx));
             section(b, "renderer", fileText(new File(root, "vkr_report.txt"), 0, 20));
+            section(b, "audio", audioStats(root));
             section(b, "settings", fileText(new File(root, "recomp.cfg"), 0, 80));
             if (crash != null)
                 section(b, "last crash (" + stamp(crash.lastModified()) + ")",
@@ -148,6 +150,32 @@ final class LogReport {
         } catch (Throwable ignored) {
         }
         return b.toString();
+    }
+
+    /* The servo's own numbers, when this build writes them: the queue it is
+     * steering, the rate it is steering with, and how often it ran dry. */
+    private static String audioStats(File root) {
+        File f = new File(root, "audio_stats.log");
+        if (!f.isFile())
+            return "";
+        long queued = -1, underruns = -1;
+        try (BufferedReader r = new BufferedReader(
+                new InputStreamReader(new FileInputStream(f)))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                String[] c = line.split(",");
+                if (c.length < 4)
+                    continue;
+                try {
+                    queued = Long.parseLong(c[0].trim());
+                    underruns = Long.parseLong(c[3].trim());
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "last: queued " + queued + ", underruns " + underruns + "\n"
+                + fileText(f, 1, 12);
     }
 
     /* boot.trace and layout.trace are small and specific: the boot stage timings
