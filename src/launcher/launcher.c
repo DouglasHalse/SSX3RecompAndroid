@@ -1267,8 +1267,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     load_settings();
     update_pads();
     SetTimer(s_wnd, ID_TIMER, 1000, NULL);
-    if (IsDlgButtonChecked(s_wnd, ID_UPDATES) == BST_CHECKED)
-        CloseHandle(CreateThread(NULL, 0, update_thread, NULL, 0, NULL));
+    {
+        /* Installed by RecompLauncher (it sets RECOMPLAUNCHER=1): it brings
+         * every release itself, so no update check of our own. */
+        const char *rl = getenv("RECOMPLAUNCHER");
+        if (rl && *rl && *rl != '0') {
+            SetDlgItemTextA(s_wnd, ID_UPDATE, "RecompLauncher keeps this up to date");
+            EnableWindow(GetDlgItem(s_wnd, ID_UPDATES), FALSE);
+        } else if (IsDlgButtonChecked(s_wnd, ID_UPDATES) == BST_CHECKED) {
+            CloseHandle(CreateThread(NULL, 0, update_thread, NULL, 0, NULL));
+        }
+    }
     {
         /* centre on the screen */
         RECT r, wa;

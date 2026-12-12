@@ -1,6 +1,7 @@
 # ssx3-recomp
 
 [![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/434-ssx-3/)
+<a href="https://recomplauncher.com/game/ssx3-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 Static recompilation of **SSX 3** (original Xbox, PAL; NTSC-U from source, see
 [docs/PORTS.md](docs/PORTS.md)) into a native program
@@ -34,6 +35,28 @@ the scripts below.
 <img src="docs/screenshots/51-launcher.png" width="760" alt="The launcher: game folder, display (resolution, aspect ratio, frame pacing, frame rate), graphics, audio, game and log options, controllers">
 
 <sub>The launcher. Settings are kept in `launcher.ini`; with "Check for updates" on it tells you when a newer release is out. **Frame rate** (here 144) draws extra frames between the game's own 60 -- see [Frame rates above 60](#features).</sub>
+
+### With RecompLauncher
+
+The release carries a [`recomplauncher.json`](recomplauncher.json), so
+[RecompLauncher](https://recomplauncher.com/game/ssx3-recomp) can install and
+update the game, set it up from your copy and back up your saves. Install
+SSX3-recomp there, pick the folder with your `default.xbe` and `data\` (SSX 3,
+PAL) in its Easy Setup, and press Play: it starts `ssx3_recomp.exe` directly,
+with the settings from the game's page (the same ones as `launcher.exe`, passed
+as `RECOMP_<NAME>=<value>` arguments). F1 in game still changes them while you
+play.
+
+Under RecompLauncher everything the game writes goes in the install's
+`recompdata\` folder: saves in `recompdata\saves\UDATA`, the emulated hard
+disk in `recompdata\system`, logs in `recompdata\logs` (the Saves and Logs
+buttons open them). Saves from `launcher.exe` (`%LOCALAPPDATA%\xboxrecomp\UDATA`,
+or `game\UDATA` from older versions) are not moved: copy the `UDATA` folder
+into the Saves folder once. Controls (`keys.ini`, set in `launcher.exe`'s
+Controls window) and asset mods (`mods\`, Open Mods Folder) are read from the
+install folder. With RecompLauncher's Skip Easy Setup, pick `launcher.exe` as
+the game executable. `launcher.exe` makes no update check when RecompLauncher
+starts it.
 
 ## What works
 
@@ -133,7 +156,8 @@ On Linux, start **`build-linux/launcher`**. It has the same settings and
 the modern camera and the update check. `tools/play.sh` starts the game
 directly with the defaults.
 
-The launcher's choices are these environment variables:
+The launcher's choices are these environment variables (each can also be
+passed as an argument, `ssx3_recomp.exe RECOMP_MSAA=8`):
 
 | Setting | Default | |
 |---|---|---|

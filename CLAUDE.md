@@ -1060,6 +1060,18 @@ All env defaults are set in `src/main.c` only when unset, so a run can override 
   tools\package.ps1 -> dist\SSX3-recomp(.zip): both exes, LICENSE, keys
   example, docs/PLAYER-README.txt. Probes: work\probe\launcher_shot.ps1
   (PrintWindow capture, -Play posts the Play button), launcher_play.ps1.
+- RECOMPLAUNCHER (2026-12-12, issue #43): `recomplauncher.json` (repo root,
+  copied to the top of the release zip by tools\package.ps1; schema
+  https://recomplauncher.com/schema/recomplauncher.json, guide
+  https://recomplauncher.com/sdk) lets RecompLauncher set the game up from
+  the player's folder (default.xbe + data\) and start ssx3_recomp.exe
+  directly: RECOMP_GAME_DIR = the player's folder, RECOMP_SAVE_DIR /
+  RECOMP_SYSTEM_DIR under {data} (= <install>\recompdata, also passed as
+  RECOMPLAUNCHER_DATA, where main.c then puts logs\), keys.ini and mods\
+  from the install. Its settings are the launcher's, passed as
+  `RECOMP_<NAME>=<value>` arguments (main.c args_to_env). launcher.exe skips
+  its update check when RECOMPLAUNCHER is set. Keep the file's settings in
+  step with launcher.c when one is added or renamed.
 - CONTROL REMAPPING (2026-12-02): launcher Controls... window (launcher.c
   controls_*: click a box, press a key or a controller button / trigger /
   stick direction; click again = unbound) writes keys.ini next to the game.

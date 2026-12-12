@@ -842,6 +842,25 @@ typedef void *HINSTANCE;
 int recomp_dispatch_init(void);
 #endif
 
+/* Settings on the command line: an argument RECOMP_<NAME>=<value> sets that
+ * variable, before anything reads one, for a launcher that passes settings
+ * as arguments (RecompLauncher, recomplauncher.json). Other arguments are
+ * ignored, as before. */
+static void args_to_env(int argc, char **argv)
+{
+    int i;
+    for (i = 1; i < argc && argv; i++) {
+        const char *a = argv[i], *eq = a ? strchr(a, '=') : NULL;
+        char name[64];
+        size_t n;
+        if (!eq || strncmp(a, "RECOMP_", 7) || (n = (size_t)(eq - a)) >= sizeof name)
+            continue;
+        memcpy(name, a, n);
+        name[n] = 0;
+        _putenv_s(name, eq + 1);
+    }
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                    LPSTR lpCmdLine, int nCmdShow)
 {
@@ -856,6 +875,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     (void)hPrevInstance;
     (void)lpCmdLine;
     (void)nCmdShow;
+#ifdef _WIN32
+    args_to_env(__argc, __argv);
+#endif
 
     /* Unbuffered output for immediate visibility during debugging */
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1113,10 +1135,27 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
             if (!h || h == INVALID_HANDLE_VALUE || GetFileType(h) == FILE_TYPE_UNKNOWN) {
                 char base[512], logp[600], *slash;
+                const char *rl = getenv("RECOMPLAUNCHER_DATA");
                 SYSTEMTIME st;
-                GetFullPathNameA(s_game_dir, sizeof base, base, NULL);
-                if ((slash = strrchr(base, '\\')) != NULL)
-                    *slash = 0;
+                if (rl && *rl) {
+                    /* Started by RecompLauncher: logs\ in its data folder
+                     * for this game, not beside the player's copy. */
+                    char *p;
+                    snprintf(base, sizeof base, "%s", rl);
+                    /* it may not exist yet: make it, every level */
+                    for (p = base; *p; p++)
+                        if ((*p == '\\' || *p == '/') && p > base && p[-1] != ':') {
+                            char c = *p;
+                            *p = 0;
+                            CreateDirectoryA(base, NULL);
+                            *p = c;
+                        }
+                    CreateDirectoryA(base, NULL);
+                } else {
+                    GetFullPathNameA(s_game_dir, sizeof base, base, NULL);
+                    if ((slash = strrchr(base, '\\')) != NULL)
+                        *slash = 0;
+                }
                 snprintf(logp, sizeof logp, "%s\\logs", base);
                 CreateDirectoryA(logp, NULL);
                 snprintf(s_logs_dir, sizeof s_logs_dir, "%s", logp);
@@ -1131,6 +1170,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                          st.wDay, st.wHour, st.wMinute, st.wSecond);
                 if (freopen(logp, "w", stderr))
                     setvbuf(stderr, NULL, _IONBF, 0);
+                else    /* a failed freopen leaves stderr closed: a write would abort */
+                    freopen("NUL", "w", stderr);
                 {
                     /* latest.txt: which file is this session's ("send me your log") */
                     char lp[700];
@@ -1459,8 +1500,12 @@ static void *apple_game_thread(void *arg)
 /* Console entry point (for debugging -- lets you see printf output) */
 int main(int argc, char **argv)
 {
+#ifndef _WIN32
+    args_to_env(argc, argv);    /* WinMain does it on Windows */
+#else
     (void)argc;
     (void)argv;
+#endif
 #if defined(__EMSCRIPTEN__)
     web_setup();
 #endif
