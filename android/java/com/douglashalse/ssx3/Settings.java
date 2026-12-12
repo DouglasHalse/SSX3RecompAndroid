@@ -124,11 +124,25 @@ public final class Settings {
         ALL.add(toggle("Game", "Money cheat", "Unlocks the lodges' money cheat",
                 "money", "RECOMP_MONEY_CHEAT", false));
 
+        /* Controls */
+        ALL.add(new Opt("Controls", "On-screen controls",
+                "Auto hides the pad once a controller is used; a touch brings it back",
+                "touch_pad", "RECOMP_TOUCH_PAD",
+                new String[] {"Auto", "On", "Off"}, new String[] {"auto", "1", "0"}, 0));
+
         /* Advanced */
         ALL.add(new Opt(ADVANCED, "Log level", "How much the log records",
                 "log_level", "RECOMP_LOG_LEVEL",
                 new String[] {"Errors only", "Warnings", "Normal", "Detailed", "Everything"},
                 new String[] {"error", "warn", "info", "debug", "trace"}, 2));
+        /* Auto is a rule, not a guess: Adreno 5xx keeps the software
+         * rasteriser because its compiler cannot build the combiner shader,
+         * and a driver that fails here is recorded in gpu.cfg. Vulkan forces
+         * the GPU path for a device the rule does not know about. */
+        ALL.add(new Opt(ADVANCED, "Renderer", "Auto picks per GPU; Vulkan forces the GPU path",
+                "gpu", "RECOMP_GPU",
+                new String[] {"Auto", "Vulkan", "Software"},
+                new String[] {"auto", "vk", "sw"}, 0));
     }
 
     private static final String PREFS = "settings";

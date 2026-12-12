@@ -79,4 +79,4 @@ if(ANDROID)
     # vkr.c's instrumentation reports through logcat on Android
     target_link_libraries(vkr_selftest PRIVATE log)
 endif()
-target_sources(vkr_selftest PRIVATE ../log.c)   # vkr.c logs through log_msg
+target_sources(vkr_selftest PRIVATE ../log.c ../gpu_profile.c)   # vkr.c logs through log_msg, and classifies the device

@@ -18,6 +18,10 @@
 #endif
 
 #include "video/ui_overlay.h"       /* xbox_FramebufferSetFpsOverlay */
+#if defined(__ANDROID__)
+#include "video/touch_pad_policy.h" /* TOUCH_PAD_*, the same grammar the pad reads */
+extern void touch_pad_set_mode(int mode);   /* toolkit src/video/touch_pad.c */
+#endif
 
 #if defined(__ANDROID__)
 #define PLATFORM_ONLY SSX3_AND_ONLY
@@ -49,6 +53,8 @@ static const char *const v_fast[]   = {"0", "4"};
 static const char *const n_fast[]   = {"OFF", "ON"};
 static const char *const v_log[]    = {"error", "warn", "info", "debug", "trace"};
 static const char *const n_log[]    = {"ERRORS", "WARNINGS", "NORMAL", "DETAILED", "EVERYTHING"};
+static const char *const v_touch[]  = {"auto", "1", "0"};
+static const char *const n_touch[]  = {"AUTO", "ON", "OFF"};
 
 #define N(a) ((int)(sizeof (a) / sizeof (a)[0]))
 
@@ -75,6 +81,8 @@ const Ssx3Setting ssx3_settings[] = {
      v_onoff, n_onoff, N(v_onoff), 1, 1, SSX3_LIVE},
     {"RECOMP_FPS_OVERLAY", "FRAME COUNTER", "Frames per second, top left.",
      v_onoff, n_onoff, N(v_onoff), 0, 0, SSX3_LIVE},
+    {"RECOMP_TOUCH_PAD", "ON-SCREEN CONTROLS", "Auto hides the pad once a controller is used; a touch brings it back.",
+     v_touch, n_touch, N(v_touch), 0, 0, SSX3_LIVE | SSX3_AND_ONLY},
     {"RECOMP_AUDIO_CHANNELS", "AUDIO", "Stereo, or 5.1 where the audio device takes it.",
      v_audio, n_audio, N(v_audio), 0, 0, 0},
     {"RECOMP_SKIP_INTRO", "SKIP INTRO", "Straight to the front end, past the opening movies.",
@@ -278,6 +286,13 @@ static void apply_now(int i, int c)
 
     if (!strcmp(s->key, "RECOMP_FPS_OVERLAY"))
         xbox_FramebufferSetFpsOverlay(c > 0);
+#if defined(__ANDROID__)
+    /* The pad draws on the presenter's thread, so this has to be a call into it
+     * rather than a value it reads later: the row is on screen and the pad has
+     * to be there, or gone, by the time the screen closes. */
+    if (!strcmp(s->key, "RECOMP_TOUCH_PAD"))
+        touch_pad_set_mode(touch_pad_mode_of(s->values[c]));
+#endif
 }
 
 void ssx3_SettingsSet(int i, int c)
