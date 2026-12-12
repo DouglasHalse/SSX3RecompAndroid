@@ -934,8 +934,11 @@ static int make_crt(VkrContext *c)
     ri.colorAttachmentCount = 1; ri.pColorAttachmentFormats = &cf;
     pi.subpass = 0;
     pi.renderPass = pipeline_pass(c, cf, VK_FORMAT_UNDEFINED, ms.rasterizationSamples);
-    if (c->legacy ? !pi.renderPass : 0)
+    if (c->legacy ? !pi.renderPass : 0) {
+        fprintf(stderr, "[VKR] pipeline skipped: no render pass for format %u depth %u\n",
+                (unsigned)cf, (unsigned)c->depth_fmt);
         return 0;
+    }
     if (!c->legacy)
         pi.pNext = &ri;
     pi.stageCount = 2; pi.pStages = stg;
@@ -1051,8 +1054,11 @@ static int make_scene(VkrContext *c)
     ri.colorAttachmentCount = 1; ri.pColorAttachmentFormats = &cf;
     pi.subpass = 0;
     pi.renderPass = pipeline_pass(c, cf, VK_FORMAT_UNDEFINED, ms.rasterizationSamples);
-    if (c->legacy ? !pi.renderPass : 0)
+    if (c->legacy ? !pi.renderPass : 0) {
+        fprintf(stderr, "[VKR] pipeline skipped: no render pass for format %u depth %u\n",
+                (unsigned)cf, (unsigned)c->depth_fmt);
         return 0;
+    }
     if (!c->legacy)
         pi.pNext = &ri;
     pi.stageCount = 2; pi.pStages = stg;
@@ -1255,8 +1261,11 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     pi.subpass = 0;
     pi.renderPass = pipeline_pass(c, cf, c->depth_fmt,
                                   (VkSampleCountFlagBits)(key[7] >> 8 ? key[7] >> 8 : 1));
-    if (c->legacy ? !pi.renderPass : 0)
+    if (c->legacy ? !pi.renderPass : 0) {
+        fprintf(stderr, "[VKR] pipeline skipped: no render pass for format %u depth %u\n",
+                (unsigned)cf, (unsigned)c->depth_fmt);
         return 0;
+    }
     if (!c->legacy)
         pi.pNext = &ri;
     pi.stageCount = 2; pi.pStages = stg;
@@ -1265,9 +1274,49 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = c->layout;
     {
         double t0 = vkr_now_ms();
-        if (pcache_graphics(c, &pi, &pipe) != VK_SUCCESS) {
-            fprintf(stderr, "[VKR] pipeline creation failed\n");
-            return VK_NULL_HANDLE;
+        VkResult pr = pcache_graphics(c, &pi, &pipe);
+        if (pr != VK_SUCCESS) {
+            /* A driver that refuses a pipeline leaves a black screen and one
+             * line saying so. Retry with the state a strict driver is most
+             * likely to be refusing dropped, in the order that loses the least:
+             * a draw without stencil still draws, a draw without depth draws in
+             * the wrong order, and a draw with no colour mask draws nothing.
+             * Every recovery and every final refusal is logged with the result
+             * code, because a driver says nothing else. */
+            static const char *const dropped[] = {"stencil", "depth", "colour mask"};
+            VkResult first = pr;
+            VkPipelineDepthStencilStateCreateInfo d0 = ds;
+            VkPipelineColorBlendAttachmentState c0 = cba;
+            int a;
+
+            for (a = 0; a < 3 && pr != VK_SUCCESS; a++) {
+                if (a == 0)
+                    ds.stencilTestEnable = VK_FALSE;
+                else if (a == 1) {
+                    ds.depthTestEnable = VK_FALSE;
+                    ds.depthWriteEnable = VK_FALSE;
+                } else
+                    cba.colorWriteMask = 0xF;
+                pr = pcache_graphics(c, &pi, &pipe);
+                if (pr == VK_SUCCESS)
+                    fprintf(stderr, "[VKR] pipeline needed %s dropped (as asked: VkResult %d,"
+                            " blend %u topo %u mask %X samples %u ds %u/%u/%u st %u)\n",
+                            dropped[a], (int)first, key[0], key[6], key[4],
+                            (unsigned)ms.rasterizationSamples,
+                            (unsigned)d0.depthTestEnable, (unsigned)d0.depthWriteEnable,
+                            (unsigned)d0.depthCompareOp, (unsigned)d0.stencilTestEnable);
+            }
+            if (pr != VK_SUCCESS) {
+                fprintf(stderr, "[VKR] pipeline creation failed: VkResult %d"
+                        " (blend %u topo %u mask %X samples %u leg %d ds %u/%u/%u st %u"
+                        " pass %p layout %p)\n", (int)first,
+                        key[0], key[6], key[4], (unsigned)ms.rasterizationSamples, c->legacy,
+                        (unsigned)d0.depthTestEnable, (unsigned)d0.depthWriteEnable,
+                        (unsigned)d0.depthCompareOp, (unsigned)d0.stencilTestEnable,
+                        (void *)pi.renderPass, (void *)pi.layout);
+                (void)c0;
+                return VK_NULL_HANDLE;
+            }
         }
         fprintf(stderr, "[VKR] pipeline: %.1f ms (blend %u %u/%u eq %u mask %X vsh %u topo %u wdepth %u"
                 " rc %u stages %u)\n", vkr_now_ms() - t0,
