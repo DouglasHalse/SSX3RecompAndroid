@@ -434,6 +434,22 @@ static void path_project(uint32_t p, const float q[3], float *along, float *d2)
     }
 }
 
+/* The point `at` along path p (clamped to its ends). */
+static void path_point(uint32_t p, float at, float out[3])
+{
+    uint32_t n = MEM32(p + 0x0C), nodes = MEM32(p + 0x1C), i;
+    out[0] = MEMF(p + 0x10); out[1] = MEMF(p + 0x14); out[2] = MEMF(p + 0x18);
+    if (n > 100000 || !nodes)
+        return;
+    for (i = 0; i < n && at > 0.0f; i++) {
+        float l = MEMF(nodes + i * 16 + 12), t = at < l ? at : l;
+        out[0] += MEMF(nodes + i * 16) * t;
+        out[1] += MEMF(nodes + i * 16 + 4) * t;
+        out[2] += MEMF(nodes + i * 16 + 8) * t;
+        at -= l;
+    }
+}
+
 static float dist2(const float a[3], const float b[3])
 {
     return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
@@ -499,6 +515,19 @@ void ssx3_AiPilotPathCheck(uint32_t base, uint32_t before)
     sp = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
     for (i = 0; i < 3; i++)
         la[i] = pos[i] + (sp > 1.0f ? vel[i] * (796.0f / sp) : 0.0f);
+    /* Aim at the race route: the rider's TRACK path (base+0xA74, the line
+     * the distance to the finish is measured along; it runs on through a
+     * course's finish where the AI lanes stop) 60 m ahead of the rider. The
+     * AI path passing closest to that point is the continuation -- not just
+     * the nearest line, which can be another event's (a halfpipe's). */
+    {
+        uint32_t tr = MEM32(base + 0xA74), tn = MEM32(0x00371CA8u), ta = MEM32(0x00371CACu);
+        if (tr && ta && tr >= ta && tr < ta + tn * 0x3Cu) {
+            float tal, td2;
+            path_project(tr, pos, &tal, &td2);
+            path_point(tr, tal + 6000.0f, la);
+        }
+    }
     for (i = 0; i < n; i++) {
         uint32_t p = arr + i * PATH_SIZE;
         float pe[3], pa, pd2, pd2b, plen;
