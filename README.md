@@ -31,9 +31,9 @@ the scripts below.
    `default.xbe` and `data\` (SSX 3, PAL). The launcher checks it.
 3. Pick your settings and press **Play**.
 
-<img src="docs/screenshots/51-launcher.png" width="760" alt="The launcher: game folder, display, graphics, audio, game and log options, controllers">
+<img src="docs/screenshots/51-launcher.png" width="760" alt="The launcher: game folder, display (resolution, aspect ratio, frame pacing, frame rate), graphics, audio, game and log options, controllers">
 
-<sub>The launcher. Settings are kept in `launcher.ini`; with "Check for updates" on it tells you when a newer release is out.</sub>
+<sub>The launcher. Settings are kept in `launcher.ini`; with "Check for updates" on it tells you when a newer release is out. **Frame rate** (here 144) draws extra frames between the game's own 60 -- see [Frame rates above 60](#features).</sub>
 
 ## What works
 
@@ -72,7 +72,7 @@ the scripts below.
 | the race briefing fills the screen | menus keep their 4:3 artwork | character select at 1080p |
 
 **Frame rates above 60** (launcher "Frame rate": 120, 144, 165, 240 or
-Unlimited). The game itself keeps running at 60 updates a second -- its
+Unlimited; also in the F1 menu, from the next start). The game itself keeps running at 60 updates a second -- its
 physics, timing and speed are untouched -- and the renderer draws extra
 images between the game's frames, each frame's draws blended with the
 previous frame's (riders, camera and world move smoothly; the HUD and
@@ -118,7 +118,8 @@ Other things in the repository:
 
 On Windows, start **`launcher.exe`** (from the release, or `build\launcher.exe`
 after building): browse to the folder of your SSX 3 rip (it checks that
-`default.xbe` is the build it was made from), pick the display, graphics, audio, game and
+`default.xbe` is the build it was made from), pick the display (including the frame rate: 60, or 120 / 144 / 165 / 240 /
+unlimited with frames drawn between the game's), graphics, audio, game and
 log options, see which controllers are connected, and press Play. The
 choices are kept in `launcher.ini`; **Reset to defaults** puts them back.
 `tools\package.ps1` builds the release folder and zip (`launcher.exe`,
@@ -197,12 +198,12 @@ resolution, anti-aliasing, texture filtering, draw distance, rider shadows,
 HD textures, motion blur, CRT filter, modern camera, HUD at the screen
 edges, FPS counter, fullscreen, log detail, boost cheat and autopilot. Up /
 Down picks a line, Left / Right (or Enter / A) changes it, Esc / B or F1
-closes it; opening it during a race pauses the game. Shadow quality and
-audio output are listed too but take effect from the next start. **Save as
+closes it; opening it during a race pauses the game. Shadow quality, frame
+rate and audio output are listed too but take effect from the next start. **Save as
 launcher defaults** writes the choices to `launcher.ini`, so the launcher
 starts with them next time. Windows only for now.
 
-<img src="docs/screenshots/54-settings-menu-16x9.jpg" width="760" alt="The in-game settings menu over a paused race">
+<img src="docs/screenshots/54-settings-menu-16x9.jpg" width="760" alt="The in-game settings menu over a paused race, Frame rate 144 selected">
 
 F4-F6 change the setting until the game is closed, show it on screen and
 write it to the log. F12 and F4-F8 also work on Linux (without the
