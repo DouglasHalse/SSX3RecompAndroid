@@ -65,6 +65,45 @@ static VkrVertex vtx(float x, float y, float z, float w, float r, float g, float
     return v;
 }
 
+/* Draws that switch the texture tuple, the depth state and the stencil state
+ * every draw; returns how many were issued. */
+static int draw_run(VkrContext *c, VkrTex **tx, int n, int seed, float zm)
+{
+    int k;
+
+    if (!tx[0] || !tx[1] || !tx[2])
+        return 0;
+    for (k = 0; k < n; k++) {
+        VkrDrawState s;
+        VkrVertex q[3];
+        uint32_t qi[3] = {0, 1, 2};
+        float x = 30.0f + (float)((k * 37 + seed * 11) % 430);
+        float y = 30.0f + (float)((k * 53 + seed * 7) % 330);
+        float z = (float)((k * 29 + seed * 13) % 200) * (zm / 256.0f);
+        int v = k & 3;
+
+        memset(&s, 0, sizeof s);
+        s.write_mask = 0xF;
+        s.depth_test = v != 2;
+        s.depth_write = v == 0 || v == 3;
+        s.depth_func = 0x203;
+        s.stencil_test = v == 3;
+        s.stencil_func = 0x207;             /* ALWAYS: only the op matters */
+        s.stencil_ref = (uint32_t)k & 0xFFu;
+        s.stencil_read_mask = 0xFFu;
+        s.stencil_write_mask = 0xFFu;
+        s.stencil_fail = 0x1E01u;           /* REPLACE */
+        s.stencil_zfail = 0x1E01u;
+        s.stencil_zpass = 0x1E01u;
+        s.tex[0] = tx[k % 3];
+        q[0] = vtx(x, y, z, 1, 1, 0.5f, 0.25f);
+        q[1] = vtx(x + 90.0f, y, z, 1, 0.25f, 1, 0.5f);
+        q[2] = vtx(x, y + 90.0f, z, 1, 0.5f, 0.25f, 1);
+        vkr_draw(c, q, 3, qi, 3, &s);
+    }
+    return n;
+}
+
 int main(int argc, char **argv)
 {
     static uint8_t px[W * H * 4];
@@ -105,6 +144,36 @@ int main(int argc, char **argv)
         if (!ok) return 2;
     }
     if (!vkr_read_back(c, px)) return 1;
+    /* Frames of draws that switch the texture tuple, the depth state and the
+     * stencil state: the descriptor-set and baked-state fallbacks only diverge
+     * from the fast path over a run, not over one draw. The second run reuses
+     * the slot's sets, a purge drops every view they name, and the third run
+     * draws with new ones. */
+    {
+        static const uint32_t texels[3][4] = {
+            {0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u},
+            {0xFF00FF00u, 0xFF00FF00u, 0xFF00FF00u, 0xFF00FF00u},
+            {0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu},
+        };
+        VkrTex *tx[3];
+        int n = 0;
+
+        tx[0] = vkr_tex_create(c, 0x5100ull, 2, 2, texels[0]);
+        tx[1] = vkr_tex_create(c, 0x5200ull, 2, 2, texels[1]);
+        tx[2] = vkr_tex_create(c, 0x5300ull, 2, 2, texels[2]);
+        n += draw_run(c, tx, 240, 0, zm);
+        if (!vkr_read_back(c, px)) return 1;
+        n += draw_run(c, tx, 240, 1, zm);
+        if (!vkr_read_back(c, px)) return 1;
+        vkr_tex_purge(c);
+        if (!vkr_read_back(c, px)) return 1;
+        tx[0] = vkr_tex_create(c, 0x6100ull, 2, 2, texels[1]);
+        tx[1] = vkr_tex_create(c, 0x6200ull, 2, 2, texels[2]);
+        tx[2] = vkr_tex_create(c, 0x6300ull, 2, 2, texels[0]);
+        n += draw_run(c, tx, 120, 2, zm);
+        if (!vkr_read_back(c, px)) return 1;
+        printf("[SELFTEST] %d extra draws over four frames\n", n);
+    }
 
     memcpy(hdr + 2, &sz, 4); memcpy(hdr + 10, &off, 4);
     i = 40; memcpy(hdr + 14, &i, 4);
