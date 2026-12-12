@@ -7,7 +7,11 @@
 # Transport -> Peak 3 -> Race -> All Peak Race -> "Transport now?" Yes ->
 # load -> skip the fly-over -> the rival briefing (A) -> race.
 #   powershell -File tools\allpeak.ps1 [-Rider 5] [-Minutes 35] [-Dir work\allpeak]
-param([int]$Rider = 5, [int]$Minutes = 35, [string]$Dir = "", [hashtable]$Env = @{})
+# -Pilot ai (default): the game's own computer-rider AI rides player 1
+# (src/ai_rider.c); -Pilot autopilot: the line-following autopilot with the
+# boost meter kept full (src/autopilot.c).
+param([int]$Rider = 5, [int]$Minutes = 35, [string]$Dir = "", [hashtable]$Env = @{},
+      [ValidateSet("ai", "autopilot")][string]$Pilot = "ai")
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Dir) { $Dir = Join-Path $root "work\allpeak" }
 $rights = (@("right") * $Rider) -join ","
@@ -18,11 +22,13 @@ $rights = (@("right") * $Rider) -join ","
 # while the menus are driven.
 $route = "down,a,$rights,a,ingame,w8000,start,w2500,down,w1000,a,w3000," +
          "up,w1000,up,w1000,up,w1000,a,w3000,a,w3000," +
-         "down,w1000,down,w1000,a,w3000,a,w6000,ingame,w3000,a,brief,w1500,autopilot"
+         "down,w1000,down,w1000,a,w3000,a,w6000,ingame,w3000,a,brief,w1500,"
+$route += $(if ($Pilot -eq "ai") { "aipilot" } else { "autopilot" })
 # The meter kept full (RECOMP_AUTOPILOT_BOOST): CTM races have no
 # Unlimited boost rule, and without boost the rider falls short of the gaps.
 $e = @{ RECOMP_RES = "1080"; RECOMP_AUTONAV = "keys:$route"
-        RECOMP_AUTOPILOT_BOOST = "1"; RECOMP_LOG_LEVEL = "debug" }
+        RECOMP_LOG_LEVEL = "debug" }
+if ($Pilot -eq "autopilot") { $e["RECOMP_AUTOPILOT_BOOST"] = "1" }
 foreach ($k in $Env.Keys) { $e[$k] = $Env[$k] }
 & "$PSScriptRoot\live.ps1" start -Dir $Dir -Save allpeak -Env $e
 $log = Join-Path $Dir "stderr.txt"
@@ -34,10 +40,11 @@ while (((Get-Date) - $t0).TotalMinutes -lt $Minutes) {
     # Our game gone (stopped by hand, or another run took the folder): done.
     if (-not $myPid -or -not (Get-Process -Id $myPid -ErrorAction SilentlyContinue)) { "game exited"; break }
     $txt = Get-Content $log -Raw -ErrorAction SilentlyContinue
-    if ($txt -match "over the finish line" -or $txt -match "\[CRASH\] Access") { break }
+    if ($txt -match "over the finish line" -or $txt -match "AIPILOT\] event done" -or
+        $txt -match "\[CRASH\] Access") { break }
 }
 $txt = Get-Content $log -Raw -ErrorAction SilentlyContinue
-$fin = [regex]::Matches($txt, "over the finish line").Count
+$fin = [regex]::Matches($txt, "over the finish line|AIPILOT\] event done, r0").Count
 $crash = [regex]::Matches($txt, "\[CRASH\] Access").Count
 $perf = [regex]::Matches($txt, "\[PERF\] last minute: ([^\r\n]*)") | ForEach-Object { $_.Groups[1].Value }
 $sect = [regex]::Matches($txt, "autopilot: next section").Count

@@ -252,6 +252,14 @@ uint32_t ssx3_AiPilotRivalry(uint32_t level)
     return s_punch_all && (int32_t)level < 3 ? 3 : level;
 }
 
+/* From autonav's "aipilot" step: on from here (a route that must drive
+ * menus in free ride first starts with RECOMP_AI_PILOT unset). */
+void ssx3_AiPilotSet(int on)
+{
+    s_pilot = on ? 1 : 0;
+    log_msg(LOG_INFO, "AIPILOT", "AI pilot %s", on ? "on" : "off");
+}
+
 void ssx3_AiRiderInput(uint32_t self, uint32_t rec, int is_ai)
 {
     int i;

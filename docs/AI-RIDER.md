@@ -69,7 +69,7 @@ Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
 - [x] 5. Verify the behaviours: tricks (score rises), boost used, jumps
       cleared, finishing position; compare with a computer rider's stats in
       the same race. (Punches: skipped by the owner, 2026-12-12.)
-- [ ] 6. Other races: Metro City, the three peak runs (The Throne, Ruthless,
+- [x] 6. Other races: Metro City, the three peak runs (The Throne, Ruthless,
       Happiness), a freestyle event.
 - [ ] 7. The All Peak Race with the AI pilot (tools/allpeak.ps1).
 - [ ] 8. Docs: README Testing, CLAUDE.md, this file's findings.
@@ -119,3 +119,10 @@ Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
   to go, 14-19 jumps, 18-24 tricks, boost 71-890 frames, 362-1831 crashed
   frames. Result 2nd of 6, 3:17.28, silver. Player 1 rides inside the
   computer riders' range on every measure.
+- 2026-12-12: item 6, one AI-piloted run each (tmp batch script: start,
+  wait for "[AIPILOT] event done", A through the results): Metro City 2nd
+  of 6 3:08.32; Happiness won 3:16.82; Ruthless won 3:19.53; The Throne
+  lost by a hair 3:08.37 (both at the line; player 1 17 jumps / 25 tricks
+  vs the rival's 3 / 16); Peak 1 slopestyle R&B 2nd of 6, 157789 points.
+  No crashes, every event finished. Autonav `aipilot` step added (the
+  pilot on from a point in a route; RECOMP_AI_PILOT unset until then).

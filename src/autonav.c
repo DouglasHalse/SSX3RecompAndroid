@@ -14,7 +14,8 @@
  * "[AUTONAV] keys done" and stop. Two more steps: w<ms> waits, "ingame"
  * waits until the game is in an event (free ride or a race) for 2 s,
  * "brief" waits for a briefing panel and presses A on it, "autopilot"
- * turns the autopilot (autopilot.c) on from there.
+ * turns the autopilot (autopilot.c) on from there, "aipilot" the AI pilot
+ * (ai_rider.c).
  * The All Peak Race (Conquer the Mountain, Peak 3 -> Peak 1, needs a save
  * that has it, e.g. the allpeak fixture with Elise): see tools/allpeak.ps1.
  * rider = right presses on Select Character, peak = down presses on the
@@ -323,6 +324,11 @@ static DWORD WINAPI keys_thread(LPVOID unused)
             if (ok)
                 press("a:200", "keys");
             Sleep(700);
+            continue;
+        }
+        if (!strcmp(tok, "aipilot")) {          /* the computer-rider AI rides from here */
+            extern void ssx3_AiPilotSet(int on);
+            ssx3_AiPilotSet(1);
             continue;
         }
         if (!strcmp(tok, "autopilot")) {        /* the autopilot on from here */
