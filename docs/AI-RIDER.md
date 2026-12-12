@@ -150,3 +150,21 @@ Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
   an event's AI path set is chosen and loaded, whether the All Peak Race
   (rival challenge) has its own continuous path, and why player 1 gets the
   per-peak race lines that end in the fenced finishes.
+- 2026-12-12: All Peak Race, path sets ([AIPATH] log, sub_12B30 wrapper):
+  peak runs load ONE set each -- Happiness 0x06 (ABC1), Ruthless 0x1E
+  (DBC2), The Throne 0x2A (EBC3): the BACKCOUNTRY worlds (xdb names), not
+  whole peaks. The All Peak Race loads 0x0C (free ride), 0x2A EBC3, 0x24 v1
+  (station), 0x2D ERA5, 0x12 v1 (station), 0x18 CRA3, ...: backcountry and
+  race courses alternate, and the backcountry sets do not cover the race
+  courses, so there is no whole-mountain AI route to chain -- no AI ever
+  rides from a course's finish into the next course. Bridging stays a rule:
+  (1) dead-end continuation (sub_35B30 wrapper, docs/ai-path-notes.md):
+  ERA5 finish lane 75 -> path 4 (ai4, as the static analysis predicted),
+  kept until reached; the rider got past ERA5 for the first time and ran
+  out of time on Metro City (owner watched: it still dips into each finish
+  / start gate once). Now: looks from 150 m before a dead end (was 60), and
+  (2) a new section's paths no longer put the rider on the course's
+  START-GRID path when it is > 30 m from it (sub_356A0 does that
+  wherever the rider is): the nearest path that leads on instead.
+  Idea from the owner for later: run the pilot at the rubber band's
+  catch-up speed (base+0x36C) for the time challenge.

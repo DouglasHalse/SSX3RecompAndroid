@@ -449,7 +449,7 @@ void ssx3_AiPilotPathCheck(uint32_t base, uint32_t before)
     vel[0] = MEMF(base + 0x250); vel[1] = MEMF(base + 0x254); vel[2] = MEMF(base + 0x258);
     len = path_len(cur);
     path_project(cur, pos, &along, &d2);
-    if (len - along > 6000.0f)
+    if (len - along > 15000.0f)
         return;                                   /* not near this path's end */
     path_end(cur, cur_end);
     /* A path continues from here (it passes within 5 m of this one's end,
@@ -498,6 +498,50 @@ void ssx3_AiPilotPathCheck(uint32_t base, uint32_t before)
     log_msg(LOG_INFO, "AIPILOT", "dead-end path %u (%.0f m left): on to path %u, %.0f m away "
             "(not among the chooser's 6 nearest)", (cur - arr) / PATH_SIZE, (len - along) / 100.0f,
             (best - arr) / PATH_SIZE, sqrtf(bestd * 0.5f) / 100.0f);
+}
+
+/* A new section's path set has streamed in (sub_12B30): the game puts
+ * every rider on its slot's START-GRID path (sub_356A0), wherever the rider
+ * is -- mid-race in the All Peak Race the rider is nowhere near that
+ * course's start gate and steers back to it, into the gate's fences. If
+ * player 1 is more than 30 m from that path, take the nearest path that
+ * leads on instead (same measure as the dead-end choice). */
+void ssx3_AiPilotSectionLoaded(void)
+{
+    uint32_t base = ssx3_RiderObj(0), cur, n = MEM32(PATH_MGR_N), arr = MEM32(PATH_MGR_ARR), i, best = 0;
+    float pos[3], la[3], vel[3], sp, along, d2, bestd = 1e30f;
+    if (!base || ssx3_AiPilotForkThis(base) == 0 || !arr || n == 0 || n > 4096)
+        return;
+    cur = MEM32(base + 0xA78);
+    pos[0] = MEMF(base + 0x180); pos[1] = MEMF(base + 0x184); pos[2] = MEMF(base + 0x188);
+    if (cur) {
+        path_project(cur, pos, &along, &d2);
+        if (d2 < 3000.0f * 3000.0f)
+            return;                               /* at its start gate after all */
+    }
+    vel[0] = MEMF(base + 0x250); vel[1] = MEMF(base + 0x254); vel[2] = MEMF(base + 0x258);
+    sp = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+    for (i = 0; i < 3; i++)
+        la[i] = pos[i] + (sp > 1.0f ? vel[i] * (796.0f / sp) : 0.0f);
+    for (i = 0; i < n; i++) {
+        uint32_t p = arr + i * PATH_SIZE;
+        float pa, pd2, pd2b;
+        path_project(p, la, &pa, &pd2);
+        if (pa >= path_len(p) - 200.0f || pd2 > 15000.0f * 15000.0f)
+            continue;
+        path_project(p, pos, &pa, &pd2b);
+        if (pd2 + pd2b < bestd) {
+            bestd = pd2 + pd2b;
+            best = p;
+        }
+    }
+    if (!best || best == cur)
+        return;
+    ST32(base + 0xA78, best);
+    ST32(MEM32(base + 0xA7C) + 0x14, 0xFFFFFFFFu);
+    s_sticky_path = 0;
+    log_msg(LOG_INFO, "AIPILOT", "new section: path %u near the rider instead of the start-grid path %u "
+            "(%.0f m away)", (best - arr) / PATH_SIZE, cur ? (cur - arr) / PATH_SIZE : 0, cur ? sqrtf(d2) / 100.0f : 0.0f);
 }
 
 /* From autonav's "aipilot" step: on from here (a route that must drive

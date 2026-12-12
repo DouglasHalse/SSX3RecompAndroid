@@ -3150,3 +3150,23 @@ void sub_00035B30(void)
     ssx3_AiPilotPathCheck(base, before);
     g_eax = eax; g_ecx = ecx; g_edx = edx;
 }
+
+/* AI path-set chunk from the world stream (sub_12B30: thiscall on the rider
+ * manager; section, variant, data; returns al = taken). Logs every offer
+ * with the game-mode bytes that pick the variant (docs/ai-path-notes.md 2). */
+extern void sub_00012B30_gen(void);
+
+void sub_00012B30(void)
+{
+    uint32_t sec = MEM32(g_esp + 4), var = MEM32(g_esp + 8);
+    sub_00012B30_gen();
+    if (g_eax & 0xFF) {
+        uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx;
+        extern void ssx3_AiPilotSectionLoaded(void);
+        ssx3_AiPilotSectionLoaded();
+        g_eax = eax; g_ecx = ecx; g_edx = edx;
+    }
+    log_msg(LOG_DEBUG, "AIPATH", "path set section 0x%02X variant %u: %s (mode %u, sub-mode %u; %u AI paths, "
+            "%u track paths)", sec & 0xFF, var, (g_eax & 0xFF) ? "loaded" : "skipped", MEM8(0x00367F90u),
+            MEM8(0x00367F92u), MEM32(0x00371CA0u), MEM32(0x00371CA8u));
+}
