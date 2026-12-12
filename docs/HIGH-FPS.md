@@ -69,7 +69,7 @@ matched: depth reprojection with the fitted camera (scene pass).
       frame-timer faster for 10 s (RECOMP flag) and watching the race clock
       -- if the game speeds up, extra frames MUST be rendered, not
       simulated (expected). Write the verdict here.
-- [ ] 3. Decouple presentation from game frames: the window shows frames at
+- [x] 3. Decouple presentation from game frames: the window shows frames at
       the target rate (display refresh, or as fast as possible), each
       slot filled with the newest available image; still only game frames
       (repeats). Verification 1 + 4; [PRESENT] at the target rate.
@@ -115,3 +115,17 @@ matched: depth reprojection with the fitted camera (scene pass).
   ring does not hold it back), while game frames stay ~60.9/s (the flips are
   vblank-bound). So more FPS can only come from frames RENDERED between the
   game's frames (items 3-8), never from more updates.
+- 2026-12-12: item 3. RECOMP_FPS=N (120 -> K=2, 240 or 0 -> K=4 images
+  per game frame; 60/unset = off): vkr copies each finished frame into K
+  shared textures in the same submit (keyed mutexes for all), the flip
+  thread publishes them stamped k/K of a tick apart, the presenter (high-FPS
+  branch of shared_present_pending, toolkit) shows each at its stamp +
+  12 ms, bypassing the refresh-based pacer. Shared textures: 20 when
+  RECOMP_FPS is above 60 (4 otherwise: a tick's K images stay queued up to
+  ~25 ms past it, with 2 ticks in flight on the renderer); presenter queue
+  SHQ 8 -> 32; a present that fails hands its texture back (a leaked one
+  made the renderer's keyed-mutex acquire time out and the readback fallback
+  kick in). Tests on the 59.95 Hz test monitor (RECOMP_VSYNC=0,
+  RECOMP_PRESENT_TIMING=timed, set by hifps_test.ps1 for targets != 60):
+  240 -> 239.8 presented/s; 120 -> 120.1/s over 97 s; 60 unchanged
+  (60.0); game updates 60.0/s in all. Frames are still REPEATS (item 5).

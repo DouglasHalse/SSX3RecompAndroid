@@ -71,6 +71,8 @@ struct VkrTex {
 };
 
 /* What one frame in flight owns: recorded while the previous one renders. */
+#define VKR_HF_MAX 4             /* images published per game frame, at most (RECOMP_FPS) */
+
 typedef struct {
     VkCommandBuffer cmd;
     VkFence fence;
@@ -91,6 +93,8 @@ typedef struct {
     uint32_t npass;                 /* render passes begun in the frame */
     struct VkrProfDraw *meta;
     int sh_tex;                     /* the shared texture the frame was copied into; -1 none */
+    int sh_x[VKR_HF_MAX - 1];       /* more of them: the frame's extra images (RECOMP_FPS) */
+    int sh_xn;
     uint32_t sh_w, sh_h;
     double submit_ms;               /* when the frame was submitted (RECOMP_FRAME_STATS) */
 } VkrFrame;
@@ -103,7 +107,7 @@ typedef struct VkrProfDraw {
 } VkrProfDraw;
 #define VKR_PROF_MAX 8192
 
-#define VKR_SHARED 4
+#define VKR_SHARED 20            /* at most: 4, or 20 for frames above 60 (RECOMP_FPS) */
 struct VkrContext {
     /* Frames shared with the window's D3D11 presenter (Windows, see
      * gpu_present.c): the finished frame is copied into one of these on the
@@ -115,6 +119,7 @@ struct VkrContext {
     VkDeviceMemory sh_mem[VKR_SHARED];
     uint32_t sh_w, sh_h;
     int sh_n, sh_next;
+    int hf_k;                       /* images per game frame (RECOMP_FPS / 60; 1 = off) */
     int sh_off;                     /* this submit must not use them (vkr_read_back) */
     int sh_dead;                    /* presenter stopped releasing them: readback for good */
     int sh_timeouts;                /* keyed-mutex timeouts in a row */
@@ -2908,7 +2913,7 @@ int vkr_shared_wanted(VkrContext *c, uint32_t *w, uint32_t *h, uint8_t luid[8])
 
 /* Import the presenter's four textures (NT handles of D3D11 textures with a
  * keyed mutex each), w x h. 1 on success; 0 leaves sharing off. */
-int vkr_shared_import(VkrContext *c, void *const handles[VKR_SHARED], uint32_t w, uint32_t h,
+int vkr_shared_import(VkrContext *c, void *const handles[VKR_SHARED], int n, uint32_t w, uint32_t h,
                       const uint8_t luid[8])
 {
 #ifdef _WIN32
@@ -2923,7 +2928,20 @@ int vkr_shared_import(VkrContext *c, void *const handles[VKR_SHARED], uint32_t w
             fprintf(stderr, "[VKR] the window's D3D11 device is on another GPU: frames are copied through the CPU\n");
         return 0;
     }
-    for (i = 0; i < VKR_SHARED; i++) {
+    if (n > VKR_SHARED)
+        n = VKR_SHARED;
+    {
+        /* RECOMP_FPS (docs/HIGH-FPS.md): K images per game frame -- 120 -> 2,
+         * 240 or 0 (unlimited) -> 4; each needs its own texture in flight. */
+        const char *f = getenv("RECOMP_FPS");
+        int fps = f && *f ? atoi(f) : 60;
+        c->hf_k = fps == 60 ? 1 : fps <= 0 ? VKR_HF_MAX : (fps + 30) / 60;
+        if (c->hf_k < 1) c->hf_k = 1;
+        if (c->hf_k > VKR_HF_MAX) c->hf_k = VKR_HF_MAX;
+        if (c->hf_k > 1 && n < 20)
+            c->hf_k = 1;
+    }
+    for (i = 0; i < n; i++) {
         VkExternalMemoryImageCreateInfo emi = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
         VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         VkMemoryWin32HandlePropertiesKHR hp = {VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR};
@@ -2966,7 +2984,7 @@ int vkr_shared_import(VkrContext *c, void *const handles[VKR_SHARED], uint32_t w
     }
     c->sh_w = w; c->sh_h = h; c->sh_next = 0;
     fprintf(stderr, "[VKR] frames shared with the window (%ux%u, %d textures): no CPU copies\n",
-            w, h, VKR_SHARED);
+            w, h, n);
     return 1;
 fail:
     fprintf(stderr, "[VKR] importing the window's frame textures failed: frames are copied through the CPU\n");
@@ -2991,16 +3009,44 @@ int vkr_frame_shared(VkrContext *c, int slot, uint32_t *w, uint32_t *h)
     return c->fr[slot].sh_tex;
 }
 
+/* The frame's extra images (RECOMP_FPS): how many, and the k-th's texture. */
+int vkr_frame_shared_extra(VkrContext *c, int slot, int k)
+{
+    return k >= 0 && k < c->fr[slot].sh_xn ? c->fr[slot].sh_x[k] : (k < 0 ? c->fr[slot].sh_xn : -1);
+}
+
 /* Copy src (TRANSFER_SRC_OPTIMAL, sw x sh) into the next shared texture.
  * 1 when done; the submit then takes the texture's keyed mutex. */
+static int shared_copy_to(VkrContext *c, VkImage src);
+
 static int shared_copy(VkrContext *c, int slot, VkImage src)
+{
+    int t = shared_copy_to(c, src), k;
+    c->fr[slot].sh_xn = 0;
+    if (t < 0)
+        return 0;
+    c->fr[slot].sh_tex = t;
+    c->fr[slot].sh_w = c->sw; c->fr[slot].sh_h = c->sh;
+    /* RECOMP_FPS: the frame's extra images (repeats until interpolation,
+     * docs/HIGH-FPS.md items 3-5), each into its own texture. */
+    for (k = 1; k < c->hf_k; k++) {
+        int x = shared_copy_to(c, src);
+        if (x < 0)
+            break;
+        c->fr[slot].sh_x[c->fr[slot].sh_xn++] = x;
+    }
+    return 1;
+}
+
+/* Copy src into the next shared texture: its index, or -1. */
+static int shared_copy_to(VkrContext *c, VkImage src)
 {
     VkImageCopy ic = {0};
     VkImageMemoryBarrier2 b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     VkDependencyInfo di = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     int t = c->sh_next;
     if (!c->sh_n || c->sh_off || c->sh_dead || c->sh_w != c->sw || c->sh_h != c->sh)
-        return 0;
+        return -1;
     b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     b.subresourceRange.levelCount = 1; b.subresourceRange.layerCount = 1;
     b.image = c->sh_img[t];
@@ -3022,10 +3068,8 @@ static int shared_copy(VkrContext *c, int slot, VkImage src)
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
     b.srcQueueFamilyIndex = c->qfam; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
     vkCmdPipelineBarrier2(c->cmd, &di);
-    c->fr[slot].sh_tex = t;
-    c->fr[slot].sh_w = c->sw; c->fr[slot].sh_h = c->sh;
-    c->sh_next = (t + 1) % VKR_SHARED;
-    return 1;
+    c->sh_next = (t + 1) % c->sh_n;
+    return t;
 }
 
 int vkr_flip_submit(VkrContext *c)
@@ -3098,6 +3142,7 @@ int vkr_flip_submit(VkrContext *c)
      * to a shared texture, #26). */
     c->fr[slot].rbh_w = c->fr[slot].rbh_h = 0;
     c->fr[slot].sh_tex = -1;
+    c->fr[slot].sh_xn = 0;
     if (c->scale == 1.0f && c->scale_x == 1.0f) {
         cp.imageExtent.width = c->w; cp.imageExtent.height = c->h;
         vkCmdCopyImageToBuffer(c->cmd, frame, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -3152,13 +3197,21 @@ int vkr_flip_submit(VkrContext *c)
     VkWin32KeyedMutexAcquireReleaseInfoKHR km = {VK_STRUCTURE_TYPE_WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_KHR};
     uint64_t key0 = 0, key1 = 1;
     uint32_t timeout = 100;
+    VkDeviceMemory kmem[VKR_HF_MAX];
+    uint64_t k0s[VKR_HF_MAX] = {0}, k1s[VKR_HF_MAX] = {1, 1, 1, 1};
+    uint32_t tos[VKR_HF_MAX] = {100, 100, 100, 100};
     if (c->fr[slot].sh_tex >= 0) {
-        km.acquireCount = 1; km.pAcquireSyncs = &c->sh_mem[c->fr[slot].sh_tex];
-        km.pAcquireKeys = &key0; km.pAcquireTimeouts = &timeout;
-        km.releaseCount = 1; km.pReleaseSyncs = &c->sh_mem[c->fr[slot].sh_tex];
-        km.pReleaseKeys = &key1;
+        uint32_t n = 1, k;
+        kmem[0] = c->sh_mem[c->fr[slot].sh_tex];
+        for (k = 0; k < (uint32_t)c->fr[slot].sh_xn; k++)   /* the extra images (RECOMP_FPS) */
+            kmem[n++] = c->sh_mem[c->fr[slot].sh_x[k]];
+        km.acquireCount = n; km.pAcquireSyncs = kmem;
+        km.pAcquireKeys = k0s; km.pAcquireTimeouts = tos;
+        km.releaseCount = n; km.pReleaseSyncs = kmem;
+        km.pReleaseKeys = k1s;
         si.pNext = &km;
     }
+    (void)key0; (void)key1; (void)timeout;
 #endif
     c->fr[slot].submit_ms = vkr_now_ms();
     {

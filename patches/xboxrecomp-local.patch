@@ -21164,7 +21164,7 @@ index 0000000..10dc7ab
 +    return s_lut_serial;
 +}
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index cee70c0..539df47 100644
+index cee70c0..6e669cf 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
 @@ -23,6 +23,8 @@
@@ -21999,7 +21999,7 @@ index cee70c0..539df47 100644
   * presenter; the borders are cleared when the size changes. */
  static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
  {
-@@ -491,13 +1158,379 @@ static int fb_show(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
+@@ -491,13 +1158,426 @@ static int fb_show(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
      return 0;
  }
  
@@ -22153,7 +22153,7 @@ index cee70c0..539df47 100644
 + * gpu_present.c): a queue the window thread empties, showing the newest
 + * and handing the others back. */
 +typedef struct { int tex; uint32_t w, h; double vbl; uint64_t arr; } ShFrame;
-+#define SHQ 8
++#define SHQ 32       /* frame rates above 60 publish several per tick */
 +static ShFrame       s_shq[SHQ];
 +static volatile LONG s_shq_head, s_shq_tail;
 +
@@ -22169,7 +22169,7 @@ index cee70c0..539df47 100644
 +        SetEvent(s_hi_event);
 +}
 +
-+int xbox_FramebufferSharedMake(uint32_t w, uint32_t h, void *handles[4], uint8_t luid[8])
++int xbox_FramebufferSharedMake(uint32_t w, uint32_t h, void *handles[20], uint8_t luid[8])
 +{
 +    if (!gpu_present_active())
 +        return 0;
@@ -22244,12 +22244,59 @@ index cee70c0..539df47 100644
 + * this one is shown, and showing only the newest dropped every other frame.
 + * More than two waiting: behind, the older ones go (the renderer has four
 + * textures and must not wait for one). */
++/* RECOMP_FPS above 60 or 0 (unlimited, docs/HIGH-FPS.md in the title):
++ * the renderer publishes several frames per 60 Hz tick, stamped k/K of the
++ * tick apart; each is presented at its own stamp + 12 ms, bypassing the
++ * pacer (which spaces presents a display refresh apart). */
++static int hf_on(void)
++{
++    static int on = -1;
++    if (on < 0) {
++        const char *f = getenv("RECOMP_FPS");
++        on = f && *f && atoi(f) != 60;
++    }
++    return on;
++}
++
 +static int shared_present_pending(void)
 +{
 +    LONG h = s_shq_head, t = InterlockedCompareExchange(&s_shq_tail, 0, 0);
 +    ShFrame f;
 +    if (h == t)
 +        return 0;
++    if (hf_on()) {
++        uint64_t now = gpu_present_now_ns(), at;
++        if (t - h > SHQ)
++            h = t - SHQ;
++        while (t - h > 1 && (uint64_t)(s_shq[(h + 1) % SHQ].vbl * 1e6) + 12000000ull <= now)
++            gpu_present_shared_retire(s_shq[h++ % SHQ].tex);   /* its successor is due: skip it */
++        f = s_shq[h % SHQ];
++        InterlockedExchange(&s_shq_head, h + 1);
++        if (!menu_box_for(f.w, f.h))
++            overlay_box_for(f.h);
++        at = (uint64_t)(f.vbl * 1e6) + 12000000ull;
++        if (at > now + 100000000ull || at <= now)
++            at = 0;
++        s_pres_shown++;
++        InterlockedIncrement(&s_tot_shown);
++        if (!gpu_present_shared_at(f.tex, f.w, f.h, 1, at)) {
++            /* Not shown (size changed, hand-over timed out): hand it back
++             * anyway, or the renderer waits on it next time round. */
++            gpu_present_shared_retire(f.tex);
++            Sleep(1);
++        }
++        s_pres_loops++;
++        InterlockedIncrement(&s_tot_loops);
++        {
++            static uint64_t prev;
++            uint64_t t2 = gpu_present_now_ns();
++            if (prev && t2 - prev > 50000000ull && getenv("RECOMP_FPS_STATS"))
++                fprintf(stderr, "[PRESENT] high-FPS present loop stalled %.0f ms (queue %ld)\n",
++                        (double)(t2 - prev) / 1e6, (long)(t - h));
++            prev = t2;
++        }
++        return 1;
++    }
 +    if (t - h > SHQ)
 +        h = t - SHQ;                          /* lost entries: none to hand back */
 +    while (t - h > 1                          /* older ones: hand them back */
@@ -22380,7 +22427,7 @@ index cee70c0..539df47 100644
  
      (void)unused;
  
-@@ -511,27 +1544,52 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -511,27 +1591,52 @@ static DWORD WINAPI fb_thread(LPVOID unused)
          RegisterClassA(&wc);
      }
      {
@@ -22445,7 +22492,7 @@ index cee70c0..539df47 100644
                                 work.left + ((work.right - work.left) - (r.right - r.left)) / 2,
                                 work.top + ((work.bottom - work.top) - (r.bottom - r.top)) / 2,
                                 r.right - r.left, r.bottom - r.top,
-@@ -541,8 +1599,18 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -541,8 +1646,18 @@ static DWORD WINAPI fb_thread(LPVOID unused)
          InterlockedExchange(&s_fb_running, 0);
          return 0;
      }
@@ -22464,7 +22511,7 @@ index cee70c0..539df47 100644
          const char *fs = getenv("RECOMP_FULLSCREEN");
          if (fs && *fs && *fs != '0')
              fb_toggle_fullscreen(hwnd);
-@@ -562,8 +1630,11 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -562,8 +1677,11 @@ static DWORD WINAPI fb_thread(LPVOID unused)
  
      fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
              s_fb_width, s_fb_height);
@@ -22478,7 +22525,7 @@ index cee70c0..539df47 100644
  
      while (InterlockedCompareExchange(&s_fb_running, 1, 1)) {
          MSG msg;
-@@ -572,23 +1643,83 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -572,23 +1690,83 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              TranslateMessage(&msg);
              DispatchMessageA(&msg);
          }
@@ -22569,7 +22616,7 @@ index cee70c0..539df47 100644
          {
              /* One dump a few seconds in, so the title has had time to render
               * something rather than catching the first blank frame.
-@@ -619,6 +1750,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -619,6 +1797,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              if (now - t0 >= 1000) {
                  LONG f = s_flips;
                  wchar_t tb[128];
@@ -22580,7 +22627,7 @@ index cee70c0..539df47 100644
                  _snwprintf(tb, 127, L"%ls | FPS: %.1f | draws: %ld", s_title,
                             t0 ? (f - f0) * 1000.0 / (now - t0) : 0.0,
                             (long)s_frame_draws);
-@@ -627,8 +1762,9 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -627,8 +1809,9 @@ static DWORD WINAPI fb_thread(LPVOID unused)
                  t0 = now; f0 = f;
              }
          }
@@ -22593,7 +22640,7 @@ index cee70c0..539df47 100644
  
      gpu_present_shutdown();
 diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
-index b9b8c3e..5cd9423 100644
+index b9b8c3e..47e1c89 100644
 --- a/src/video/fb_present_sdl.c
 +++ b/src/video/fb_present_sdl.c
 @@ -1,466 +1,802 @@
@@ -23768,7 +23815,7 @@ index b9b8c3e..5cd9423 100644
 +}
 +
 +/* Frames shared on the GPU are the Windows presenter's (fb_present.c). */
-+int xbox_FramebufferSharedMake(uint32_t w, uint32_t h, void *handles[4], uint8_t luid[8])
++int xbox_FramebufferSharedMake(uint32_t w, uint32_t h, void *handles[20], uint8_t luid[8])
 +{
 +    (void)w; (void)h; (void)handles; (void)luid;
 +    return 0;
@@ -23780,7 +23827,7 @@ index b9b8c3e..5cd9423 100644
 +}
 diff --git a/src/video/fb_present_web.c b/src/video/fb_present_web.c
 new file mode 100644
-index 0000000..5059c20
+index 0000000..37f3e47
 --- /dev/null
 +++ b/src/video/fb_present_web.c
 @@ -0,0 +1,298 @@
@@ -24072,7 +24119,7 @@ index 0000000..5059c20
 +}
 +
 +/* Frames shared on the GPU are the Windows presenter's (fb_present.c). */
-+int xbox_FramebufferSharedMake(uint32_t w, uint32_t h, void *handles[4], uint8_t luid[8])
++int xbox_FramebufferSharedMake(uint32_t w, uint32_t h, void *handles[20], uint8_t luid[8])
 +{
 +    (void)w; (void)h; (void)handles; (void)luid;
 +    return 0;
@@ -24132,7 +24179,7 @@ index 0000000..5846d44
 +    s_vbl.head = s_vbl.tail;
 +}
 diff --git a/src/video/gpu_present.c b/src/video/gpu_present.c
-index 4e122b1..5b9fde9 100644
+index 4e122b1..633a973 100644
 --- a/src/video/gpu_present.c
 +++ b/src/video/gpu_present.c
 @@ -19,22 +19,208 @@
@@ -24728,7 +24775,7 @@ index 4e122b1..5b9fde9 100644
      vp.TopLeftX = ((float)s_bw - vp.Width) * 0.5f;
      vp.TopLeftY = ((float)s_bh - vp.Height) * 0.5f;
      vp.MinDepth = 0; vp.MaxDepth = 1;
-@@ -206,23 +652,223 @@ int gpu_present_frame(const uint32_t *pixels)
+@@ -206,23 +652,231 @@ int gpu_present_frame(const uint32_t *pixels)
      ID3D11DeviceContext_IASetPrimitiveTopology(s_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
      ID3D11DeviceContext_IASetInputLayout(s_ctx, NULL);
      ID3D11DeviceContext_VSSetShader(s_ctx, s_vs, NULL, 0);
@@ -24806,11 +24853,12 @@ index 4e122b1..5b9fde9 100644
 + * back key 1, the presenter takes key 1 and gives back key 0; a published
 + * frame the presenter skips is retired (taken and given back) so the
 + * renderer can have it again. */
-+#define SH_N 4
++#define SH_N 20        /* at most; 4 unless RECOMP_FPS asks for more than 60 */
 +static ID3D11Texture2D          *s_sh_tex[SH_N];
 +static ID3D11ShaderResourceView *s_sh_srv[SH_N];
 +static IDXGIKeyedMutex          *s_sh_km[SH_N];
 +static HANDLE                    s_sh_handle[SH_N];
++static int                       s_sh_n = 4;     /* made: 4, or SH_N for > 60 FPS */
 +static uint32_t                  s_sh_w, s_sh_h;
 +static SRWLOCK                   s_sh_lock = SRWLOCK_INIT;
 +
@@ -24826,7 +24874,7 @@ index 4e122b1..5b9fde9 100644
 +    s_sh_w = s_sh_h = 0;
 +}
 +
-+int gpu_present_shared_make(uint32_t w, uint32_t h, void *handles[4], uint8_t luid[8])
++int gpu_present_shared_make(uint32_t w, uint32_t h, void *handles[20], uint8_t luid[8])
 +{
 +    D3D11_TEXTURE2D_DESC td;
 +    IDXGIDevice *dd = NULL;
@@ -24851,7 +24899,14 @@ index 4e122b1..5b9fde9 100644
 +    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
 +    td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
 +    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
-+    for (i = 0; i < SH_N && ok; i++) {
++    /* Frames above 60 (RECOMP_FPS > 60 or 0 = unlimited) are published as
++     * several images per game frame: more textures in flight. */
++    {
++        const char *f = getenv("RECOMP_FPS");
++        int fps = f && *f ? atoi(f) : 60;
++        s_sh_n = fps == 60 ? 4 : SH_N;
++    }
++    for (i = 0; i < s_sh_n && ok; i++) {
 +        IDXGIResource1 *r1 = NULL;
 +        ok = SUCCEEDED(ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_sh_tex[i]))
 +          && SUCCEEDED(ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)s_sh_tex[i],
@@ -24874,7 +24929,7 @@ index 4e122b1..5b9fde9 100644
 +        fprintf(stderr, "  [D3D] shared frame textures failed; frames are copied through the CPU\n");
 +    }
 +    ReleaseSRWLockExclusive(&s_sh_lock);
-+    return ok ? SH_N : 0;
++    return ok ? s_sh_n : 0;
 +}
 +
 +/* Present shared frame i (w x h), the title's gamma ramp applied when gamma,
@@ -24958,7 +25013,7 @@ index 4e122b1..5b9fde9 100644
      if (s_ctx)   { ID3D11DeviceContext_Release(s_ctx);        s_ctx = NULL; }
      if (s_dev)   { ID3D11Device_Release(s_dev);               s_dev = NULL; }
 diff --git a/src/video/gpu_present.h b/src/video/gpu_present.h
-index 4e14e91..eed8e50 100644
+index 4e14e91..337f5ed 100644
 --- a/src/video/gpu_present.h
 +++ b/src/video/gpu_present.h
 @@ -7,10 +7,27 @@
@@ -24986,7 +25041,7 @@ index 4e14e91..eed8e50 100644
 +void gpu_present_last_steps(double out[5]);
 +/* Frames shared with the renderer (see gpu_present.c): make four w x h
 + * textures, their NT handles and this device's adapter LUID; 4 or 0. */
-+int  gpu_present_shared_make(uint32_t w, uint32_t h, void *handles[4], uint8_t luid[8]);
++int  gpu_present_shared_make(uint32_t w, uint32_t h, void *handles[20], uint8_t luid[8]);
 +int  gpu_present_shared_at(int i, uint32_t w, uint32_t h, int gamma, uint64_t at_ns);
 +void gpu_present_shared_retire(int i);
 +void gpu_present_overlay(const uint32_t *px, uint32_t w, uint32_t h, uint32_t x, uint32_t y);   /* the swap chain's last present */

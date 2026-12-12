@@ -9,6 +9,10 @@ $root = Split-Path -Parent $PSScriptRoot
 if (-not $Dir) { $Dir = Join-Path $root "work\hifps" }
 $e = @{ RECOMP_AUTONAV = "race,peak=0,mode=0,event=0"; RECOMP_AI_PILOT = "1"; RECOMP_FPS_STATS = "1"
         RECOMP_FPS = "$Target"; RECOMP_RES = "1080" }
+# Above 60 on the test monitor (59.95 Hz): no vsync, each frame presented
+# at its own time (the frames of a tick are published together, stamped
+# k/K of the tick apart).
+if ($Target -ne 60) { $e["RECOMP_VSYNC"] = "0"; $e["RECOMP_PRESENT_TIMING"] = "timed" }
 foreach ($k in $Env.Keys) { $e[$k] = $Env[$k] }
 & "$PSScriptRoot\live.ps1" start -Dir $Dir -Env $e | Out-Null
 $log = Join-Path $Dir "stderr.txt"

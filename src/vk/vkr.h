@@ -160,9 +160,12 @@ const uint8_t *vkr_frame_pixels_full(VkrContext *c, int slot, uint32_t *w, uint3
  * presenter's textures are wanted (again) for the full image's size w x h,
  * on the device with this LUID; their import; the texture a frame went to. */
 int vkr_shared_wanted(VkrContext *c, uint32_t *w, uint32_t *h, uint8_t luid[8]);
-int vkr_shared_import(VkrContext *c, void *const handles[4], uint32_t w, uint32_t h,
+int vkr_shared_import(VkrContext *c, void *const handles[20], int n, uint32_t w, uint32_t h,
                       const uint8_t luid[8]);
 int vkr_frame_shared(VkrContext *c, int slot, uint32_t *w, uint32_t *h);
+/* The frame's extra images for frame rates above 60 (RECOMP_FPS): k < 0 =
+ * how many, else the k-th's shared texture (-1 none). */
+int vkr_frame_shared_extra(VkrContext *c, int slot, int k);
 void vkr_want_full(VkrContext *c, int on);
 
 #endif

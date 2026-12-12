@@ -68,7 +68,7 @@ extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern void *xbox_GuestToHost(uint32_t va);   /* any mapped guest range (also the web build) */
 extern void xbox_FramebufferPublishImage(const uint32_t *px, uint32_t w, uint32_t h);
 extern void xbox_FramebufferPublishImageVbl(const uint32_t *px, uint32_t w, uint32_t h, double vblank_ms);
-extern int xbox_FramebufferSharedMake(uint32_t w, uint32_t h, void *handles[4], uint8_t luid[8]);
+extern int xbox_FramebufferSharedMake(uint32_t w, uint32_t h, void *handles[20], uint8_t luid[8]);
 extern void xbox_FramebufferPublishShared(int tex, uint32_t w, uint32_t h, double vblank_ms);
 extern double xbox_FrameVblankPop(void);
 extern void xbox_FrameVblankFlush(void);
@@ -338,8 +338,19 @@ static void *flip_thread(void *unused)
                 /* Copied into a shared texture on the GPU: hand it to the window. */
                 uint32_t tw, th;
                 int tex = vkr_frame_shared(s_vk, j.slot, &tw, &th);
-                if (tex >= 0)
+                if (tex >= 0) {
+                    /* Frame rates above 60 (RECOMP_FPS, docs/HIGH-FPS.md):
+                     * the frame's K images, k/K of a 60 Hz tick apart (the
+                     * presenter paces each by its own time). */
+                    int nx = vkr_frame_shared_extra(s_vk, j.slot, -1), k;
                     xbox_FramebufferPublishShared(tex, tw, th, j.vblank_ms);
+                    for (k = 0; k < nx; k++) {
+                        int x = vkr_frame_shared_extra(s_vk, j.slot, k);
+                        if (x >= 0)
+                            xbox_FramebufferPublishShared(x, tw, th,
+                                                          j.vblank_ms + (1000.0 / 60.0) * (k + 1) / (nx + 1));
+                    }
+                }
             }
             full = vkr_frame_pixels_full(s_vk, j.slot, &fw, &fh);
             if (full) {
@@ -2504,14 +2515,15 @@ static void be_flip(const Nv2aTarget *t)
         static int full_set;
         uint32_t sw, sh;
         uint8_t luid[8], dluid[8];
-        void *handles[4];
+        void *handles[20];
+        int nh;
         if (!full_set) {
             full_set = 1;
             vkr_want_full(s_vk, getenv("RECOMP_RECORD") || getenv("RECOMP_MBLUR_TEST"));
         }
         if (vkr_shared_wanted(s_vk, &sw, &sh, luid)
-            && xbox_FramebufferSharedMake(sw, sh, handles, dluid) == 4)
-            vkr_shared_import(s_vk, handles, sw, sh, dluid);
+            && (nh = xbox_FramebufferSharedMake(sw, sh, handles, dluid)) >= 4)
+            vkr_shared_import(s_vk, handles, nh, sw, sh, dluid);
     }
     j.slot = vkr_flip_submit(s_vk);
     j.frame = s_draw_frame++;
