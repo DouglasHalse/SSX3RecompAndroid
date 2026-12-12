@@ -294,7 +294,7 @@ no save. Run these from the repo root on Windows:
 | `tools\burst.ps1 -From 15 -To 40 -Every 2` | screenshot burst during a race |
 | `tools\bench.ps1 -Seconds 60 -Peak N -Event N` | frame-time benchmark (`logs\bench_*.json`) |
 | `tools\xemu.ps1 start -Snapshot race_go -Paused` / `cap` / `press` | reference frames from xemu |
-| `tools\allpeak.ps1 [-Pilot ai\|autopilot]` | the end-to-end test: Conquer the Mountain's **All Peak Race**, Peak 3's summit to the bottom of Peak 1 (25:00 to beat), ridden by the AI pilot (default) or the autopilot; needs the `work\saves\allpeak` fixture (below). Not finished yet: the rider gets stuck at a peak's race finish (docs/AI-RIDER.md, item 7) |
+| `tools\allpeak.ps1 [-Pilot ai\|autopilot]` | the end-to-end test: Conquer the Mountain's **All Peak Race**, Peak 3's summit to the bottom of Peak 1 (25:00 to beat), ridden by the AI pilot (default) or the autopilot; needs the `work\saves\allpeak` fixture (below). The AI pilot finishes it in about 22 of the 25 minutes, ridden at a far-behind computer rider's catch-up speed |
 
 Scripted windows open on the second monitor when there is one, without
 taking the focus (behind your other windows otherwise).

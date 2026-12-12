@@ -71,7 +71,7 @@ Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
       the same race. (Punches: skipped by the owner, 2026-12-12.)
 - [x] 6. Other races: Metro City, the three peak runs (The Throne, Ruthless,
       Happiness), a freestyle event.
-- [ ] 7. The All Peak Race with the AI pilot (tools/allpeak.ps1).
+- [x] 7. The All Peak Race with the AI pilot (tools/allpeak.ps1).
 - [x] 8. Docs: README Testing, CLAUDE.md, this file's findings.
 
 ## Log
@@ -168,3 +168,21 @@ Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
   wherever the rider is): the nearest path that leads on instead.
   Idea from the owner for later: run the pilot at the rubber band's
   catch-up speed (base+0x36C) for the time challenge.
+- 2026-12-12: item 7 DONE. tools/allpeak.ps1 (AI pilot, RECOMP_AI_TRACE)
+  FINISHED the All Peak Race: race end at +1425 s (race from ~+90 s, so
+  ~22:15 of the 25:00), 60 FPS, no crash; 62 jumps, 115 tricks, boost
+  10220 frames, 7 resets. What it took, on top of the AI pilot:
+  - dead-end continuation (sub_35B30 wrapper + 4x a second from the
+    pilot, from 150 m before a dead end): the choice over ALL AI paths,
+    aimed at the race route -- the rider's track path (base+0xA74) 60 m
+    ahead -- not the nearest line (that once picked another event's line,
+    a halfpipe, and the rider bounced in it for 15 min); kept until reached;
+  - new section: no snap to the course's start-grid path when the rider is
+    > 30 m from it (the nearest path that leads on instead);
+  - RECOMP_AI_PILOT_CATCHUP=1.3 (owner's idea): player 1's speed scale
+    base+0x36C pinned at a far-behind computer rider's rubber-band value;
+    without it the AI's normal pace reached only the second-to-last course
+    by 25:00.
+  Leftovers: a 20 s "no progress" fallback still fires at the end of the
+  Peak 3 backcountry and of CRA3 (the next section streams in ~15 s later);
+  in Metro City the dead-end rule switches often (paths 35-40 -> 101).

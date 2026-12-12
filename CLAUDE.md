@@ -1111,12 +1111,18 @@ All env defaults are set in `src/main.c` only when unset, so a run can override 
   the Player's scorer (sub_11760) is a flat 0.0, so a human always takes the
   default branch; while the pilot rides, that call answers "not human" for
   player 1 (return address 0x35CFD) and sub_11760 runs the AI's sub_18C20 on
-  the shadow (ecx = shadow+0xFD0). Results: docs/AI-RIDER.md log. OPEN: the
-  All Peak Race -- each section's AI line ends inside that peak's fenced
-  race-finish funnel; the AI (and its reset) rides into the fence, and going
-  round it does not always reach the next section's line (Peak 3: yes, the
-  next finish: no). Unknown whether that fence is solid in the real game in
-  this race (possible recomp collision bug) -- check against xemu.
+  the shadow (ecx = shadow+0xFD0). Results: docs/AI-RIDER.md log.
+  All Peak Race (docs/ai-path-notes.md): AI path sets stream per world
+  section (chunk type 0x0E, sub_12B30, one set active at a time; peak runs
+  = the backcountry sets ABC1/DBC2/EBC3); the race alternates backcountry
+  and race-course sets, and no AI ever rides from a course's finish into
+  the next, so the finish lanes are dead ends inside the fenced funnel (the
+  fences DO collide) and sub_35B30 only weighs the 6 nearest paths. Fixed
+  for the pilot (src/ai_rider.c): dead-end continuation over all paths
+  aimed at the race route (track path base+0xA74, 60 m ahead), no
+  start-grid snap at a new section, and RECOMP_AI_PILOT_CATCHUP=1.3
+  (rubber-band speed scale base+0x36C) in allpeak.ps1 -- it FINISHES in
+  ~22:15 of the 25:00.
 - BOOST CHEAT AND AUTOPILOT (2026-11-09): the game's own boost cheat (code
   detector at rider object +0xDA0, matcher sub_0013FC40, table 0x00329070
   = 5,1,0,4,1,0,3,1,0 boosts before each jump; update sub_0013FD20, wrapped:
