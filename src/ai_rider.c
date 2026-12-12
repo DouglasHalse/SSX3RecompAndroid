@@ -340,7 +340,8 @@ int ssx3_AiPilotForkAsk(uint32_t base, uint32_t ret_va)
  * the path that carries on (ERA5's ai4, 41-57 m to the side) ranks 8th, so
  * the rider keeps a lane and rides into the fence. After the chooser has
  * run for player 1 (while the pilot rides) and kept a DEAD-END path (no
- * path starts within 3 m of its end) with < 60 m left, the same choice is
+ * other path, siblings ending at the same place aside, passes within 5 m
+ * of its end) with < 60 m left, the same choice is
  * made over ALL paths: not paths ending at the same place (the sibling
  * lanes), not ones the look-ahead point is near the end of, the lowest
  * distance as the game measures it (|la - point ahead|^2 + |pos - nearest|^2,
@@ -420,10 +421,19 @@ void ssx3_AiPilotPathCheck(uint32_t base, uint32_t before)
     if (len - along > 6000.0f)
         return;                                   /* not near this path's end */
     path_end(cur, cur_end);
-    for (i = 0; i < n; i++) {                     /* a path continues from here: the game's job */
+    /* A path continues from here (it passes within 5 m of this one's end,
+     * anywhere along it, and is not a sibling ending at the same place):
+     * the game's own choice will find it -- not a dead end. */
+    for (i = 0; i < n; i++) {
         uint32_t p = arr + i * PATH_SIZE;
-        float st[3] = { MEMF(p + 0x10), MEMF(p + 0x14), MEMF(p + 0x18) };
-        if (p != cur && dist2(st, cur_end) < 300.0f * 300.0f)
+        float pe[3], pa, pd2;
+        if (p == cur)
+            continue;
+        path_end(p, pe);
+        if (dist2(pe, cur_end) < 4000.0f * 4000.0f)
+            continue;
+        path_project(p, cur_end, &pa, &pd2);
+        if (pd2 < 500.0f * 500.0f && pa < path_len(p) - 200.0f)
             return;
     }
     sp = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
