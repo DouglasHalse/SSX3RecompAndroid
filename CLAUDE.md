@@ -1106,6 +1106,17 @@ All env defaults are set in `src/main.c` only when unset, so a run can override 
   path). Snow Jam: 3rd, 3:18.92, tricks + boost + jumps as the AI does
   them. RECOMP_AI_TRACE=1 logs every rider's record ([AIREC]); [AIPILOT]
   "event done" sums states, boost, jumps, tricks, resets per event.
+  Path forks: the fork chooser sub_35B30 scores branches only for riders
+  that are not human (base vfunc 0x20 = sub_118D0: byte base+0x844 == 0) and
+  the Player's scorer (sub_11760) is a flat 0.0, so a human always takes the
+  default branch; while the pilot rides, that call answers "not human" for
+  player 1 (return address 0x35CFD) and sub_11760 runs the AI's sub_18C20 on
+  the shadow (ecx = shadow+0xFD0). Results: docs/AI-RIDER.md log. OPEN: the
+  All Peak Race -- each section's AI line ends inside that peak's fenced
+  race-finish funnel; the AI (and its reset) rides into the fence, and going
+  round it does not always reach the next section's line (Peak 3: yes, the
+  next finish: no). Unknown whether that fence is solid in the real game in
+  this race (possible recomp collision bug) -- check against xemu.
 - BOOST CHEAT AND AUTOPILOT (2026-11-09): the game's own boost cheat (code
   detector at rider object +0xDA0, matcher sub_0013FC40, table 0x00329070
   = 5,1,0,4,1,0,3,1,0 boosts before each jump; update sub_0013FD20, wrapped:

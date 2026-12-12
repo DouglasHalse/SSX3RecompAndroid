@@ -294,10 +294,25 @@ no save. Run these from the repo root on Windows:
 | `tools\burst.ps1 -From 15 -To 40 -Every 2` | screenshot burst during a race |
 | `tools\bench.ps1 -Seconds 60 -Peak N -Event N` | frame-time benchmark (`logs\bench_*.json`) |
 | `tools\xemu.ps1 start -Snapshot race_go -Paused` / `cap` / `press` | reference frames from xemu |
-| `tools\allpeak.ps1` | the end-to-end test: Conquer the Mountain's **All Peak Race**, Peak 3's summit to the bottom of Peak 1 (up to 25 minutes), ridden by the autopilot; needs the `work\saves\allpeak` fixture (below) |
+| `tools\allpeak.ps1 [-Pilot ai\|autopilot]` | the end-to-end test: Conquer the Mountain's **All Peak Race**, Peak 3's summit to the bottom of Peak 1 (25:00 to beat), ridden by the AI pilot (default) or the autopilot; needs the `work\saves\allpeak` fixture (below). Not finished yet: the rider gets stuck at a peak's race finish (docs/AI-RIDER.md, item 7) |
 
 Scripted windows open on the second monitor when there is one, without
 taking the focus (behind your other windows otherwise).
+
+**Races ridden by the game's own AI.** `RECOMP_AI_PILOT=1` lets the
+computer-rider AI ride player 1: its line, tuck, boost, jumps and tricks,
+exactly as a computer rider rides (docs/AI-RIDER.md). With autonav:
+
+```
+RECOMP_AUTONAV=race,peak=0,mode=0,event=0
+RECOMP_AI_PILOT=1
+```
+
+It finishes Snow Jam 2nd-3rd of 6 in about 3:17, wins the Peak 1 and 2
+peak runs and places in freestyle; the session log ends each event with
+`[AIPILOT] event done` lines comparing player 1 with every computer rider
+(jumps, tricks, boost, crashes). `RECOMP_AI_TRACE=1` logs every rider's
+input record. The autopilot below is the older, simpler alternative.
 
 **Test races at full pace.** Races are ridden by the autopilot
 (`RECOMP_AUTOPILOT=1`, F8): player 1 steers along the line the computer

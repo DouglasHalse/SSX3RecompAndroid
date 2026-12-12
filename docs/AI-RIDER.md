@@ -72,7 +72,7 @@ Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
 - [x] 6. Other races: Metro City, the three peak runs (The Throne, Ruthless,
       Happiness), a freestyle event.
 - [ ] 7. The All Peak Race with the AI pilot (tools/allpeak.ps1).
-- [ ] 8. Docs: README Testing, CLAUDE.md, this file's findings.
+- [x] 8. Docs: README Testing, CLAUDE.md, this file's findings.
 
 ## Log
 - 2026-12-12: slot 0x50 confirmed as the shared input interface: both
@@ -126,3 +126,21 @@ Implementation: src/ai_rider.c (+ two wrappers in src/ssx3_overrides.c).
   vs the rival's 3 / 16); Peak 1 slopestyle R&B 2nd of 6, 157789 points.
   No crashes, every event finished. Autonav `aipilot` step added (the
   pilot on from a point in a route; RECOMP_AI_PILOT unset until then).
+- 2026-12-12: item 7 (All Peak Race, tools/allpeak.ps1 -Pilot ai, the
+  `aipilot` autonav step turns the pilot on at the race) -- NOT DONE, 3 runs,
+  all DNF at the 25:00 limit, 60 FPS, no crashes:
+  1. AI only: past Peak 3's arch on its own (the autopilot needed forced
+     left-holds there), then stuck at the next finish (with the podium).
+  2. + AI fork scoring for player 1 (see CLAUDE.md "AI RIDER": human riders
+     never score forks): no change -- stuck 28-32 m before the end of
+     section 3 (lines: 3001 m, ~1015 m, ~3700-3970 m) for 17 min; the AI's
+     own reset (bit 12) keeps putting it back on the same approach.
+  3. + fallback to the autopilot's recovery after 20 s without progress
+     near a section's end: got past the end (-72 m) but the game never
+     handed over the next section in 17 min.
+  Each section's line ends inside that peak's race-finish funnel, which is
+  fenced. Next steps: (a) check in xemu whether that fence blocks a rider in
+  the All Peak Race (if not, our collision is wrong -- a real bug); (b) find
+  how the game hands a rider the next section (a gate/trigger at the arch,
+  or proximity to the next line's start: sub_35B30 and its callers, the path
+  list the line fields at base+0x4F0.. come from).
