@@ -1689,30 +1689,43 @@ VkrContext *vkr_create(void)
             {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         VkPhysicalDeviceFeatures2 fq = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
         const char *e = getenv("RECOMP_VK_LEGACY");
+        const char *ea = getenv("RECOMP_VK_API");
 
         vkGetPhysicalDeviceProperties(c->phys, &p);
         dev_api = p.apiVersion;
+        {
+            /* RECOMP_VK_API=1.1 makes the port believe the device is older, so
+             * a legacy path can be exercised on hardware that has the
+             * extensions: every gate below reads dev_api, and the device is
+             * created at the same version, so the driver behaves as claimed. */
+            const char *a = ea;
+            if (a && a[0] == '1' && a[1] == '.' && a[2] >= '0' && a[2] <= '4') {
+                uint32_t want = VK_MAKE_API_VERSION(0, 1, (uint32_t)(a[2] - '0'), 0);
+                if (want < dev_api)
+                    dev_api = want;
+            }
+        }
         fq.pNext = &have;
         vkGetPhysicalDeviceFeatures2(c->phys, &fq);
-        c->legacy = !(p.apiVersion >= VK_API_VERSION_1_3
+        c->legacy = !(dev_api >= VK_API_VERSION_1_3
                       && have.dynamicRendering && have.synchronization2);
         if (e && *e)
             c->legacy = *e != '0';
         /* NVIDIA packs the driver version 10.8.8.6 bits, others like Vulkan */
         if (p.vendorID == 0x10DE)
             fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u)%s%s\n", p.deviceName,
-                    VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion),
+                    VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
                     p.driverVersion >> 22, (p.driverVersion >> 14) & 0xFF,
                     c->legacy ? ", render pass path" : ", dynamic rendering",
-                    (e && *e) ? " (RECOMP_VK_LEGACY)" : "");
+                    (e && *e) ? " (RECOMP_VK_LEGACY)" : (ea && *ea ? " (RECOMP_VK_API)" : ""));
         else
             fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u.%u, vendor %04X)%s%s\n",
-                    p.deviceName, VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion),
+                    p.deviceName, VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
                     VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
                     VK_VERSION_PATCH(p.driverVersion), p.vendorID,
                     c->legacy ? ", render pass path" : ", dynamic rendering",
-                    (e && *e) ? " (RECOMP_VK_LEGACY)" : "");
-        snprintf(c->apiver, sizeof c->apiver, "%u.%u", VK_VERSION_MAJOR(p.apiVersion),
+                    (e && *e) ? " (RECOMP_VK_LEGACY)" : (ea && *ea ? " (RECOMP_VK_API)" : ""));
+        snprintf(c->apiver, sizeof c->apiver, "%u.%u", VK_VERSION_MAJOR(dev_api),
                  VK_VERSION_MINOR(p.apiVersion));
         snprintf(c->devname, sizeof c->devname, "%s", p.deviceName);
         snprintf(c->driverv, sizeof c->driverv, "%u.%u.%u",
