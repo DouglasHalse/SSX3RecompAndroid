@@ -61,6 +61,26 @@ static void *log_reader(void *unused)
     return NULL;
 }
 
+/* SDL takes fd 1/2 for its own logcat pipe during SDL_Init, which is why every
+ * line the port and the toolkit printed after the first second or two vanished:
+ * logcat only showed them as SDL/APP, truncated, and stderr.log stopped where
+ * SDL started. Point them back at the port's pipe whenever they have moved. */
+static void *log_keep(void *unused)
+{
+    struct stat ours, now;
+    (void)unused;
+    if (fstat(s_log_fd[0], &ours) != 0)
+        return NULL;
+    for (;;) {
+        if (stat("/proc/self/fd/2", &now) != 0 || now.st_ino != ours.st_ino) {
+            dup2(s_log_fd[1], STDOUT_FILENO);
+            dup2(s_log_fd[1], STDERR_FILENO);
+        }
+        usleep(500 * 1000);
+    }
+    return NULL;
+}
+
 static void log_to_logcat(void)
 {
     pthread_t t;
@@ -72,6 +92,8 @@ static void log_to_logcat(void)
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IOLBF, 0);
     if (pthread_create(&t, NULL, log_reader, NULL) == 0)
+        pthread_detach(t);
+    if (pthread_create(&t, NULL, log_keep, NULL) == 0)
         pthread_detach(t);
 }
 
