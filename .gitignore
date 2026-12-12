@@ -115,9 +115,3 @@ pad.txt
 # host-side menu render output (tools/menu_render.bat)
 tests/out/
 build-android-018/
-
-# pipeline cache a run writes beside recomp.cfg (src/vk/vkr.c)
-vkr_pipe_*.bin
-vkr_report.txt
-build-vk/
-build-vk-arm64/

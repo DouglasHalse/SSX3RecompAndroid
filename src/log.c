@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #if defined(__ANDROID__)
 #include <android/log.h>
 #endif
@@ -222,11 +223,14 @@ static const struct { const char *tag; int level; } k_tags[] = {
     {"[VKR] device:", LOG_INFO}, {"[VKR] MSAA", LOG_INFO}, {"[VKR] window", LOG_INFO},
     {"[ICALL] Failed", LOG_ERROR}, {"[VKR] upload buffer full", LOG_ERROR},
     {"[VKR] pipeline creation failed", LOG_ERROR}, {"[VKR] init failed", LOG_CRITICAL},
+    /* A driver that refuses one pipeline and accepts the next is the case worth
+     * reading about, so both outcomes reach an INFO log. */
+    {"[VKR] pipeline: ", LOG_INFO}, {"[VKR] pipeline needed", LOG_WARN},
+    {"[VKR] pipeline skipped", LOG_WARN},
     {"[VKR] shader module failed", LOG_ERROR}, {"[VKR] CRT shader module failed", LOG_ERROR},
     {"[VKR] scene shader modules failed", LOG_ERROR}, {"[VKR] no host-visible memory", LOG_ERROR},
     {"[VKR] pipeline cache full", LOG_WARN}, {"[VKR] this GPU cannot sample BC7", LOG_WARN},
     {"[VKR] pipeline cache ", LOG_INFO},
-    {"[VKR] path:", LOG_INFO},
     {"[VKR] upload flush:", LOG_WARN}, {"[VKR] frame readback:", LOG_WARN},
     {"[TUNE]", LOG_INFO},
     {"[VKR] no depth-stencil format", LOG_WARN}, {"[VKR] CRT needs", LOG_WARN},
@@ -246,6 +250,27 @@ static int s_prev_level = LOG_DEBUG;
 static char s_partial[65536];        /* a line not yet ended (pump thread) */
 static size_t s_have;
 
+/* The log file, on a descriptor above 2: Bionic gives the app no usable fds 0-2
+ * at startup, so this open can land on one of them, and the first dup2 over
+ * fd 2 (SDL taking stderr for its own log) takes the file with it. */
+static FILE *open_log(void)
+{
+    const char *path = getenv("RECOMP_STDERR_LOG");
+    FILE *f;
+
+    if (!path || !*path)
+        return NULL;
+    f = fopen(path, "a");
+    if (f && fileno(f) <= 2) {
+        int hi = fcntl(fileno(f), F_DUPFD, 3);
+        if (hi >= 0) {
+            fclose(f);
+            f = fdopen(hi, "a");
+        }
+    }
+    return f;
+}
+
 static void out(const char *p, size_t n)
 {
 #if defined(__ANDROID__)
@@ -256,15 +281,24 @@ static void out(const char *p, size_t n)
     static FILE *file;
     static int tried;
     if (!tried) {
-        const char *path = getenv("RECOMP_STDERR_LOG");
         tried = 1;
-        if (path && *path)
-            file = fopen(path, "a");
+        file = open_log();
     }
-    if (file) {
-        fwrite(p, 1, n, file);
+    if (file && fwrite(p, 1, n, file) != n) {
+        /* The descriptor can be closed under the FILE* -- something dup2'd over
+         * the number it landed on. Say so once, then reopen, so the rest of the
+         * run still reaches the file. */
+        static int said;
+        if (!said++) {
+            int e = errno;
+            __android_log_print(ANDROID_LOG_WARN, "SSX3",
+                                "[LOG] log file write failed: errno %d", e);
+        }
+        fclose(file);
+        file = open_log();
+    }
+    if (file)
         fflush(file);
-    }
     while (n) {
         const char *eol = memchr(p, '\n', n);
         size_t len = eol ? (size_t)(eol - p) : n;
@@ -703,3 +737,15 @@ int log_pump_start(void)
     s_pump = 1;
     return 1;
 }
+
+#if defined(__ANDROID__)
+/* The Android pump hands every raw fd-2 line here, so RECOMP_STDERR_LOG has one
+ * writer and one file offset. Two handles on the same file -- the pump's and the
+ * one out() opens -- write over each other, and the report comes back with lines
+ * spliced together and the file shorter than the run. */
+void ssx3_log_raw(const char *line)
+{
+    out(line, strlen(line));
+    out("\n", 1);
+}
+#endif
