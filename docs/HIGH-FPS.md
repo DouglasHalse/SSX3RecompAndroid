@@ -114,7 +114,7 @@ matched: depth reprojection with the fitted camera (scene pass).
       dropdown "Frame rate" and the F1 menu; default stays 60 until the
       owner says otherwise. Performance: GPU time per interpolated frame at
       1440p/4K.
-- [ ] 10. Docs: README (players), CLAUDE.md (agents), this file's log.
+- [x] 10. Docs: README (players), CLAUDE.md (agents), this file's log.
 
 ## Log
 - 2026-12-12: item 1. RECOMP_FPS_STATS=1 -> [FPS] once a second (src/hifps.c):
@@ -274,3 +274,8 @@ matched: depth reprojection with the fitted camera (scene pass).
   ~325-340 ms/s at every rate (the GPU clocks up; per-frame numbers at low
   load are inflated by low clocks). The GPU is not the limit; the replay's
   CPU cost is (~2.7 ms per image on the 3900X).
+- 2026-12-12: item 10. README: a "Frame rates above 60" paragraph under
+  Features and RECOMP_FPS in the settings table; docs/PLAYER-README.txt:
+  "Frame rate above 60" (latency, CPU, pick the display's rate on 144/165
+  without VRR, not at 480p, motion blur off); CLAUDE.md: HIGH FPS section
+  (design, test tool, knobs, the sleeping-monitor trap). All items done.

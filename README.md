@@ -71,6 +71,16 @@ the scripts below.
 | ![briefing](docs/screenshots/35-widescreen-briefing.png) | ![menu](docs/screenshots/37-menu-pillarboxed.png) | ![character select](docs/screenshots/38-character-select-1080p.png) |
 | the race briefing fills the screen | menus keep their 4:3 artwork | character select at 1080p |
 
+**Frame rates above 60** (launcher "Frame rate": 120, 144, 165, 240 or
+Unlimited). The game itself keeps running at 60 updates a second -- its
+physics, timing and speed are untouched -- and the renderer draws extra
+images between the game's frames, each frame's draws blended with the
+previous frame's (riders, camera and world move smoothly; the HUD and
+menus stay crisp; camera cuts are not blended). It costs one game frame
+(16.7 ms) of extra latency and CPU time per image (~2.7 ms on a Ryzen 9
+3900X, so 240 reaches ~220 there); 144/165 Hz displays get each image on a
+refresh. Needs a resolution above 480p; motion blur is off with it.
+
 Also in the launcher: **5.1 surround** (the game mixes front, centre and
 rear speakers), **motion blur** (camera and speed streaks, riders kept
 sharp), a **modern race camera** (smoother follow, wider view with speed,
@@ -149,6 +159,7 @@ The launcher's choices are these environment variables:
 | `RECOMP_HDTEX_PRELOAD` | `1` | the HD pack is read into memory in the background at start (~170 MB), so a texture seen for the first time does not wait for the disk; `0` = read each file at first use |
 | `RECOMP_FPS30` | `0` | `1` = keep the game's own 30 FPS stretches (split screen, Metro-City's tunnel); by default they render at 60 |
 | `RECOMP_FPS_OVERLAY` | `0` | `1` = start with the FPS counter on (F3 toggles it): game FPS, frames shown, slowest frame; Windows |
+| `RECOMP_FPS` | `60` | frame rate: `120`, `144`, `165`, `240`, `0` = unlimited -- images rendered between the game's 60 frames (the game's speed is unchanged; one frame of extra latency; needs a resolution above 480; turns motion blur off); see docs/HIGH-FPS.md. Windows |
 | `RECOMP_MBLUR` | off | motion blur strength (the launcher uses `0.5`): camera blur and speed streaks, riders kept sharp |
 | `RECOMP_CAM` | `0` | `1` = the modern race camera (smoother follow, look-ahead, wider view with speed, landing shake) |
 | `RECOMP_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `critical`: how much the session log keeps (the launcher's "Log detail") |

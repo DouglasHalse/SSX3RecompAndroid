@@ -71,6 +71,18 @@ Smoothness and variable refresh
     be spread evenly over its refreshes: the launcher says so under Frame
     pacing. Turn variable refresh on, or set the display to 120 Hz.
 
+Frame rate above 60
+  "Frame rate" in the launcher (also in the F1 menu, from the next start)
+  shows 120, 144, 165, 240 or as many frames a second as the PC can draw.
+  The game still runs at 60 -- same speed, same physics -- and the extra
+  frames are drawn between the game's own, blended from one to the next.
+  - It adds one game frame (17 ms) of delay; on a fast display that is
+    usually a fair trade, on a 60 Hz display keep it at 60.
+  - It needs a fast CPU for 240 / Unlimited; 120 and 144 are easy.
+  - For a 144 or 165 Hz display without variable refresh, pick the
+    display's own rate: every frame then lands on a refresh.
+  - Not at 480p, and motion blur is turned off with it.
+
 Reporting a problem
   Every session writes a log: the settings, the menus and events you
   played, results, saves, frame rate per event, warnings and errors, and

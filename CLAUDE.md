@@ -1123,6 +1123,34 @@ All env defaults are set in `src/main.c` only when unset, so a run can override 
   start-grid snap at a new section, and RECOMP_AI_PILOT_CATCHUP=1.3
   (rubber-band speed scale base+0x36C) in allpeak.ps1 -- it FINISHES in
   ~22:15 of the 25:00.
+- HIGH FPS (2026-12-12, branch high-fps; docs/HIGH-FPS.md = work queue +
+  log): RECOMP_FPS=120|144|165|240|0 (launcher "Frame rate", F1 menu next
+  start; default 60). The game is fixed-step (frame timer sub_001AE030 = one
+  1/60 s update; RECOMP_HF_TIMER_DIV=2 doubles its speed), so extra images
+  are RENDERED, not simulated: vkr_backend.c records each game frame's
+  main-target draws (HfOp arenas, two frames), pairs them with the previous
+  frame's (key = program hash, primitive, counts, textures; nearest
+  instance; 3D transforms ride in vertex attributes a2..a5) and replays the
+  frame per image with xbox_vsh.vert mixing previous/current inputs and
+  constants by hf_t (push constants 84..96). 2D draws (HUD digits) and
+  unmatched draws (particles, trails) come from frame N unblended;
+  offscreen/shadow-map draws are not replayed. Cuts: per-draw jump > 0.5,
+  or the camera fitted from the terrain program (s_cam) moving > 4 m /
+  turning > 25 deg -> no blend. Images go to the window only through the
+  shared textures (20 with high FPS; presenter claim flags; releases go
+  through the presenter queue -- touching the keyed mutex from the flip
+  thread crashed nvwgf2umx.dll), each stamped on a grid at the target rate
+  (k/K of the tick for multiples of 60, a session grid or the display's own
+  refresh grid xbox_VblankDisplayGrid for 144/165; unlimited = as many as
+  the measured replay cost fits in 8 ms); the game frame is published after
+  its tick's images (one frame of latency). Off at 480p (no shared
+  textures). CPU-bound: ~2.7 ms per replay on the 3900X (240 -> ~220).
+  Test: tools\hifps_test.ps1 -Target N [-Seconds S | -Full] [-Env @{}]
+  (Snow Jam on the AI pilot; game updates/s must stay 60, presented/s,
+  audio samples/s + underruns); RECOMP_HF_CHECK=1 + RECOMP_HF_DUMP=<f>[,f..]
+  write prev/between/next PPMs to work\hifps; RECOMP_HF_MATCH,
+  RECOMP_HF_JUMPLOG, RECOMP_HF_BLEND=0, RECOMP_HF_LEAD. A scripted 60 run
+  at 5.7 FPS with vsync on = the test monitor asleep (RECOMP_VSYNC=0).
 - BOOST CHEAT AND AUTOPILOT (2026-11-09): the game's own boost cheat (code
   detector at rider object +0xDA0, matcher sub_0013FC40, table 0x00329070
   = 5,1,0,4,1,0,3,1,0 boosts before each jump; update sub_0013FD20, wrapped:
