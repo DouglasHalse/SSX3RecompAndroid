@@ -63,7 +63,7 @@ matched: depth reprojection with the fitted camera (scene pass).
       `tools\hifps_test.ps1 -Target 120|144|240|0` that runs a Snow Jam
       race on the AI pilot for N seconds and prints the verification
       numbers above. Baseline at 60.
-- [ ] 2. Confirm the timestep: is the game strictly fixed-step (fixed dt
+- [x] 2. Confirm the timestep: is the game strictly fixed-step (fixed dt
       per update, no use of real elapsed time in physics/camera)? Read
       sub_001AD880 / the in-game update for dt; test by running the
       frame-timer faster for 10 s (RECOMP flag) and watching the race clock
@@ -108,3 +108,10 @@ matched: depth reprojection with the fitted camera (scene pass).
   -Target N [-Seconds S] [-Full]: Snow Jam on the AI pilot, averages over
   the race. Baseline (60): updates 60.0, game frames 60.0, presented 60.0,
   new 60.0 per second (46 s of race).
+- 2026-12-12: item 2. VERDICT: fixed-step, the frame timer is the clock.
+  RECOMP_HF_TIMER_DIV=2 (test knob in the sub_001AE030 wrapper: the frame
+  timer object's period +0x1C = 16.67 ms / N) -> game updates 119.9/s (the
+  game runs at double speed: each update is a fixed 1/60 s step, the input
+  ring does not hold it back), while game frames stay ~60.9/s (the flips are
+  vblank-bound). So more FPS can only come from frames RENDERED between the
+  game's frames (items 3-8), never from more updates.

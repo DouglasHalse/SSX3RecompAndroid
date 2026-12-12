@@ -2666,6 +2666,18 @@ void sub_001AE030(void)
 {
     static int on = -1;
     uint32_t self = g_ecx;
+    {
+        /* RECOMP_HF_TIMER_DIV=N (test only, docs/HIGH-FPS.md item 2): the
+         * frame timer's period (+0x1C, ms) divided by N -- does the game
+         * then simulate faster, or is it clocked elsewhere? */
+        static float div = -1.0f;
+        if (div < 0.0f) {
+            const char *e = getenv("RECOMP_HF_TIMER_DIV");
+            div = e && *e ? (float)atof(e) : 0.0f;
+        }
+        if (div > 1.0f)
+            MEMF(self + 0x1C) = (1000.0f / 60.0f) / div;
+    }
     if (on < 0) {
         const char *s = getenv("RECOMP_VBLANK_SYNC"), *p = getenv("RECOMP_PRESENT_TIMING");
         on = s && !strcmp(s, "display") && !(p && !strcmp(p, "legacy"));
