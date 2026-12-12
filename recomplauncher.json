@@ -80,6 +80,18 @@
       ]
     },
     {
+      "id": "framerate", "label": "Frame rate", "group": "Display", "in": "args",
+      "help": "Above 60, extra frames are drawn between the game's own 60 (the game's speed is unchanged; one frame of extra delay; turns motion blur off; not at 480p). On a 144 or 165 Hz display without variable refresh, pick the display's rate.",
+      "choices": [
+        { "label": "60 (the game's own)", "args": [] },
+        { "label": "120", "args": ["RECOMP_FPS=120"] },
+        { "label": "144", "args": ["RECOMP_FPS=144"] },
+        { "label": "165", "args": ["RECOMP_FPS=165"] },
+        { "label": "240 (needs a fast CPU)", "args": ["RECOMP_FPS=240"] },
+        { "label": "Unlimited", "args": ["RECOMP_FPS=0"] }
+      ]
+    },
+    {
       "id": "fps", "label": "Show FPS", "group": "Display", "in": "args",
       "help": "The frame rate in the corner. F3 in game too.",
       "choices": [
