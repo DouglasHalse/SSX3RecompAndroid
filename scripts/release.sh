@@ -62,8 +62,10 @@ TOOLKIT_DIR=${TOOLKIT_DIR:-$ROOT/third_party/xboxrecomp}
 TOOLKIT_COMMIT=$( (cd "$TOOLKIT_DIR" && git rev-parse --short HEAD) 2>/dev/null || echo unknown )
 # A commit count dips whenever history is squashed or a build is tried on a
 # branch ahead of main, and Android refuses an update whose code is lower than
-# what the device runs. The date only moves forward.
-VERSION_CODE=${VERSION_CODE:-$(date +%y%m%d)}
+# what the device runs. The date only moves forward. x100 leaves a band under
+# each day's code for test builds (00 the release, 01.. the tests), so a test
+# never sits above the release that follows it. docs/RELEASING.md.
+VERSION_CODE=${VERSION_CODE:-$(date +%y%m%d)00}
 
 # The changelog reads from the previous release: this repo since its tag, the
 # toolkit since the commit that release was built with. The tag annotation
