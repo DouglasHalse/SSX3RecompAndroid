@@ -3101,3 +3101,36 @@ void sub_0004BF80(void)
     sub_0004BF80_gen();
     g_eax = ssx3_AiPilotRivalry(g_eax);
 }
+
+/* Player's path-fork score (base-vtable slot 0x4C via the thunk 0x11750;
+ * a flat 0.0): the AI's sub_18C20 instead while the AI pilot rides player
+ * 1 (src/ai_rider.c ssx3_AiPilotForkThis). thiscall, 1 arg, float in st0. */
+extern void sub_00011760_gen(void);
+extern void sub_00018C20(void);
+extern uint32_t ssx3_AiPilotForkThis(uint32_t base);
+
+void sub_00011760(void)
+{
+    uint32_t t = ssx3_AiPilotForkThis(g_ecx);
+    if (t) {
+        g_ecx = t;
+        sub_00018C20();                       /* same stack: ret 4 */
+    } else {
+        sub_00011760_gen();
+    }
+}
+
+/* Base vfunc 0x20: "not a human rider" (byte +0x844 == 0); see
+ * ssx3_AiPilotForkAsk in src/ai_rider.c. thiscall, no args. */
+extern void sub_000118D0_gen(void);
+extern int ssx3_AiPilotForkAsk(uint32_t base, uint32_t ret_va);
+
+void sub_000118D0(void)
+{
+    if (ssx3_AiPilotForkAsk(g_ecx, MEM32(g_esp))) {
+        g_eax = 1;
+        g_esp += 4;
+        return;
+    }
+    sub_000118D0_gen();
+}

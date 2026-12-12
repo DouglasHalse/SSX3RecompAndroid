@@ -252,6 +252,39 @@ uint32_t ssx3_AiPilotRivalry(uint32_t level)
     return s_punch_all && (int32_t)level < 3 ? 3 : level;
 }
 
+/* Path forks: every rider scores a fork's branches through base-vtable
+ * slot 0x4C (sub_35B30 at 0x35D0E). ComputerRider: sub_18C20 (through the
+ * vtordisp thunk 0x198E0, ecx = the rider base) -- it reaches the AI's
+ * fields at fixed negative offsets from ecx (-0xFD0 .. -0x14D) and the
+ * rider data through the vbptr at ecx-0xFA8; Player: sub_11760, a flat
+ * 0.0 -- so a Player always takes the default branch (into the Peak 3
+ * finish funnel in the All Peak Race, fenced off there). While the pilot
+ * rides player 1, the Player's scorer is replaced by the AI's run on the
+ * shadow: ecx = shadow + 0xFD0 puts those negative offsets on the shadow's
+ * AI fields and its vbptr on player 1's base. Returns the ecx to use, or 0
+ * for the Player's own 0.0. */
+uint32_t ssx3_AiPilotForkThis(uint32_t base)
+{
+    static int told_ev = -1;
+    if (s_pilot <= 0 || !s_shadow || s_shadow_base != base || s_done_at == g_ssx3_event_entries)
+        return 0;
+    if (told_ev != g_ssx3_event_entries) {
+        told_ev = g_ssx3_event_entries;
+        log_msg(LOG_INFO, "AIPILOT", "player 1's path forks scored by the AI");
+    }
+    return s_shadow + 0xFD0;
+}
+
+/* The fork chooser (sub_35B30) asks base vfunc 0x20 (sub_118D0: byte
+ * base+0x844 == 0, i.e. "not a human") before it scores a fork at all, so a
+ * human rider always takes the default branch. For that one call
+ * (returning to 0x00035CFD) player 1 counts as a computer rider while the
+ * pilot rides; every other use of the flag stays as it is. */
+int ssx3_AiPilotForkAsk(uint32_t base, uint32_t ret_va)
+{
+    return ret_va == 0x00035CFDu && ssx3_AiPilotForkThis(base) != 0;
+}
+
 /* From autonav's "aipilot" step: on from here (a route that must drive
  * menus in free ride first starts with RECOMP_AI_PILOT unset). */
 void ssx3_AiPilotSet(int on)
