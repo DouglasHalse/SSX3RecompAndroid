@@ -53,6 +53,14 @@ fi
 NATIVE=${NATIVE:-build-android/libmain.so}
 IMPORT=${IMPORT:-build-android/libssx3import.so}
 [ -f "$NATIVE" ] || { echo "missing $NATIVE: run the NDK build first" >&2; exit 1; }
+# Packaging a library older than the sources it should contain produces an APK
+# that runs the previous binary while every check here passes -- and the
+# failure looks like "the change I just made never ran".
+if [ -z "${ALLOW_STALE_NATIVE:-}" ]; then
+    newer=$(find "$ROOT/src" "$ROOT/third_party/xboxrecomp/src" -newer "$NATIVE" \
+                 \( -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' \) -print -quit 2>/dev/null)
+    [ -z "$newer" ] || { echo "!! $NATIVE is older than $newer -- rebuild before packaging" >&2; exit 1; }
+fi
 [ -f "$IMPORT" ] || { echo "missing $IMPORT: run the NDK build first" >&2; exit 1; }
 [ -f "$SDL_LIB" ] || { echo "missing $SDL_LIB" >&2; exit 1; }
 
