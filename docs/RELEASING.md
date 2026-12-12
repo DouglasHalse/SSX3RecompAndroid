@@ -38,6 +38,12 @@ Two rules that cost real time when broken:
 - **Never tag a test build `android-v*`.** `release.sh` takes the changelog base
   from the newest such tag, so a test tag silently becomes the reference point
   for the next release's notes.
+- **Pass `--target <branch>`.** Left out, `gh release create` tags the
+  repository's *default branch*, and the release then names code that contains
+  none of the change: the APK exists, and nothing in git rebuilds it. Replacing
+  an asset later (`gh release upload … --clobber`) keeps the tag where it was,
+  so move it with `git tag -f <tag> <commit> && git push -f <remote> <tag>` when
+  the build has moved on.
 - **Never hand-pick a code above the date band** (a `270000` series did once).
   The device then refuses every date-coded release that follows, and the only
   way back is a wipe.
@@ -49,6 +55,7 @@ cp build/android/ssx3-debug.apk build/release/ssx3-0.2.2-test1-audio.apk
 
 gh release create test-audio-1 build/release/ssx3-0.2.2-test1-audio.apk \
   --repo DouglasHalse/SSX3RecompAndroid --prerelease \
+  --target test/audio-servo \
   --title "TEST BUILD: audio servo (0.2.2-test1)" \
   --notes-file notes-test1.md
 ```
