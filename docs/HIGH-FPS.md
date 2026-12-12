@@ -1,0 +1,103 @@
+# High frame rates: 120 / 144 / 240 / unlimited without changing game speed
+
+Goal (owner, 2026-12-12): show more than 60 frames a second -- 120, 144,
+240 and "unlimited" -- while the game itself keeps running at exactly its
+normal speed. Branch `high-fps`. Work queue below: take the first unticked
+item, do it, verify it, tick it with a dated line in the log. Lean tests:
+one scripted run per functional change (tools\live.ps1 + autonav; the AI
+pilot RECOMP_AI_PILOT=1 rides races hands-free).
+
+## What we know
+
+- The game is a FIXED 60 Hz simulation: a self-correcting XAPI timer
+  (sub_001AE480 sets it up; callback sub_001AE020 -> sub_001AE030, period
+  1000/60 ms) wakes the main loop parked in sub_001ADF40; the app state
+  machine sub_001AD880 runs the due updates (state vtable +0x14..., up to 12
+  per frame, app+0x20) and then renders once (state render +0x18, gated by
+  renderer +0x44 sub_001EA6A0). Game logic is also clocked by the input
+  ring (60 Hz samples, sub_000E1AE0). Running the loop faster would make the
+  game faster -- so extra frames must be RENDERED between game ticks, never
+  simulated.
+- Every frame reaches us as NV2A pushbuffer draws executed by the Vulkan
+  back-end (src/vk/, vkr_backend.c): vertex programs run on the GPU
+  (xbox_vsh.vert) with their constant registers c[0..191] (camera,
+  object and bone matrices, lights). 2D (HUD, menus) are draws with w == 1.
+- Presentation (PR #25/#26): frames are published to the window thread
+  (fb_present.c / gpu_present.c, shared textures or readback), paced to the
+  display (RECOMP_VBLANK_SYNC=display, RECOMP_PRESENT_TIMING=auto,
+  docs/PACING.md); RECOMP_FRAME_STATS=1 prints [PRESENT] loops / new frames
+  per second; F3 overlay "FPS n SHOWN n".
+- The motion-blur scene pass (src/vk/shaders/scene.frag, vkr scene_camera)
+  already fits the camera per frame and reprojects with depth.
+
+## The approach (to be confirmed by item 2)
+
+RT64-style DRAW INTERPOLATION in the Vulkan back-end: keep each game
+frame's draw list (state, vertex data, constants); between game frame N-1
+and N render K-1 extra frames at t = k/K by matching every draw of N to its
+counterpart in N-1 (same program + vertex buffer + texture + order) and
+interpolating its transform constants; unmatched draws come from frame N
+as is; 2D/HUD draws are not interpolated. One game frame of extra latency
+(~16.7 ms); the game never knows. Fallback for draws/frames that cannot be
+matched: depth reprojection with the fitted camera (scene pass).
+
+## Verification (every item that changes frames must pass these)
+
+1. GAME SPEED UNCHANGED: game updates per second stays 60.0 +-0.1 (count
+   the in-game update, sub_000CC8F0 wrapper) while the display shows more;
+   and a fixed scripted race (AI pilot, Snow Jam) takes the same race
+   time within the AI's run-to-run spread (3:17-3:21 so far).
+2. FRAMES ACTUALLY NEW: [PRESENT] new frames per second = the target
+   (120/144/240, or uncapped), and interpolated frames differ from both
+   neighbours (a per-frame image-difference counter), not repeats.
+3. LOOKS RIGHT: snapshots of an interpolated frame between two game frames
+   (rider, camera, HUD, particles, shadows): no doubled HUD, no exploding
+   geometry; worst-case frame time and 1% lows logged.
+4. No regression at 60 (the default stays 60 until the owner decides).
+
+## Queue
+
+- [ ] 1. Measurement first: log game updates/s ([FPS] line: updates,
+      rendered game frames, presented frames, unique presented frames per
+      second) and a frame-difference counter at the presenter; a script
+      `tools\hifps_test.ps1 -Target 120|144|240|0` that runs a Snow Jam
+      race on the AI pilot for N seconds and prints the verification
+      numbers above. Baseline at 60.
+- [ ] 2. Confirm the timestep: is the game strictly fixed-step (fixed dt
+      per update, no use of real elapsed time in physics/camera)? Read
+      sub_001AD880 / the in-game update for dt; test by running the
+      frame-timer faster for 10 s (RECOMP flag) and watching the race clock
+      -- if the game speeds up, extra frames MUST be rendered, not
+      simulated (expected). Write the verdict here.
+- [ ] 3. Decouple presentation from game frames: the window shows frames at
+      the target rate (display refresh, or as fast as possible), each
+      slot filled with the newest available image; still only game frames
+      (repeats). Verification 1 + 4; [PRESENT] at the target rate.
+- [ ] 4. Frame capture for interpolation: keep the previous game frame's
+      draw list in the back-end (per draw: pipeline key, vertex buffer
+      address/stride/count, textures, constant block) and log how well
+      frame N's draws match N-1's (matched %, per category: 3D world,
+      riders, particles, 2D) in a race.
+- [ ] 5. Interpolated frame: render one extra frame at t = 0.5 from the
+      matched draw lists (constants lerped; unmatched from frame N; 2D from
+      frame N) into its own target; snapshot it next to N-1 and N.
+      Verification 3.
+- [ ] 6. Matrix interpolation done right: lerp breaks rotations (shrink,
+      shear); decompose the transform constants (camera view/projection,
+      object world, bone palettes) or slerp the rotation part; detect
+      camera cuts / teleports (resets, replays) and do not interpolate
+      across them.
+- [ ] 7. Pacing: K-1 interpolated frames per game frame at t = k/K for
+      120 (K=2), 240 (K=4), 144 (K=2.4: fractional t from the present
+      clock), unlimited (t from the real time between game frames);
+      verification 1-3 at each.
+- [ ] 8. Effects that break: particles/point sprites, trails (line
+      strips), shadows (render-to-texture passes), motion blur and the
+      scene pass, the HUD; fix or exclude each.
+- [ ] 9. Settings: RECOMP_FPS=60|120|144|240|0 (unlimited), launcher
+      dropdown "Frame rate" and the F1 menu; default stays 60 until the
+      owner says otherwise. Performance: GPU time per interpolated frame at
+      1440p/4K.
+- [ ] 10. Docs: README (players), CLAUDE.md (agents), this file's log.
+
+## Log
