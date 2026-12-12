@@ -59,9 +59,5 @@ if ($au.Count) {
 }
 if ($txt -match "event result: ([^\r\n]*)") { "  race: $($matches[1])" }
 if ($txt -match "\[CRASH\]") { "  CRASH in the log" }
-# Displays off (power saving): the compositor runs at ~1 Hz and presents are
-# throttled -- the numbers above then say nothing about the game.
-$dwm = & "$PSScriptRoot\dwm_rate.ps1"
-if ($dwm -match "refreshes/s (\d+)" -and [int]$matches[1] -lt 20) { "  WARNING: $dwm -- the displays are off; these results are not valid" }
 $now = if (Test-Path $pidFile) { [int](Get-Content $pidFile) } else { 0 }
 if ($myPid -and $now -eq $myPid) { & "$PSScriptRoot\live.ps1" stop -Dir $Dir | Out-Null }

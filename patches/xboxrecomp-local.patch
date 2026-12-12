@@ -21202,7 +21202,7 @@ index 0000000..10dc7ab
 +    return s_lut_serial;
 +}
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index cee70c0..a349580 100644
+index cee70c0..1900625 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
 @@ -23,6 +23,8 @@
@@ -22596,7 +22596,7 @@ index cee70c0..a349580 100644
  
      while (InterlockedCompareExchange(&s_fb_running, 1, 1)) {
          MSG msg;
-@@ -572,23 +1723,83 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -572,23 +1723,88 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              TranslateMessage(&msg);
              DispatchMessageA(&msg);
          }
@@ -22608,9 +22608,14 @@ index cee70c0..a349580 100644
 +                InterlockedExchange(&s_client_h, cr.bottom - cr.top);
 +            }
 +        }
-+        if (gpu_present_active() && (LONG)GetTickCount() - s_sh_tick < 500) {
++        if (gpu_present_active() && ((LONG)GetTickCount() - s_sh_tick < 500
++                                     || s_shq_head != InterlockedCompareExchange(&s_shq_tail, 0, 0))) {
 +            /* Shared frames (the renderer copies each one into a texture
-+             * of ours on the GPU): no pixels cross the CPU. */
++             * of ours on the GPU): no pixels cross the CPU. Also while any
++             * are still queued: after the window thread was held (a window
++             * drag's modal loop) the renderer, finding none handed back,
++             * fell back to readback images -- serving only those left the
++             * queued textures with us for good (high FPS stuck at 60). */
 +            if (!shared_present_pending()) {
 +                MsgWaitForMultipleObjects(1, &s_hi_event, FALSE, 20, QS_ALLINPUT);
 +                if (!shared_present_pending())
@@ -22687,7 +22692,7 @@ index cee70c0..a349580 100644
          {
              /* One dump a few seconds in, so the title has had time to render
               * something rather than catching the first blank frame.
-@@ -617,18 +1828,30 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -617,18 +1833,30 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              static LONG f0;
              DWORD now = GetTickCount();
              if (now - t0 >= 1000) {

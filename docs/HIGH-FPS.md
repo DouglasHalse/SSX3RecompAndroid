@@ -279,3 +279,15 @@ matched: depth reprojection with the fitted camera (scene pass).
   "Frame rate above 60" (latency, CPU, pick the display's rate on 144/165
   without VRR, not at 480p, motion blur off); CLAUDE.md: HIGH FPS section
   (design, test tool, knobs, the sleeping-monitor trap). All items done.
+- 2026-12-12: after v0.2.12 was tagged: high FPS stuck at 60 after the
+  window was dragged (the owner moved it to the 120 Hz monitor). A drag's
+  modal loop holds the window thread; the renderer, finding no shared
+  texture handed back, read frames back instead; afterwards the window loop
+  took the shared path only if one was published in the last 500 ms, so it
+  served the readback images and never drained the 20 queued textures.
+  Now it drains the shared queue while it is non-empty: a 5 s simulated
+  drag (WM_SYSCOMMAND SC_MOVE) -> back at 118-120 in the first second (60:
+  back at 60 too). Also: the game keeps the display awake while it runs
+  (SetThreadExecutionState) -- controller input is not user activity to
+  Windows, and with the displays off DWM composes ~1 frame/s and every
+  present is throttled (the "5.7 FPS" and "4 FPS" test runs).
