@@ -107,7 +107,7 @@ matched: depth reprojection with the fitted camera (scene pass).
       120 (K=2), 240 (K=4), 144 (K=2.4: fractional t from the present
       clock), unlimited (t from the real time between game frames);
       verification 1-3 at each.
-- [ ] 8. Effects that break: particles/point sprites, trails (line
+- [x] 8. Effects that break: particles/point sprites, trails (line
       strips), shadows (render-to-texture passes), motion blur and the
       scene pass, the HUD; fix or exclude each.
 - [ ] 9. Settings: RECOMP_FPS=60|120|144|240|0 (unlimited), launcher
@@ -239,3 +239,17 @@ matched: depth reprojection with the fitted camera (scene pass).
   ~50-55 under load, game speed stays 60.0); game updates 60.0 and audio
   48000 / 0 underruns in every run. Next lever for 240: record a replay once
   and resubmit it per image with t from a buffer instead of re-issuing.
+- 2026-12-12: item 8. RECOMP_HF_DUMP takes a list of frames (numbered
+  files). Six moments of a Snow Jam race at 120 (start, tricks with trails,
+  a sign, a rail with sparks, slow riding): 3D in-between images right
+  (terrain, riders, signs, sky, sparks). Broken were the HUD DIGITS (score
+  3750 -> 3840 showed half-glyphs): 2D draws (draw_is_2d) are now never
+  blended, they come from frame N -- digits crisp. Particles/point sprites
+  and trails (line strips): their counts change, so they are unmatched and
+  come from frame N unblended (looks natural). Shadows: not replayed, the
+  images use frame N's shadow maps (a shadow lags by up to one game frame;
+  not visible in the dumps). Motion blur (off by default) is not applied to
+  the images -- it would flicker with RECOMP_FPS: settings (item 9) turn it
+  off with high FPS. Fixed on the way: the 2D test (a CPU run of the vertex
+  program) ran for every draw even at plain 60 since item 4; now only with
+  RECOMP_HF_MATCH or RECOMP_FPS.

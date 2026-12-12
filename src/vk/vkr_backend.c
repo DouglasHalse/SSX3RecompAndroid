@@ -353,12 +353,16 @@ static void hf_check(int slot, int extra)
     static uint32_t kw, kh;
     static double step_sum, img_sum, t0;
     static int step_n, img_n, step_mx, img_mx, frames, dump_at = -2;
+    static const char *dump_list;
     static int on = -1;
     uint32_t w, h;
     const uint8_t *full;
     size_t n;
     if (on < 0) on = getenv("RECOMP_HF_CHECK") != NULL;
-    if (dump_at == -2) dump_at = getenv("RECOMP_HF_DUMP") ? atoi(getenv("RECOMP_HF_DUMP")) : -1;
+    if (dump_at == -2) {                        /* RECOMP_HF_DUMP=<frame>[,<frame>...] */
+        dump_list = getenv("RECOMP_HF_DUMP");
+        dump_at = dump_list ? atoi(dump_list) : -1;
+    }
     if (!on || !(full = vkr_frame_pixels_full(s_vk, slot, &w, &h)))
         return;
     n = (size_t)w * h * 4;
@@ -382,12 +386,18 @@ static void hf_check(int slot, int extra)
         img_sum += img_diff(full, keep[1], n, &img_mx);              /* image vs frame N */
         img_n++;
         if ((dump_at >= 0 && frames >= dump_at) || s_hf_cut_dump) {
+            char nm[64];
             s_hf_cut_dump = 0;
-            ppm_write("hf_a_prev.ppm", keep[0], w, h);
-            ppm_write("hf_b_between.ppm", full, w, h);
-            ppm_write("hf_c_next.ppm", keep[1], w, h);
+            snprintf(nm, sizeof nm, "hf_%05d_a_prev.ppm", frames); ppm_write(nm, keep[0], w, h);
+            snprintf(nm, sizeof nm, "hf_%05d_b_between.ppm", frames); ppm_write(nm, full, w, h);
+            snprintf(nm, sizeof nm, "hf_%05d_c_next.ppm", frames); ppm_write(nm, keep[1], w, h);
             fprintf(stderr, "[HFCHECK] dumped game frame %d-1, the image between, and %d\n", frames, frames);
             dump_at = -1;
+            if (dump_list) {                    /* the next frame in the list */
+                const char *c = strchr(dump_list, ',');
+                dump_list = c ? c + 1 : NULL;
+                dump_at = dump_list ? atoi(dump_list) : -1;
+            }
         }
     }
     if (now_ms() - t0 >= 1000.0) {
@@ -2139,6 +2149,7 @@ typedef struct {
     float depth;
     size_t in, prog, consts, idx;        /* offsets into the arena */
     uint64_t key;                        /* matching with the previous frame (5c) */
+    int is2d;                            /* HUD / menus (w == 1): never blended (digits morph) */
 } HfOp;
 /* Two recordings: [s_hf_cur] this game frame's, the other the previous
  * frame's (the draws are blended with it). */
@@ -2154,6 +2165,7 @@ static int     s_hf_cur;
 #define s_hf_used  s_hf_usedv[s_hf_cur]
 #define s_hf_size  s_hf_sizev[s_hf_cur]
 static int     s_hf_on = -1, s_hf_k = 1, s_hf_replaying;
+static int     hf_is2d;                          /* the current draw's 2D test (be_draw_vsh) */
 static double  s_hf_vbl;
 
 static int hf_rec_on(void)
@@ -2419,7 +2431,7 @@ static void hf_replay(float t)
                 continue;
         }
         if (o->op == HF_VSH) {
-            int j = blend && s_hf_match ? s_hf_match[i] : -1;
+            int j = blend && s_hf_match && !o->is2d ? s_hf_match[i] : -1;
             if (j >= 0)
                 vkr_hf_blend(s_vk, (const float *)(pa + pv[j].in), (const float (*)[4])(pa + pv[j].consts), t);
             vkr_draw_vsh(s_vk, (const float *)(s_hf_arena + o->in), o->n, o->nin,
@@ -2678,11 +2690,16 @@ static int be_draw_vsh(const Nv2aTarget *t, uint32_t prim, const float *in, uint
         }
         {
             /* High FPS (hifps.c, RECOMP_HF_MATCH): how this draw pairs up
-             * with the previous game frame's. */
+             * with the previous game frame's. Only computed when used: the
+             * 2D test runs the program for one vertex on the CPU. */
             extern void ssx3_HfNoteDraw(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, const float *,
                                         const void *const[4], const float (*)[4], int);
-            ssx3_HfNoteDraw(p->hash, prim, n, k, p->nin, in, (const void *const *)st.tex, p->consts,
-                            offscreen ? 2 : draw_is_2d(in, p) ? 1 : 0);
+            static int match = -1;
+            if (match < 0) match = getenv("RECOMP_HF_MATCH") != NULL;
+            hf_is2d = (match || hf_rec_on()) && !offscreen ? draw_is_2d(in, p) : 0;
+            if (match)
+                ssx3_HfNoteDraw(p->hash, prim, n, k, p->nin, in, (const void *const *)st.tex, p->consts,
+                                offscreen ? 2 : hf_is2d ? 1 : 0);
         }
         t2 = s_stats ? now_ms() : 0;
         if (!vkr_draw_vsh(s_vk, in, n, p->nin, &p->ins[0][0], p->nins, p->hash, p->consts,
@@ -2693,6 +2710,7 @@ static int be_draw_vsh(const Nv2aTarget *t, uint32_t prim, const float *in, uint
             if (o) {
                 o->op = HF_VSH; o->t = *t; o->st = st; o->prim = prim; o->n = n;
                 o->nin = p->nin; o->nins = p->nins; o->hash = p->hash; o->k = k;
+                o->is2d = hf_is2d;
                 {
                     /* the hifps.c key: program, primitive, counts, textures */
                     const uint8_t *b;
