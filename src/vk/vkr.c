@@ -126,6 +126,8 @@ struct VkrContext {
     uint32_t hf_prev_in, hf_prev_const;
     float hf_t;
     int (*sh_claim)(int);           /* the presenter's "texture i is free: mine" (vkr_shared_claim_fn) */
+    int hf_extra;                   /* this submit is an image between game frames: shared copy only */
+    int hf_replay;                  /* those images are replayed frames: no repeat copies */
     int sh_off;                     /* this submit must not use them (vkr_read_back) */
     int sh_dead;                    /* presenter stopped releasing them: readback for good */
     int sh_timeouts;                /* keyed-mutex timeouts in a row */
@@ -3042,7 +3044,7 @@ static int shared_copy(VkrContext *c, int slot, VkImage src)
     c->fr[slot].sh_w = c->sw; c->fr[slot].sh_h = c->sh;
     /* RECOMP_FPS: the frame's extra images (repeats until interpolation,
      * docs/HIGH-FPS.md items 3-5), each into its own texture. */
-    for (k = 1; k < c->hf_k; k++) {
+    for (k = 1; k < (c->hf_replay || c->hf_extra ? 1 : c->hf_k); k++) {
         int x = shared_copy_to(c, src);
         if (x < 0)
             break;
@@ -3181,11 +3183,13 @@ int vkr_flip_submit(VkrContext *c)
             crt_pass(c, frame);
             out = c->crt_out;
         }
-        if (!shared_copy(c, slot, out) || c->want_full) {
+        int sh_ok = shared_copy(c, slot, out);
+        if ((!sh_ok && !c->hf_extra) || c->want_full) {
             c->fr[slot].rbh_w = c->sw; c->fr[slot].rbh_h = c->sh;
             vkCmdCopyImageToBuffer(c->cmd, out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    c->fr[slot].rbh, 1, &cp);
         }
+        if (!c->hf_extra) {             /* an image between game frames: the window's only */
         barrier(c, c->down, VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
@@ -3203,6 +3207,7 @@ int vkr_flip_submit(VkrContext *c)
         cp.imageExtent.width = c->w; cp.imageExtent.height = c->h;
         vkCmdCopyImageToBuffer(c->cmd, c->down, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                c->fr[slot].rb, 1, &cp);
+        }
     }
     barrier(c, c->color, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -3343,4 +3348,22 @@ int vkr_read_back(VkrContext *c, uint8_t *out)
 void vkr_shared_claim_fn(VkrContext *c, int (*claim)(int))
 {
     c->sh_claim = claim;
+}
+
+/* High frame rates (docs/HIGH-FPS.md): the next submit is (1) / is not (0)
+ * an image between game frames -- copied into a shared texture only (no
+ * guest copy, no readback); replay = 1 while such images are replayed
+ * frames (the game frame's own submit then makes no repeat copies). */
+void vkr_hf_extra(VkrContext *c, int extra, int replay)
+{
+    c->hf_extra = extra;
+    c->hf_replay = replay;
+}
+
+/* The blend of the next vsh draws with the previous frame (xbox_vsh.vert):
+ * vec4 bases of the previous inputs / constants in the upload buffer, and
+ * t (0 = off). */
+void vkr_hf_blend(VkrContext *c, uint32_t prev_in, uint32_t prev_const, float t)
+{
+    c->hf_prev_in = prev_in; c->hf_prev_const = prev_const; c->hf_t = t;
 }

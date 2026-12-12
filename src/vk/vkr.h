@@ -167,6 +167,8 @@ int vkr_frame_shared(VkrContext *c, int slot, uint32_t *w, uint32_t *h);
  * how many, else the k-th's shared texture (-1 none). */
 int vkr_frame_shared_extra(VkrContext *c, int slot, int k);
 void vkr_shared_claim_fn(VkrContext *c, int (*claim)(int));
+void vkr_hf_extra(VkrContext *c, int extra, int replay);
+void vkr_hf_blend(VkrContext *c, uint32_t prev_in, uint32_t prev_const, float t);
 void vkr_want_full(VkrContext *c, int on);
 
 #endif

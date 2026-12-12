@@ -89,7 +89,7 @@ matched: depth reprojection with the fitted camera (scene pass).
   - [x] 5a. xbox_vsh.vert: optional previous-frame input/constant bases and
         t in push constants (vertex range 84..96); inputs and c[] =
         mix(prev, cur, t) when t > 0; unchanged at t = 0 (verify 60 + 240).
-  - [ ] 5b. Record the game frame's back-end calls (clears, targets, draws
+  - [x] 5b. Record the game frame's back-end calls (clears, targets, draws
         incl. offscreen shadow passes) and, after frame N's flip, REPLAY
         them into the main target and publish that image as the extra one;
         it must equal frame N (pixel diff ~0) -- proves replay.
@@ -171,3 +171,16 @@ matched: depth reprojection with the fitted camera (scene pass).
   (FPS there = the game's own frames, 60). Audio check added
   (RECOMP_AUDIO_STATS). 240: presented 239.5/s (min 231), game 60.0/60.0,
   audio 48000 samples/s, 0 underruns; 60: all 60.0, audio 48000, 0 underruns.
+- 2026-12-12: item 5b. vkr_backend.c records each game frame (clears,
+  main-target vsh draws with the finished VkrDrawState -- textures bound at
+  call time, from the executor's live state, so not re-run through be_* --
+  and CPU-path draws; inputs/vertices, indices, program words, constants in
+  an arena reset per frame; offscreen/shadow targets not recorded) and after
+  the frame's flip replays it K-1 times, each into an EXTRA submit
+  (vkr_hf_extra: resolve + one claimed shared texture, no guest copy, no
+  readback) published by the flip thread at vbl + k/K. RECOMP_HF_CHECK=1
+  ([HFCHECK]): full readback of the frame and of each image, mean/max diff.
+  120: 120.1 presented/s, game 60/60, audio 48000/0 underruns; replay vs
+  frame: mean |diff| 0.000, max 0 every second; control
+  RECOMP_HF_REPLAY_TEST=1 (replay clears only): mean 131-157 -- the replay
+  really redraws the frame, identically.
