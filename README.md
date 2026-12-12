@@ -2,7 +2,8 @@
 
 [![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/434-ssx-3/)
 
-Static recompilation of **SSX 3** (original Xbox, PAL) into a native program
+Static recompilation of **SSX 3** (original Xbox, PAL; NTSC-U from source, see
+[docs/PORTS.md](docs/PORTS.md)) into a native program
 for **Windows, Linux and macOS**, built with
 [xboxrecomp](https://github.com/sp00nznet/xboxrecomp). The game's own code
 runs as native code, and the Xbox GPU is emulated on Vulkan. It plays at
@@ -107,7 +108,7 @@ Other things in the repository:
 
 On Windows, start **`launcher.exe`** (from the release, or `build\launcher.exe`
 after building): browse to the folder of your SSX 3 rip (it checks that
-`default.xbe` is SSX 3 PAL), pick the display, graphics, audio, game and
+`default.xbe` is the build it was made from), pick the display, graphics, audio, game and
 log options, see which controllers are connected, and press Play. The
 choices are kept in `launcher.ini`; **Reset to defaults** puts them back.
 `tools\package.ps1` builds the release folder and zip (`launcher.exe`,
