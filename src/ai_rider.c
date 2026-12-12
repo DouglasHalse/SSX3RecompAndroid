@@ -329,6 +329,133 @@ int ssx3_AiPilotForkAsk(uint32_t base, uint32_t ret_va)
     return ret_va == 0x00035CFDu && ssx3_AiPilotForkThis(base) != 0;
 }
 
+/* ---- Path continuation past a dead end (docs/ai-path-notes.md) ----
+ * The path manager (0x371C98) holds one stream chunk's AI paths: count
+ * [0x371CA0], array [0x371CA4], 0x40 bytes each (+0x0C node count, +0x10
+ * start point, +0x1C nodes {unit direction xyz, segment length}). When a
+ * rider nears the end of its path (or is > 5 m off it, or crosses a fork)
+ * the chooser sub_35B30 looks at only the 6 paths whose bounding boxes are
+ * nearest the look-ahead point. At the finish of a peak's race inside the
+ * All Peak Race those 6 are all finish lanes that end in the fenced funnel;
+ * the path that carries on (ERA5's ai4, 41-57 m to the side) ranks 8th, so
+ * the rider keeps a lane and rides into the fence. After the chooser has
+ * run for player 1 (while the pilot rides) and kept a DEAD-END path (no
+ * path starts within 3 m of its end) with < 60 m left, the same choice is
+ * made over ALL paths: not paths ending at the same place (the sibling
+ * lanes), not ones the look-ahead point is near the end of, the lowest
+ * distance as the game measures it (|la - point ahead|^2 + |pos - nearest|^2,
+ * simplified to the distance of la and pos to the path), then the game's
+ * own switch: a78 = path, [a7c+0x14] = -1 (the frame's update projects). */
+#define PATH_MGR_N   0x00371CA0u
+#define PATH_MGR_ARR 0x00371CA4u
+#define PATH_SIZE    0x40u
+
+static float path_len(uint32_t p)
+{
+    uint32_t n = MEM32(p + 0x0C), nodes = MEM32(p + 0x1C), i;
+    float len = 0.0f;
+    if (n > 100000 || !nodes)
+        return 0.0f;
+    for (i = 0; i < n; i++)
+        len += MEMF(nodes + i * 16 + 12);
+    return len;
+}
+
+static void path_end(uint32_t p, float out[3])
+{
+    uint32_t n = MEM32(p + 0x0C), nodes = MEM32(p + 0x1C), i;
+    out[0] = MEMF(p + 0x10); out[1] = MEMF(p + 0x14); out[2] = MEMF(p + 0x18);
+    if (n > 100000 || !nodes)
+        return;
+    for (i = 0; i < n; i++) {
+        float l = MEMF(nodes + i * 16 + 12);
+        out[0] += MEMF(nodes + i * 16) * l;
+        out[1] += MEMF(nodes + i * 16 + 4) * l;
+        out[2] += MEMF(nodes + i * 16 + 8) * l;
+    }
+}
+
+/* Nearest point of path p to q: distance along the path, squared distance. */
+static void path_project(uint32_t p, const float q[3], float *along, float *d2)
+{
+    uint32_t n = MEM32(p + 0x0C), nodes = MEM32(p + 0x1C), i;
+    float a[3] = { MEMF(p + 0x10), MEMF(p + 0x14), MEMF(p + 0x18) }, acc = 0.0f;
+    *along = 0.0f;
+    *d2 = (q[0] - a[0]) * (q[0] - a[0]) + (q[1] - a[1]) * (q[1] - a[1]) + (q[2] - a[2]) * (q[2] - a[2]);
+    if (n > 100000 || !nodes)
+        return;
+    for (i = 0; i < n; i++) {
+        float dx = MEMF(nodes + i * 16), dy = MEMF(nodes + i * 16 + 4), dz = MEMF(nodes + i * 16 + 8);
+        float l = MEMF(nodes + i * 16 + 12), t, c[3], e;
+        t = (q[0] - a[0]) * dx + (q[1] - a[1]) * dy + (q[2] - a[2]) * dz;
+        if (t < 0.0f) t = 0.0f;
+        if (t > l) t = l;
+        c[0] = a[0] + dx * t; c[1] = a[1] + dy * t; c[2] = a[2] + dz * t;
+        e = (q[0] - c[0]) * (q[0] - c[0]) + (q[1] - c[1]) * (q[1] - c[1]) + (q[2] - c[2]) * (q[2] - c[2]);
+        if (e < *d2) {
+            *d2 = e;
+            *along = acc + t;
+        }
+        a[0] += dx * l; a[1] += dy * l; a[2] += dz * l;
+        acc += l;
+    }
+}
+
+static float dist2(const float a[3], const float b[3])
+{
+    return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
+}
+
+/* After sub_35B30 for a rider; `before` = its AI path before the call. */
+void ssx3_AiPilotPathCheck(uint32_t base, uint32_t before)
+{
+    uint32_t cur = MEM32(base + 0xA78), n = MEM32(PATH_MGR_N), arr = MEM32(PATH_MGR_ARR), i, best = 0;
+    float pos[3], la[3], vel[3], sp, cur_end[3], along, d2, len, bestd = 1e30f;
+    if (!cur || cur != before || !arr || n == 0 || n > 4096 || ssx3_AiPilotForkThis(base) == 0)
+        return;
+    pos[0] = MEMF(base + 0x180); pos[1] = MEMF(base + 0x184); pos[2] = MEMF(base + 0x188);
+    vel[0] = MEMF(base + 0x250); vel[1] = MEMF(base + 0x254); vel[2] = MEMF(base + 0x258);
+    len = path_len(cur);
+    path_project(cur, pos, &along, &d2);
+    if (len - along > 6000.0f)
+        return;                                   /* not near this path's end */
+    path_end(cur, cur_end);
+    for (i = 0; i < n; i++) {                     /* a path continues from here: the game's job */
+        uint32_t p = arr + i * PATH_SIZE;
+        float st[3] = { MEMF(p + 0x10), MEMF(p + 0x14), MEMF(p + 0x18) };
+        if (p != cur && dist2(st, cur_end) < 300.0f * 300.0f)
+            return;
+    }
+    sp = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+    for (i = 0; i < 3; i++)
+        la[i] = pos[i] + (sp > 1.0f ? vel[i] * (796.0f / sp) : 0.0f);
+    for (i = 0; i < n; i++) {
+        uint32_t p = arr + i * PATH_SIZE;
+        float pe[3], pa, pd2, pd2b, plen;
+        if (p == cur)
+            continue;
+        path_end(p, pe);
+        if (dist2(pe, cur_end) < 4000.0f * 4000.0f)
+            continue;                             /* ends where this one does: a sibling lane */
+        plen = path_len(p);
+        path_project(p, la, &pa, &pd2);
+        if (pa >= plen - 200.0f || pd2 > 15000.0f * 15000.0f)
+            continue;                             /* near its own end, or > 150 m away */
+        path_project(p, pos, &pa, &pd2b);
+        if (pd2 + pd2b < bestd) {
+            bestd = pd2 + pd2b;
+            best = p;
+        }
+    }
+    if (!best)
+        return;
+    ST32(base + 0xA78, best);
+    ST32(MEM32(base + 0xA7C) + 0x14, 0xFFFFFFFFu);
+    log_msg(LOG_INFO, "AIPILOT", "dead-end path %u (%.0f m left): on to path %u, %.0f m away "
+            "(not among the chooser's 6 nearest)", (cur - arr) / PATH_SIZE, (len - along) / 100.0f,
+            (best - arr) / PATH_SIZE, sqrtf(bestd * 0.5f) / 100.0f);
+}
+
 /* From autonav's "aipilot" step: on from here (a route that must drive
  * menus in free ride first starts with RECOMP_AI_PILOT unset). */
 void ssx3_AiPilotSet(int on)

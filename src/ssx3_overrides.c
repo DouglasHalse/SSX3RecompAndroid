@@ -3134,3 +3134,19 @@ void sub_000118D0(void)
     }
     sub_000118D0_gen();
 }
+
+/* AI path chooser (sub_35B30, thiscall on the rider base, 1 arg): after it,
+ * player 1 on the AI pilot gets the choice over all paths when it kept a
+ * dead-end path (src/ai_rider.c ssx3_AiPilotPathCheck). */
+extern void sub_00035B30_gen(void);
+extern void ssx3_AiPilotPathCheck(uint32_t base, uint32_t before);
+
+void sub_00035B30(void)
+{
+    uint32_t base = g_ecx, before = MEM32(base + 0xA78);
+    uint32_t eax, ecx, edx;
+    sub_00035B30_gen();
+    eax = g_eax; ecx = g_ecx; edx = g_edx;
+    ssx3_AiPilotPathCheck(base, before);
+    g_eax = eax; g_ecx = ecx; g_edx = edx;
+}
