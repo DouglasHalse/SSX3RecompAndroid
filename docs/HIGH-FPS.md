@@ -81,7 +81,20 @@ matched: depth reprojection with the fitted camera (scene pass).
 - [ ] 5. Interpolated frame: render one extra frame at t = 0.5 from the
       matched draw lists (constants lerped; unmatched from frame N; 2D from
       frame N) into its own target; snapshot it next to N-1 and N.
-      Verification 3.
+      Verification 3. Steps (item 4 showed the transforms ride in vertex
+      attributes, so inputs AND constants are blended):
+  - [ ] 5a. xbox_vsh.vert: optional previous-frame input/constant bases and
+        t in push constants (vertex range 84..96); inputs and c[] =
+        mix(prev, cur, t) when t > 0; unchanged at t = 0 (verify 60 + 240).
+  - [ ] 5b. Record the game frame's back-end calls (clears, targets, draws
+        incl. offscreen shadow passes) and, after frame N's flip, REPLAY
+        them into the main target and publish that image as the extra one;
+        it must equal frame N (pixel diff ~0) -- proves replay.
+  - [ ] 5c. During the replay, matched draws (hifps.c key) get the previous
+        frame's inputs/constants uploaded and blend at t = k/K; unmatched
+        draws from N as they are; 2D not blended. Snapshot N-1 / t / N.
+  - [ ] 5d. Stamps: the in-between images at vbl + k/K and frame N one tick
+        later (one frame of latency); verification 1-3.
 - [ ] 6. Matrix interpolation done right: lerp breaks rotations (shrink,
       shear); decompose the transform constants (camera view/projection,
       object world, bone palettes) or slerp the rotation part; detect
