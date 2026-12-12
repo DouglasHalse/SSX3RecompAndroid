@@ -889,6 +889,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *     (lock on 60/120/240 Hz, timed under VRR, warned on other rates);
      *     "legacy" = present each frame as soon as it is ready. */
     if (!getenv("RECOMP_PRESENT_TIMING")) _putenv_s("RECOMP_PRESENT_TIMING", "auto");
+    {
+        /* RECOMP_FPS above 60 (docs/HIGH-FPS.md): the images between the
+         * game's frames get no motion blur -- with it on they would flicker. */
+        const char *f = getenv("RECOMP_FPS"), *mb = getenv("RECOMP_MBLUR");
+        if (f && *f && atoi(f) != 60 && mb && *mb && atof(mb) > 0.0) {
+            _putenv_s("RECOMP_MBLUR", "0");
+            fprintf(stderr, "[SETTINGS] motion blur off: it does not combine with RECOMP_FPS=%s\n", f);
+        }
+    }
     if (!getenv("RECOMP_AC97_READY"))    _putenv_s("RECOMP_AC97_READY", "1");
     /*   (The DirectSound DSP command word is registered at run time by the
      *     sub_0025BD81 wrapper in ssx3_overrides.c; no RECOMP_DSP_ACK.)

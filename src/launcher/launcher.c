@@ -41,7 +41,7 @@
 
 enum {
     ID_PATH = 100, ID_BROWSE, ID_STATUS,
-    ID_RES, ID_ASPECT, ID_MSAA, ID_ANISO, ID_DRAWDIST, ID_SHADOWS, ID_AUDIO, ID_PACING, ID_PACENOTE, ID_HUDEDGES, ID_FULLSCREEN, ID_CRT,
+    ID_RES, ID_ASPECT, ID_MSAA, ID_ANISO, ID_DRAWDIST, ID_SHADOWS, ID_AUDIO, ID_PACING, ID_PACENOTE, ID_FRAMERATE, ID_HUDEDGES, ID_FULLSCREEN, ID_CRT,
     ID_MBLUR, ID_CAM, ID_FPS, ID_HDTEX,
     ID_SKIPINTRO, ID_FASTBOOT, ID_DEBUGMENU, ID_MONEY, ID_UPDATES, ID_LOGLEVEL,
     ID_PAD0, ID_PAD1, ID_PAD2, ID_PAD3, ID_KEYS,
@@ -100,6 +100,17 @@ static const struct { const char *label, *value; } k_pacing[] = {
     {"Auto: paced to the display (recommended)", "auto"},
     {"Variable refresh display (G-Sync/FreeSync)", "timed"},
     {"Legacy: show frames when ready", "legacy"},
+};
+/* Frame rate (docs/HIGH-FPS.md): the game keeps running at its own 60;
+ * above that, frames are rendered between the game's frames (blended), one
+ * game frame of extra latency. RECOMP_FPS. */
+static const struct { const char *label, *value; } k_framerate[] = {
+    {"60 (the game's own)", "60"},
+    {"120 (smoothed)", "120"},
+    {"144 (smoothed)", "144"},
+    {"165 (smoothed)", "165"},
+    {"240 (smoothed, needs a fast CPU)", "240"},
+    {"Unlimited (smoothed, as fast as it can)", "0"},
 };
 static const struct { const char *label, *value; } k_msaa[] = {
     {"Off", "0"},
@@ -303,6 +314,7 @@ static const struct { int id, combo; const char *key; int def; } k_settings[] = 
     {ID_MSAA, 1, "msaa", 2},            {ID_ANISO, 1, "aniso", 3},
     {ID_DRAWDIST, 1, "draw_distance", 1}, {ID_SHADOWS, 1, "shadows", 1},
     {ID_AUDIO, 1, "audio_output", 0},   {ID_PACING, 1, "pacing", 0},   {ID_LOGLEVEL, 1, "log_level", 2},
+    {ID_FRAMERATE, 1, "frame_rate", 0},
     {ID_FULLSCREEN, 0, "fullscreen", 0}, {ID_CRT, 0, "crt", 0},
     {ID_MBLUR, 0, "motion_blur", 0},    {ID_CAM, 0, "modern_camera", 0},
     {ID_FPS, 0, "fps_counter", 0},      {ID_HDTEX, 0, "hd_textures", 1},
@@ -492,7 +504,14 @@ static void play(void)
     }
     SetEnvironmentVariableA("RECOMP_FULLSCREEN", IsDlgButtonChecked(s_wnd, ID_FULLSCREEN) ? "1" : NULL);
     SetEnvironmentVariableA("RECOMP_CRT", IsDlgButtonChecked(s_wnd, ID_CRT) ? "1" : NULL);
-    SetEnvironmentVariableA("RECOMP_MBLUR", IsDlgButtonChecked(s_wnd, ID_MBLUR) ? "0.5" : NULL);
+    {
+        /* Frame rate above 60: frames are rendered between the game's;
+         * motion blur is not applied to those and would flicker: off. */
+        int fr = (int)SendDlgItemMessageA(s_wnd, ID_FRAMERATE, CB_GETCURSEL, 0, 0);
+        const char *fv = fr > 0 && fr < (int)(sizeof k_framerate / sizeof k_framerate[0]) ? k_framerate[fr].value : NULL;
+        SetEnvironmentVariableA("RECOMP_FPS", fv);
+        SetEnvironmentVariableA("RECOMP_MBLUR", IsDlgButtonChecked(s_wnd, ID_MBLUR) && !fv ? "0.5" : NULL);
+    }
     SetEnvironmentVariableA("RECOMP_CAM", IsDlgButtonChecked(s_wnd, ID_CAM) ? "1" : NULL);
     SetEnvironmentVariableA("RECOMP_FPS_OVERLAY", IsDlgButtonChecked(s_wnd, ID_FPS) ? "1" : NULL);
     SetEnvironmentVariableA("RECOMP_HDTEX", IsDlgButtonChecked(s_wnd, ID_HDTEX) ? NULL : "0");
@@ -1067,7 +1086,9 @@ static void build(void)
     ya += 28;
     add("STATIC", "", 0, ID_PACENOTE, xa + 120, ya, 270, 34, s_font);
     pacing_note();
-    ya += 40;
+    ya += 38;
+    LCOMBO("Frame rate", ID_FRAMERATE, k_framerate, xa, ya);
+    ya += 32;
     LCHECK("Fullscreen (F11 toggles in game)", ID_FULLSCREEN, xa, ya);
     ya += 24;
     LCHECK("HUD at the screen edges (widescreen)", ID_HUDEDGES, xa, ya);

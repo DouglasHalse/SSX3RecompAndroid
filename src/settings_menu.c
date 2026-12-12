@@ -66,7 +66,7 @@ extern int ssx3_AutopilotOn(void);
 
 enum {
     I_RES, I_MSAA, I_ANISO, I_DRAW, I_SHADOWS, I_SHADOWQ, I_HDTEX, I_MBLUR, I_CRT, I_CAM,
-    I_HUD, I_FPS, I_FULL, I_AUDIO, I_LOG, I_BOOST, I_AUTO, I_SAVE, I_CLOSE, I_COUNT
+    I_HUD, I_FPS, I_FULL, I_FRATE, I_AUDIO, I_LOG, I_BOOST, I_AUTO, I_SAVE, I_CLOSE, I_COUNT
 };
 
 static const char *const k_onoff[] = {"Off", "On"};
@@ -79,6 +79,9 @@ static const int k_aniso_n[] = {0, 4, 8, 16};
 static const char *const k_draw[] = {"Normal 1x", "Far 1.5x", "Maximum 2x"};
 static const float k_draw_mul[] = {1.0f, 1.5f, 2.0f};
 static const char *const k_shadowq[] = {"Original", "High", "Ultra"};
+/* RECOMP_FPS, same order as the launcher's Frame rate list (launcher.ini) */
+static const char *const k_frate[] = {"60", "120", "144", "165", "240", "Unlimited"};
+static const int k_frate_n[] = {60, 120, 144, 165, 240, 0};
 static const char *const k_audio[] = {"Stereo", "5.1 surround"};
 static const char *const k_log[] = {"Errors", "Warnings", "Normal", "Detailed", "Everything"};
 
@@ -100,6 +103,7 @@ static const struct item {
     [I_HUD]     = {"HUD at screen edges", "hud_edges", k_onoff, 2, 0},
     [I_FPS]     = {"FPS counter", "fps_counter", k_onoff, 2, 0},
     [I_FULL]    = {"Fullscreen", "fullscreen", k_onoff, 2, 0},
+    [I_FRATE]   = {"Frame rate", "frame_rate", k_frate, 6, 1},
     [I_AUDIO]   = {"Audio output", "audio_output", k_audio, 2, 1},
     [I_LOG]     = {"Log detail", "log_level", k_log, 5, 0},
     [I_BOOST]   = {"Boost cheat", NULL, k_onoff, 2, 0},
@@ -190,6 +194,13 @@ static void read_current(void)
     s_val[I_FPS] = xbox_FramebufferFpsOverlayOn();
     s_val[I_FULL] = xbox_FramebufferIsFullscreen();
     s_val[I_AUDIO] = env_int("RECOMP_AUDIO_CHANNELS", 2) >= 6;
+    {
+        int f = env_int("RECOMP_FPS", 60);
+        s_val[I_FRATE] = 0;
+        for (i = 0; i < 6; i++)
+            if (f == k_frate_n[i])
+                s_val[I_FRATE] = i;
+    }
     i = log_level();                    /* LOG_TRACE 0 .. LOG_ERROR 4 */
     s_val[I_LOG] = i > LOG_ERROR ? 0 : LOG_ERROR - i;
     s_val[I_BOOST] = ssx3_BoostCheatKept();
@@ -238,7 +249,14 @@ static void apply(int i)
     case I_DRAW:   ssx3_LiveDrawDistSet(k_draw_mul[v]); break;
     case I_SHADOWS: ssx3_LiveShadows(v); break;
     case I_HDTEX:  s_val[i] = ssx3_LiveHdTextures(v); break;
-    case I_MBLUR:  ssx3_LiveRender(3, v ? 50 : 0); break;
+    case I_MBLUR:
+        if (v && env_int("RECOMP_FPS", 60) != 60) {     /* not with frames between the game's */
+            s_val[i] = 0;
+            snprintf(s_status, sizeof s_status, "Motion blur needs frame rate 60");
+            return;
+        }
+        ssx3_LiveRender(3, v ? 50 : 0);
+        break;
     case I_CRT:    ssx3_LiveRender(4, v); break;
     case I_CAM:    ssx3_LiveCamera(v); break;
     case I_HUD:    ssx3_LiveHudEdges(v); break;

@@ -2180,7 +2180,9 @@ static int hf_rec_on(void)
             fprintf(stderr, "[HFPS] game frames replayed %d times each for %d images per tick\n",
                     s_hf_k - 1, s_hf_k);
     }
-    return s_hf_on && !s_hf_replaying;
+    /* the images between game frames reach the window only through the
+     * shared textures: none at the native resolution (480p) */
+    return s_hf_on && !s_hf_replaying && vkr_shared_active(s_vk);
 }
 
 static size_t hf_keep(const void *p, size_t n)
@@ -3041,7 +3043,12 @@ static void be_flip(const Nv2aTarget *t)
             && (nh = xbox_FramebufferSharedMake(sw, sh, handles, dluid)) >= 4) {
             extern int xbox_FramebufferSharedClaim(int i);
             vkr_shared_import(s_vk, handles, nh, sw, sh, dluid);
-            vkr_shared_claim_fn(s_vk, xbox_FramebufferSharedClaim);
+            /* High FPS only (20 textures): copy only into ones the window
+             * handed back. At 60 (4 textures) the keyed mutex's wait is the
+             * back-pressure: with claims every frame found all 4 queued at
+             * the window and fell back to a readback (5.7 FPS). */
+            if (hf_rec_on())
+                vkr_shared_claim_fn(s_vk, xbox_FramebufferSharedClaim);
         }
     }
     {

@@ -3100,8 +3100,13 @@ static int shared_copy_to(VkrContext *c, VkImage src)
         int tries;
         for (tries = 0; tries < c->sh_n && !c->sh_claim(t); tries++)
             t = (t + 1) % c->sh_n;
-        if (tries == c->sh_n)
+        if (tries == c->sh_n) {
+            static int said;
+            if (said < 5 && ++said)
+                fprintf(stderr, "[VKR] no shared texture free (all %d with the window): this frame read back\n",
+                        c->sh_n);
             return -1;
+        }
     }
     b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     b.subresourceRange.levelCount = 1; b.subresourceRange.layerCount = 1;
@@ -3377,6 +3382,14 @@ int vkr_read_back(VkrContext *c, uint8_t *out)
 
 /* The presenter's claim for a shared texture (1 = free, now the renderer's);
  * NULL = always copy into the next one. */
+/* 1 while frames go to the window through the shared textures (not at the
+ * native resolution, not after the presenter stopped handing them back). */
+int vkr_shared_active(const VkrContext *c)
+{
+    return c && c->sh_n && !c->sh_dead && c->sh_w == c->sw && c->sh_h == c->sh
+           && !(c->scale == 1.0f && c->scale_x == 1.0f);
+}
+
 void vkr_shared_claim_fn(VkrContext *c, int (*claim)(int))
 {
     c->sh_claim = claim;

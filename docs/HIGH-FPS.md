@@ -110,7 +110,7 @@ matched: depth reprojection with the fitted camera (scene pass).
 - [x] 8. Effects that break: particles/point sprites, trails (line
       strips), shadows (render-to-texture passes), motion blur and the
       scene pass, the HUD; fix or exclude each.
-- [ ] 9. Settings: RECOMP_FPS=60|120|144|240|0 (unlimited), launcher
+- [x] 9. Settings: RECOMP_FPS=60|120|144|240|0 (unlimited), launcher
       dropdown "Frame rate" and the F1 menu; default stays 60 until the
       owner says otherwise. Performance: GPU time per interpolated frame at
       1440p/4K.
@@ -253,3 +253,24 @@ matched: depth reprojection with the fitted camera (scene pass).
   off with high FPS. Fixed on the way: the 2D test (a CPU run of the vertex
   program) ran for every draw even at plain 60 since item 4; now only with
   RECOMP_HF_MATCH or RECOMP_FPS.
+- 2026-12-12: item 9. Launcher: "Frame rate" dropdown under Frame pacing
+  (60 the game's own / 120 / 144 / 165 / 240 / Unlimited; launcher.ini
+  frame_rate, index; default 60) -> RECOMP_FPS; motion blur is not passed
+  with it. F1 menu: "Frame rate" (next start: the presenter makes 4 or 20
+  shared textures at start); turning motion blur on there is refused with
+  a frame rate above 60; main.c turns RECOMP_MBLUR off with RECOMP_FPS.
+  Found on the way: (1) at the native resolution (480p, RECOMP_RES=1) there
+  are no shared textures, so the images went nowhere while the replays
+  still ran -- hf_rec_on() now also needs vkr_shared_active() (off at 480p,
+  also after a live resolution change); (2) the presenter claim flags are
+  only installed with high FPS: at 60 (4 textures) the keyed mutex's wait
+  is the back-pressure. A "60 FPS -> 5.7" scare during this item was the
+  test monitor asleep (vsync presents block; main 191dbbe shows the same;
+  RECOMP_VSYNC=0 -> 60.0) -- not a regression. [FPS] "presented" counts
+  only the shared/image paths (0 at 480p, also at 60).
+  GPU cost (RTX 4080 SUPER, GPUPROF_FRAME: per submit; MSAA 4x, Snow Jam
+  race): 2880x2160 -- 60: 3.2 ms/frame = ~190 ms/s; 120: 2.2 ms/image =
+  ~265 ms/s (+40%). 1440x1080 -- 120: ~2.7 ms/image, 240: ~1.35 ms/image,
+  ~325-340 ms/s at every rate (the GPU clocks up; per-frame numbers at low
+  load are inflated by low clocks). The GPU is not the limit; the replay's
+  CPU cost is (~2.7 ms per image on the 3900X).
