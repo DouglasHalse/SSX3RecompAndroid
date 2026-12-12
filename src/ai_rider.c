@@ -60,6 +60,7 @@ static int s_pilot = -1;
  * recovery (src/autopilot.c: reset, side holds, downhill past a line's
  * end) rides until the game hands over the next section, then the AI again. */
 static int s_fb_ev = -1, s_fallback;
+static uint32_t s_sticky_path;                    /* continuation in force (below) */
 static float s_best_d, s_fb_d;
 static uint32_t s_best_ms;
 static int s_punch_all = -1;                      /* RECOMP_AI_PILOT_PUNCH, default 1 */
@@ -256,6 +257,8 @@ static void pilot(uint32_t self, uint32_t rec)
         } else if (d < s_best_d - 300.0f || d > s_best_d + 20000.0f) {
             s_best_d = d;                         /* progress, or a new section */
             s_best_ms = now;
+        } else if (s_sticky_path) {
+            s_best_ms = now;                      /* crossing to a continuation: no fallback */
         } else if (d < 10000.0f && now - s_best_ms > 20000) {
             s_fallback = 1;
             s_fb_d = d;
@@ -407,14 +410,42 @@ static float dist2(const float a[3], const float b[3])
     return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
 }
 
+/* A continuation chosen here stays in force until the rider reaches it:
+ * being far from it, the rider counts as > 5 m off its line and the
+ * game's chooser runs every second -- and picks the nearest finish lane
+ * again. So a switch back to a lane ending where the dead end did is
+ * undone (s_sticky_*), until the rider is within 10 m of the new path. */
+static float s_sticky_end[3];
+static int s_sticky_ev = -1;
+
 /* After sub_35B30 for a rider; `before` = its AI path before the call. */
 void ssx3_AiPilotPathCheck(uint32_t base, uint32_t before)
 {
     uint32_t cur = MEM32(base + 0xA78), n = MEM32(PATH_MGR_N), arr = MEM32(PATH_MGR_ARR), i, best = 0;
     float pos[3], la[3], vel[3], sp, cur_end[3], along, d2, len, bestd = 1e30f;
-    if (!cur || cur != before || !arr || n == 0 || n > 4096 || ssx3_AiPilotForkThis(base) == 0)
+    if (!cur || !arr || n == 0 || n > 4096 || ssx3_AiPilotForkThis(base) == 0)
         return;
     pos[0] = MEMF(base + 0x180); pos[1] = MEMF(base + 0x184); pos[2] = MEMF(base + 0x188);
+    if (s_sticky_path && s_sticky_ev == g_ssx3_event_entries
+            && s_sticky_path >= arr && s_sticky_path < arr + n * PATH_SIZE) {
+        float sa, sd2, ce[3];
+        path_project(s_sticky_path, pos, &sa, &sd2);
+        if (sd2 < 1000.0f * 1000.0f) {
+            s_sticky_path = 0;                    /* on it: the game's own choice again */
+            log_msg(LOG_INFO, "AIPILOT", "reached the continuation path");
+        } else if (cur != s_sticky_path) {
+            path_end(cur, ce);
+            if (dist2(ce, s_sticky_end) < 4000.0f * 4000.0f) {
+                ST32(base + 0xA78, s_sticky_path);   /* back onto the continuation */
+                ST32(MEM32(base + 0xA7C) + 0x14, 0xFFFFFFFFu);
+                return;
+            }
+            s_sticky_path = 0;                    /* a different path altogether: fine */
+        } else
+            return;
+    }
+    if (cur != before)
+        return;
     vel[0] = MEMF(base + 0x250); vel[1] = MEMF(base + 0x254); vel[2] = MEMF(base + 0x258);
     len = path_len(cur);
     path_project(cur, pos, &along, &d2);
@@ -461,6 +492,9 @@ void ssx3_AiPilotPathCheck(uint32_t base, uint32_t before)
         return;
     ST32(base + 0xA78, best);
     ST32(MEM32(base + 0xA7C) + 0x14, 0xFFFFFFFFu);
+    s_sticky_path = best;
+    s_sticky_ev = g_ssx3_event_entries;
+    memcpy(s_sticky_end, cur_end, sizeof cur_end);
     log_msg(LOG_INFO, "AIPILOT", "dead-end path %u (%.0f m left): on to path %u, %.0f m away "
             "(not among the chooser's 6 nearest)", (cur - arr) / PATH_SIZE, (len - along) / 100.0f,
             (best - arr) / PATH_SIZE, sqrtf(bestd * 0.5f) / 100.0f);
