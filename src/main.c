@@ -878,6 +878,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 #ifdef _WIN32
     args_to_env(__argc, __argv);
 #endif
+#ifdef _WIN32
+    /* Keep the display (and the PC) awake while the game runs: Windows does
+     * not count controller input as activity, so a race played on a pad
+     * could have the screen switched off under it -- and a display in
+     * power saving blocks or throttles presents (frames drop to 5-10/s). */
+    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+#endif
 
     /* Unbuffered output for immediate visibility during debugging */
     setvbuf(stdout, NULL, _IONBF, 0);
