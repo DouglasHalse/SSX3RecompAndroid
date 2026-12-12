@@ -49,7 +49,19 @@ extern void sub_000217D0(void);                   /* rider state (on the base) *
 extern int ssx3_InGameMenuUp(void);               /* ssx3_overrides.c */
 extern volatile int g_ssx3_event_entries;         /* game_state.c */
 
+extern int ssx3_AutopilotOn(void);                 /* autopilot.c */
+extern int ssx3_AutopilotToggle(void);
+
 static int s_pilot = -1;
+/* Fallback at a section end (All Peak Race): the AI line of a section ends
+ * inside that peak's own finish funnel, fenced off in this race, and the
+ * AI (and its own reset) keeps riding into the fence. With no progress
+ * for 20 s within 100 m of a section's end, the autopilot's generic
+ * recovery (src/autopilot.c: reset, side holds, downhill past a line's
+ * end) rides until the game hands over the next section, then the AI again. */
+static int s_fb_ev = -1, s_fallback;
+static float s_best_d, s_fb_d;
+static uint32_t s_best_ms;
 static int s_punch_all = -1;                      /* RECOMP_AI_PILOT_PUNCH, default 1 */
 static volatile int s_in_pilot;                   /* the AI is running for player 1 */
 static int s_zero_at = -1, s_done_at = -1;        /* event entry at 0 m / finished */
@@ -222,6 +234,38 @@ static void pilot(uint32_t self, uint32_t rec)
     }
     if (!shadow_bind(base))
         return;
+    {
+        float d = MEMF(base + 0x530);
+        uint32_t now = xbox_TickCountMs();
+        if (s_fb_ev != g_ssx3_event_entries) {
+            s_fb_ev = g_ssx3_event_entries;
+            s_fallback = 0;
+            s_best_d = d;
+            s_best_ms = now;
+        }
+        if (s_fallback) {
+            if (d > s_fb_d + 20000.0f) {          /* the next section's line */
+                s_fallback = 0;
+                if (ssx3_AutopilotOn())
+                    ssx3_AutopilotToggle();
+                s_best_d = d;
+                s_best_ms = now;
+                log_msg(LOG_INFO, "AIPILOT", "next section (%.0f m): the AI rides again", d / 100.0f);
+            } else
+                return;                           /* the autopilot's pad input */
+        } else if (d < s_best_d - 300.0f || d > s_best_d + 20000.0f) {
+            s_best_d = d;                         /* progress, or a new section */
+            s_best_ms = now;
+        } else if (d < 10000.0f && now - s_best_ms > 20000) {
+            s_fallback = 1;
+            s_fb_d = d;
+            if (!ssx3_AutopilotOn())
+                ssx3_AutopilotToggle();
+            log_msg(LOG_INFO, "AIPILOT", "no progress for 20 s %.0f m before a section's end: "
+                    "the autopilot's recovery takes over", d / 100.0f);
+            return;
+        }
+    }
     st = rider_state(base);
     if (st == 3 || st > 8)
         return;                                   /* the AI gives neutral input there */
