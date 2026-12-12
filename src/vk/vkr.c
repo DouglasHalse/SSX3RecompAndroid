@@ -127,6 +127,8 @@ struct VkrContext {
     float hf_t;
     const float *hf_prev_in_p;              /* the previous frame's inputs (same layout) */
     const float (*hf_prev_const_p)[4];      /* and constants; NULL = no blend */
+    float hf_pk_cache[192][4];              /* the last uploaded previous constants ... */
+    uint32_t hf_pk_off, hf_pk_serial;       /* ... and where (valid for this upload buffer) */
     int (*sh_claim)(int);           /* the presenter's "texture i is free: mine" (vkr_shared_claim_fn) */
     int hf_extra;                   /* this submit is an image between game frames: shared copy only */
     int hf_replay;                  /* those images are replayed frames: no repeat copies */
@@ -2513,11 +2515,21 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     if (c->hf_t > 0.0f && c->hf_prev_in_p && c->hf_prev_const_p) {
         /* High frame rates: the previous frame's inputs and constants next
          * to this draw's; the shader blends them by hf_t. */
-        uint32_t pi = (end + 15) & ~15u, pk = pi + in_bytes;
-        end = pk + (uint32_t)sizeof c->vsh_consts;
+        uint32_t pi = (end + 15) & ~15u, pk;
+        int reuse = c->hf_pk_serial == c->upload_serial && c->hf_pk_off
+                    && !memcmp(c->hf_pk_cache, c->hf_prev_const_p, sizeof c->hf_pk_cache);
+        end = pi + in_bytes;
+        pk = reuse ? c->hf_pk_off : end;           /* the previous constants: shared by draws in a row */
+        if (!reuse)
+            end = pk + (uint32_t)sizeof c->vsh_consts;
         if (end <= VKR_BUF_BYTES) {
             memcpy(c->buf_map + pi, c->hf_prev_in_p, in_bytes);
-            memcpy(c->buf_map + pk, c->hf_prev_const_p, sizeof c->vsh_consts);
+            if (!reuse) {
+                memcpy(c->buf_map + pk, c->hf_prev_const_p, sizeof c->vsh_consts);
+                memcpy(c->hf_pk_cache, c->hf_prev_const_p, sizeof c->hf_pk_cache);
+                c->hf_pk_off = pk;
+                c->hf_pk_serial = c->upload_serial;
+            }
             c->hf_prev_in = pi / 16;
             c->hf_prev_const = pk / 16;
         }

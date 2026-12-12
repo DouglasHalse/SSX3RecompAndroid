@@ -105,7 +105,10 @@ static int s_dirty;                     /* drawn since the last flip */
  * waits for the GPU to finish a frame (it did: ~5 ms a flip, a quarter of
  * its time in a race). The copy lands a few ms after the flip. */
 typedef struct { int slot; uint32_t offset, pitch, x, y, w, h; unsigned frame; int shot;
-                 double vblank_ms; int extra; } FlipJob;   /* extra: an image between game frames */   /* vblank: its tick's, for the presenter's pacing */
+                 double vblank_ms; int extra, last, hold; } FlipJob;
+/* extra: an image between game frames (k); last: the tick's last one;
+ * hold: a game frame whose publish waits for its tick's images (they are
+ * stamped before it: published in stamp order, or the presenter drops it). */   /* vblank: its tick's, for the presenter's pacing */
 static void mbtest_write(const FlipJob *j, const uint8_t *px, uint32_t w, uint32_t h);
 static FlipJob s_jobs[4];
 static int s_job_head, s_job_n;
@@ -395,6 +398,22 @@ static void hf_check(int slot, int extra)
     }
 }
 
+/* The game frame held back until its tick's images are out (flip thread). */
+static struct { int tex; uint32_t w, h; double vbl; int drop; } s_held = { -1 };
+extern void xbox_FramebufferSharedRelease(int i);
+
+/* Publish (or, not on the grid, hand back) the held game frame. */
+static void held_out(void)
+{
+    if (s_held.tex < 0)
+        return;
+    if (s_held.drop)
+        xbox_FramebufferSharedRelease(s_held.tex);
+    else
+        xbox_FramebufferPublishShared(s_held.tex, s_held.w, s_held.h, s_held.vbl);
+    s_held.tex = -1;
+}
+
 static void *flip_thread(void *unused)
 {
     (void)unused;
@@ -420,6 +439,11 @@ static void *flip_thread(void *unused)
             tex = vkr_frame_shared(s_vk, j.slot, &tw, &th);
             if (tex >= 0)
                 xbox_FramebufferPublishShared(tex, tw, th, j.vblank_ms);
+            if (j.last && s_held.tex >= 0) {             /* the tick's game frame, after its images */
+                s_held.drop = j.hold == 2;                   /* (hold on the last image: 2 = not on the grid) */
+                if (j.hold == 1) s_held.vbl = j.vblank_ms + 0.01;
+                held_out();
+            }
             pthread_mutex_lock(&s_job_lock);
             s_job_head = (s_job_head + 1) % 4;
             s_job_n--;
@@ -443,6 +467,12 @@ static void *flip_thread(void *unused)
                 /* Copied into a shared texture on the GPU: hand it to the window. */
                 uint32_t tw, th;
                 int tex = vkr_frame_shared(s_vk, j.slot, &tw, &th);
+                held_out();                                /* an earlier tick's, never released */
+                if (tex >= 0 && j.hold) {
+                    s_held.tex = tex; s_held.w = tw; s_held.h = th; s_held.vbl = j.vblank_ms;
+                    s_held.drop = 0;
+                    tex = -1;                               /* published after its images */
+                }
                 if (tex >= 0) {
                     /* Frame rates above 60 (RECOMP_FPS, docs/HIGH-FPS.md):
                      * the frame's K images, k/K of a 60 Hz tick apart (the
@@ -3003,7 +3033,8 @@ static void be_flip(const Nv2aTarget *t)
     if (hf_rec_on())
         vkr_hf_extra(s_vk, 0, 1);               /* the frame itself: no repeat copies */
     j.slot = vkr_flip_submit(s_vk);
-    j.extra = 0;
+    j.extra = 0; j.last = 0;
+    j.hold = hf_rec_on() && s_hf_nops && s_hf_k > 1;
     j.frame = s_draw_frame++;
     /* The vblank of the tick this frame was rendered for (pushed by the
      * renderer's present, ssx3_overrides.c sub_001F3020): one per flip. One
@@ -3073,16 +3104,82 @@ static void be_flip(const Nv2aTarget *t)
                 if (getenv("RECOMP_HF_DUMP_CUT") && !s_hf_cut_dump) s_hf_cut_dump = 1;
             }
         }
-        for (k = 1; k < s_hf_k; k++) {
+        {
+        /* The images' times inside the tick (item 7): a grid at the target
+         * rate -- the display's own refreshes when it runs at that rate
+         * (#25's grid: 144 Hz gets 2-3 per tick, each on a refresh), else a
+         * grid anchored on the tick (120/240: k/K); unlimited (0): as many
+         * as the replays' measured cost fits in 8 ms, evenly. */
+        extern int xbox_VblankDisplayGrid(double *period_ms, double *anchor_ms);
+        static double cost_ms = 2.5;
+        static int target = -1;
+        double T = 1000.0 / 60.0, P, anchor = s_hf_vbl > 0.0 ? s_hf_vbl : now_ms(), dp, da, e;
+        float ts[4];
+        int nt = 0, n_on_frame = 1;
+        if (target < 0) {
+            const char *f = getenv("RECOMP_FPS");
+            target = f && *f ? atoi(f) : 60;
+        }
+        if (target <= 0) {
+            int n = (int)(8.0 / (cost_ms > 0.5 ? cost_ms : 0.5)) + 1;
+            if (n < 2) n = 2;
+            if (n > 4) n = 4;
+            P = T / n;
+        } else {
+            /* one grid for the whole session (not restarted every tick: a
+             * 144 Hz grid has 2 or 3 points in a 60 Hz tick, 2.4 on average) */
+            static double grid0;
+            P = 1000.0 / target;
+            if (target % 60 == 0) {
+                /* 120/180/240: k/K of every tick, anchored on the tick (a
+                 * session-wide grid drifts against the ticks' jitter and
+                 * would now and then miss the frame's own point) */
+            } else if (xbox_VblankDisplayGrid(&dp, &da) && fabs(dp - P) < P * 0.01) {
+                P = dp;
+                anchor = da;
+            } else {
+                if (grid0 <= 0.0) grid0 = anchor;
+                anchor = grid0;
+            }
+        }
+        {
+            /* the grid's points in (tick, tick + T]: one image each -- the
+             * game frame itself at a point on its own time (t = 1), an image
+             * blended between the frames at the others; a game frame with no
+             * point on its time is not shown (144 Hz: most of them) */
+            double v0 = s_hf_vbl > 0.0 ? s_hf_vbl : anchor;
+            e = anchor + ceil((v0 + 0.5 - anchor) / P) * P;
+            for (; e < v0 + T + 0.5 && nt < 4; e += P)
+                ts[nt++] = (float)((e - v0) / T);
+            n_on_frame = nt && ts[nt - 1] > 0.97f;
+            if (n_on_frame) nt--;                    /* that point is the frame itself */
+        }
+        for (k = 0; k < nt; k++) {
             FlipJob x = j;
-            hf_replay((float)k / (float)s_hf_k);
+            double r0 = now_ms(), r1;
+            hf_replay(ts[k]);
+            r1 = now_ms();
             vkr_hf_extra(s_vk, 1, 1);
             x.slot = vkr_flip_submit(s_vk);
             vkr_hf_extra(s_vk, 0, 1);
+            cost_ms = cost_ms * 0.9 + (r1 - r0) * 0.1;
+            {   /* RECOMP_FPS_STATS: where the time goes ([HFTIME] per second) */
+                static double rep_ms, sub_ms, t0;
+                static int nrep;
+                rep_ms += r1 - r0; sub_ms += now_ms() - r1; nrep++;
+                if (now_ms() - t0 >= 1000.0) {
+                    if (getenv("RECOMP_FPS_STATS"))
+                        fprintf(stderr, "[HFTIME] %d replays: replay %.2f ms, extra submit %.2f ms each\n",
+                                nrep, nrep ? rep_ms / nrep : 0.0, nrep ? sub_ms / nrep : 0.0);
+                    rep_ms = sub_ms = 0; nrep = 0; t0 = now_ms();
+                }
+            }
             if (x.slot < 0)
                 break;
-            x.extra = 1;
-            x.vblank_ms = s_hf_vbl > 0.0 ? s_hf_vbl + (1000.0 / 60.0) * k / s_hf_k : 0.0;
+            x.extra = k + 1;
+            x.last = k == nt - 1;
+            x.hold = x.last ? (n_on_frame ? 1 : 2) : 0;    /* on the last: what the held frame does */
+            x.vblank_ms = s_hf_vbl > 0.0 ? s_hf_vbl + T * ts[k] : 0.0;
             pthread_mutex_lock(&s_job_lock);
             while (s_job_n >= 4) {               /* the queue holds 4: wait for the flip thread */
                 pthread_mutex_unlock(&s_job_lock);
@@ -3093,6 +3190,7 @@ static void be_flip(const Nv2aTarget *t)
             s_job_n++;
             pthread_cond_signal(&s_job_cond);
             pthread_mutex_unlock(&s_job_lock);
+        }
         }
     }
     s_hf_cur ^= 1;                              /* this frame becomes "the previous" */

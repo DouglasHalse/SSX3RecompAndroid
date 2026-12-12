@@ -103,7 +103,7 @@ matched: depth reprojection with the fitted camera (scene pass).
       object world, bone palettes) or slerp the rotation part; detect
       camera cuts / teleports (resets, replays) and do not interpolate
       across them.
-- [ ] 7. Pacing: K-1 interpolated frames per game frame at t = k/K for
+- [x] 7. Pacing: K-1 interpolated frames per game frame at t = k/K for
       120 (K=2), 240 (K=4), 144 (K=2.4: fractional t from the present
       clock), unlimited (t from the real time between game frames);
       verification 1-3 at each.
@@ -219,3 +219,23 @@ matched: depth reprojection with the fitted camera (scene pass).
   checked) -- 0 false cuts in riding; game 60.0/60.0, presented 120.0/s,
   audio 48000, 0 underruns. Diagnostics: RECOMP_HF_JUMPLOG ([HFJUMP],
   [HFJUMPC] histograms), RECOMP_HF_DUMP_CUT.
+- 2026-12-12: item 7. Images per tick on a grid at the target rate:
+  multiples of 60 -> k/K anchored on every tick; others (144, 165) -> one
+  session-wide grid (or the display's own refresh grid from #25,
+  xbox_VblankDisplayGrid, when it runs at the target rate): each grid point
+  in (tick, tick+T] gets one image -- the game frame itself at a point on
+  its own time, a blended image at the others; a game frame with no point
+  on its time is not shown (most at 144) and its texture is handed back
+  THROUGH THE PRESENTER'S QUEUE (xbox_FramebufferSharedRelease = a marker
+  entry: a direct keyed-mutex release from the flip thread raced the window
+  thread's D3D11 context and crashed nvwgf2umx.dll after ~3 min). The game
+  frame is published AFTER its tick's images (held by the flip thread):
+  they are stamped before it, and FIFO order made the presenter drop it
+  (240 showed ~125/s). Unlimited (0): as many images as the measured replay
+  cost (~2.7 ms each on the dev PC: ~1300 draws re-issued) fits in 8 ms.
+  Results (dev PC: Ryzen 9 3900X + RTX 4080 SUPER, 1440x1080 MSAA 4x):
+  full races 144 -> 143.6/s (197 s), 120 -> 120.0/s (192 s), no crash;
+  240 -> ~220/s and unlimited ~220/s (CPU-bound replays; game frames dip to
+  ~50-55 under load, game speed stays 60.0); game updates 60.0 and audio
+  48000 / 0 underruns in every run. Next lever for 240: record a replay once
+  and resubmit it per image with t from a buffer instead of re-issuing.

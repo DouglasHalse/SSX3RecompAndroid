@@ -1272,7 +1272,7 @@ index c2616e8..472f54b 100644
 +
  #endif /* XBOX_KERNEL_H */
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index b6e73e0..bc3be8d 100644
+index b6e73e0..fd2c534 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
 @@ -31,6 +31,7 @@
@@ -1528,7 +1528,7 @@ index b6e73e0..bc3be8d 100644
  /* Milliseconds on the performance counter, for the vblank schedule, the
   * kernel timers and the vblank ack wait. GetTickCount64 is not good enough
   * for those under Wine: it reads a tick the wineserver advances in steps of
-@@ -3250,6 +3479,127 @@ static uint64_t vblank_due(uint64_t t0_ns, uint64_t n)
+@@ -3250,6 +3479,139 @@ static uint64_t vblank_due(uint64_t t0_ns, uint64_t n)
      return t0_ns + n * 1000000000ull / 60u;
  }
  
@@ -1598,6 +1598,18 @@ index b6e73e0..bc3be8d 100644
 +    return e;
 +}
 +
++/* The window display's refresh grid as last reported (fixed-rate displays):
++ * 1 and its period and one refresh time (ms, the host clock), else 0. */
++int xbox_VblankDisplayGrid(double *period_ms, double *anchor_ms)
++{
++    int ok;
++    AcquireSRWLockShared(&g_vgrid_lock);
++    ok = g_vgrid_ready && g_vgrid.disp_ms > 0;
++    if (ok) { *period_ms = g_vgrid.disp_ms; *anchor_ms = g_vgrid.anchor_ms; }
++    ReleaseSRWLockShared(&g_vgrid_lock);
++    return ok;
++}
++
 +double xbox_VblankLastEdgeMs(void)
 +{
 +    double e;
@@ -1656,7 +1668,7 @@ index b6e73e0..bc3be8d 100644
  static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
  {
      static uint64_t t0_ns, count;
-@@ -3259,6 +3609,23 @@ static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
+@@ -3259,6 +3621,23 @@ static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
      *next_due_ns = 0;
      if (kernel_vblank_mode() != XBOX_VBLANK_PACED)
          return 0;
@@ -1680,7 +1692,7 @@ index b6e73e0..bc3be8d 100644
      if (!started) {
          started = 1;
          t0_ns = now_ns;
-@@ -3651,6 +4018,18 @@ static long long kernel_timer_clock_ms(void)
+@@ -3651,6 +4030,18 @@ static long long kernel_timer_clock_ms(void)
  
  /* Fire every kernel timer due at now_ms. Returns how many fired;
   * *next_due_ms is the earliest still armed, -1 when none. */
@@ -1699,7 +1711,7 @@ index b6e73e0..bc3be8d 100644
  static int kernel_fire_timers(long long now, long long *next_due_ms)
  {
      int i, fired = 0;
-@@ -3667,6 +4046,8 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
+@@ -3667,6 +4058,8 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
              LeaveCriticalSection(&g_timer_lock);
              continue;
          }
@@ -1708,7 +1720,7 @@ index b6e73e0..bc3be8d 100644
          fired_va = g_timers[i].timer_va;
          dpc = g_timers[i].dpc_va;
          if (g_timers[i].period_ms > 0) {
-@@ -3731,7 +4112,9 @@ static void kernel_timer_loop_ns(void)
+@@ -3731,7 +4124,9 @@ static void kernel_timer_loop_ns(void)
           * drains at a raise runs now rather than at the next edge. */
          xbox_HostTimerSleepNs(wait);
          kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
@@ -1718,7 +1730,7 @@ index b6e73e0..bc3be8d 100644
          now_ms = kernel_timer_clock_ms();
          kernel_fire_timers(now_ms, &timer_due);
          if (g_dpc_head != g_dpc_tail)     /* a timer DPC queued on a busy gate */
-@@ -3785,6 +4168,10 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -3785,6 +4180,10 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
          g_fs_base = tib;
      }
  
@@ -1729,7 +1741,7 @@ index b6e73e0..bc3be8d 100644
      if (!kernel_timer_paced()) {
          /* Neither the 60 Hz vblank nor the gate: the 10 ms tick, the
           * vblank tick when RECOMP_VBLANK asks for it, DPCs before due
-@@ -3793,9 +4180,11 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -3793,9 +4192,11 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
              long long timer_due;
              int ran;
  
@@ -1742,7 +1754,7 @@ index b6e73e0..bc3be8d 100644
              kernel_fire_timers(kernel_timer_clock_ms(), &timer_due);
          }
      }
-@@ -3842,6 +4231,14 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
+@@ -3842,6 +4243,14 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
          g_timers[free_slot].timer_va  = timer_va;
          g_timers[free_slot].dpc_va    = dpc_va;
          g_timers[free_slot].due_ms    = kernel_timer_clock_ms() + delay_ms;
@@ -1757,7 +1769,7 @@ index b6e73e0..bc3be8d 100644
          g_timers[free_slot].period_ms = period_ms;
      }
      LeaveCriticalSection(&g_timer_lock);
-@@ -7460,6 +7857,11 @@ static CRITICAL_SECTION *bridge_try_cs_shadow(uint32_t guest)
+@@ -7460,6 +7869,11 @@ static CRITICAL_SECTION *bridge_try_cs_shadow(uint32_t guest)
  /* 278: VOID RtlEnterCriticalSectionAndRegion(PRTL_CRITICAL_SECTION) */
  static void bridge_RtlEnterCriticalSectionAndRegion(void)
  {
@@ -1769,7 +1781,7 @@ index b6e73e0..bc3be8d 100644
      xbox_RtlEnterCriticalSection((PRTL_CRITICAL_SECTION)XBOX_TO_NATIVE(STACK_ARG(0)));
      g_eax = 0;
  }
-@@ -10879,12 +11281,47 @@ void guest_cpu_part(void)
+@@ -10879,12 +11293,47 @@ void guest_cpu_part(void)
   * APC, an unwind handler) makes its own kernel calls through here too: they
   * find the CPU as the bridge's callback entry left it and restore that, so
   * the routine returns into the bridge holding what it held. */
@@ -1820,7 +1832,7 @@ index b6e73e0..bc3be8d 100644
      kernel_thunk_dispatch_body();
      if (held)
          xbox_GuestCpuAcquire();
-@@ -11285,3 +11722,49 @@ void xbox_kernel_bridge_init(void)
+@@ -11285,3 +11734,49 @@ void xbox_kernel_bridge_init(void)
              KERNEL_VA_BASE, KERNEL_VA_BASE + (resolved - 1) * 4);
  
  }
@@ -21190,7 +21202,7 @@ index 0000000..10dc7ab
 +    return s_lut_serial;
 +}
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index cee70c0..6d2f436 100644
+index cee70c0..a349580 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
 @@ -23,6 +23,8 @@
@@ -22025,7 +22037,7 @@ index cee70c0..6d2f436 100644
   * presenter; the borders are cleared when the size changes. */
  static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
  {
-@@ -491,13 +1158,433 @@ static int fb_show(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
+@@ -491,13 +1158,459 @@ static int fb_show(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
      return 0;
  }
  
@@ -22195,6 +22207,16 @@ index cee70c0..6d2f436 100644
 +        SetEvent(s_hi_event);
 +}
 +
++/* A shared frame the renderer will not publish (a game frame between the
++ * points of a high-FPS grid): handed straight back. */
++void xbox_FramebufferSharedRelease(int i)
++{
++    /* Through the queue: the window thread hands it back in order (D3D11's
++     * device is the window thread's; the keyed mutex is not touched from
++     * the renderer's threads). */
++    xbox_FramebufferPublishShared(i, 0, 0, -1.0);
++}
++
 +/* The renderer, before copying a frame into shared texture i: 1 = it is
 + * free (handed back) and now the renderer's. */
 +int xbox_FramebufferSharedClaim(int i)
@@ -22298,16 +22320,32 @@ index cee70c0..6d2f436 100644
 +    if (h == t)
 +        return 0;
 +    if (hf_on()) {
++        /* RECOMP_HF_LEAD=<ms> (default 12): how long after its stamp an
++         * image is shown -- the images of a tick are rendered one after the
++         * other after the tick's own frame, so the last ones need longer. */
++        static uint64_t lead = 0;
 +        uint64_t now = gpu_present_now_ns(), at;
++        if (!lead) {
++            const char *e = getenv("RECOMP_HF_LEAD");
++            lead = (uint64_t)((e && *e ? atof(e) : 12.0) * 1e6);
++            if (lead < 1000000ull) lead = 1000000ull;
++        }
 +        if (t - h > SHQ)
 +            h = t - SHQ;
-+        while (t - h > 1 && (uint64_t)(s_shq[(h + 1) % SHQ].vbl * 1e6) + 12000000ull <= now)
++        while (h != t && s_shq[h % SHQ].vbl < 0.0)            /* released, not to be shown */
++            gpu_present_shared_retire(s_shq[h++ % SHQ].tex);
++        if (h == t) {
++            InterlockedExchange(&s_shq_head, h);
++            return 0;
++        }
++        while (t - h > 1 && (s_shq[(h + 1) % SHQ].vbl < 0.0
++                            || (uint64_t)(s_shq[(h + 1) % SHQ].vbl * 1e6) + lead <= now))
 +            gpu_present_shared_retire(s_shq[h++ % SHQ].tex);   /* its successor is due: skip it */
 +        f = s_shq[h % SHQ];
 +        InterlockedExchange(&s_shq_head, h + 1);
 +        if (!menu_box_for(f.w, f.h))
 +            overlay_box_for(f.h);
-+        at = (uint64_t)(f.vbl * 1e6) + 12000000ull;
++        at = (uint64_t)(f.vbl * 1e6) + lead;
 +        if (at > now + 100000000ull || at <= now)
 +            at = 0;
 +        s_pres_shown++;
@@ -22460,7 +22498,7 @@ index cee70c0..6d2f436 100644
  
      (void)unused;
  
-@@ -511,27 +1598,52 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -511,27 +1624,52 @@ static DWORD WINAPI fb_thread(LPVOID unused)
          RegisterClassA(&wc);
      }
      {
@@ -22525,7 +22563,7 @@ index cee70c0..6d2f436 100644
                                 work.left + ((work.right - work.left) - (r.right - r.left)) / 2,
                                 work.top + ((work.bottom - work.top) - (r.bottom - r.top)) / 2,
                                 r.right - r.left, r.bottom - r.top,
-@@ -541,8 +1653,18 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -541,8 +1679,18 @@ static DWORD WINAPI fb_thread(LPVOID unused)
          InterlockedExchange(&s_fb_running, 0);
          return 0;
      }
@@ -22544,7 +22582,7 @@ index cee70c0..6d2f436 100644
          const char *fs = getenv("RECOMP_FULLSCREEN");
          if (fs && *fs && *fs != '0')
              fb_toggle_fullscreen(hwnd);
-@@ -562,8 +1684,11 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -562,8 +1710,11 @@ static DWORD WINAPI fb_thread(LPVOID unused)
  
      fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
              s_fb_width, s_fb_height);
@@ -22558,7 +22596,7 @@ index cee70c0..6d2f436 100644
  
      while (InterlockedCompareExchange(&s_fb_running, 1, 1)) {
          MSG msg;
-@@ -572,23 +1697,83 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -572,23 +1723,83 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              TranslateMessage(&msg);
              DispatchMessageA(&msg);
          }
@@ -22649,7 +22687,7 @@ index cee70c0..6d2f436 100644
          {
              /* One dump a few seconds in, so the title has had time to render
               * something rather than catching the first blank frame.
-@@ -617,18 +1802,30 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -617,18 +1828,30 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              static LONG f0;
              DWORD now = GetTickCount();
              if (now - t0 >= 1000) {
@@ -22687,10 +22725,10 @@ index cee70c0..6d2f436 100644
  
      gpu_present_shutdown();
 diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
-index b9b8c3e..7cfebd2 100644
+index b9b8c3e..68fb4ed 100644
 --- a/src/video/fb_present_sdl.c
 +++ b/src/video/fb_present_sdl.c
-@@ -1,466 +1,808 @@
+@@ -1,466 +1,813 @@
  /**
 - * Show the guest framebuffer in a window: the POSIX half of fb_present.c.
 - *
@@ -22958,13 +22996,13 @@ index b9b8c3e..7cfebd2 100644
 +    uint32_t bpp, y;
 +
 +    if (!s_fb_running || !fb_va || !pitch)
-+        return;
-+    if (getenv("RECOMP_FB_VA"))
          return;
 -    __atomic_add_fetch(&s_in_present, 1, __ATOMIC_SEQ_CST);
 -    if (__atomic_load_n(&s_running, __ATOMIC_SEQ_CST))
 -        present_copy(fb_va, pitch);
 -    __atomic_sub_fetch(&s_in_present, 1, __ATOMIC_SEQ_CST);
++    if (getenv("RECOMP_FB_VA"))
++        return;
 +    next = (s_present_idx == 0) ? 1 : 0;
 +    if (!s_present[next]) {
 +        s_present[next] = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
@@ -23240,9 +23278,8 @@ index b9b8c3e..7cfebd2 100644
 +    if (!n)
 +        return;
 +    xbox_FramebufferSnapshot(path);
- }
- 
--/* ── The window, on the process main thread ───────────────────────────── */
++}
++
 +void xbox_FramebufferSnapshot(const char *path)
 +{
 +    /* The image the window shows: a renderer's published frame (Vulkan, at
@@ -23259,8 +23296,9 @@ index b9b8c3e..7cfebd2 100644
 +    s_dump_quiet = 1;
 +    xbox_FramebufferDumpBmp(path);
 +    s_dump_quiet = 0;
-+}
-+
+ }
+ 
+-/* ── The window, on the process main thread ───────────────────────────── */
 +/* Borderless fullscreen (SDL_WINDOW_FULLSCREEN_DESKTOP): F11 or Alt+Enter in
 + * the window, RECOMP_FULLSCREEN=1 at start, xbox_FramebufferSetFullscreen
 + * from any thread (applied by the window thread). From SSX3-recomp PR #29. */
@@ -23414,17 +23452,7 @@ index b9b8c3e..7cfebd2 100644
 -        fprintf(stderr, "  [FBWIN] SDL video unavailable (%s); running headless\n",
 -                SDL_GetError());
 -        return guest_main();
-+    SDL_Texture *tex, *hi_tex = NULL;
-+    uint32_t hi_w = 0, hi_h = 0;
-+    double t0 = 0;
-+    int f0 = 0, shown_new = 0;
-+
-+    (void)unused;
-+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
-+        fprintf(stderr, "  [FBWIN] SDL video init failed: %s\n", SDL_GetError());
-+        s_fb_running = 0;
-+        return NULL;
-     }
+-    }
 -    /* Honor the same fullscreen environment setting as the Windows presenter. */
 -    Uint32 window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 -    if (env_on("RECOMP_FULLSCREEN"))
@@ -23443,7 +23471,17 @@ index b9b8c3e..7cfebd2 100644
 -            SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
 -        return guest_main();
--    }
++    SDL_Texture *tex, *hi_tex = NULL;
++    uint32_t hi_w = 0, hi_h = 0;
++    double t0 = 0;
++    int f0 = 0, shown_new = 0;
++
++    (void)unused;
++    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
++        fprintf(stderr, "  [FBWIN] SDL video init failed: %s\n", SDL_GetError());
++        s_fb_running = 0;
++        return NULL;
+     }
 -    SDL_RenderSetLogicalSize(ren, (int)FB_W, (int)FB_H);
      {
 -        SDL_RendererInfo ri;
@@ -23503,6 +23541,15 @@ index b9b8c3e..7cfebd2 100644
 +        fprintf(stderr, "  [FBWIN] window setup failed: %s\n", SDL_GetError());
 +        s_fb_running = 0;
 +        return NULL;
++    }
++    SDL_RenderSetLogicalSize(ren, (int)s_fb_width, (int)s_fb_height);
++    s_rgb = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
++    {
++        int ww, wh, pw, ph;
++        SDL_GetWindowSize(win, &ww, &wh);
++        SDL_GetRendererOutputSize(ren, &pw, &ph);
++        fprintf(stderr, "  [FBWIN] framebuffer window open (%dx%d points, %dx%d pixels)\n",
++                ww, wh, pw, ph);
      }
 -    s_frame_event = s_guest_done_event + 1;
 -    s_guest_main = guest_main;
@@ -23519,15 +23566,6 @@ index b9b8c3e..7cfebd2 100644
 -        SDL_DestroyWindow(win);
 -        SDL_QuitSubSystem(FBWIN_SDL_SUBSYSTEMS);
 -        return guest_main();
-+    SDL_RenderSetLogicalSize(ren, (int)s_fb_width, (int)s_fb_height);
-+    s_rgb = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
-+    {
-+        int ww, wh, pw, ph;
-+        SDL_GetWindowSize(win, &ww, &wh);
-+        SDL_GetRendererOutputSize(ren, &pw, &ph);
-+        fprintf(stderr, "  [FBWIN] framebuffer window open (%dx%d points, %dx%d pixels)\n",
-+                ww, wh, pw, ph);
-+    }
 +    {
 +        const char *fs = getenv("RECOMP_FULLSCREEN");
 +        if (fs && *fs && *fs != '0')
@@ -23575,7 +23613,20 @@ index b9b8c3e..7cfebd2 100644
 +            s_fs_request = -1;
 +            if (want != s_fullscreen)
 +                fb_set_fullscreen(win, want);
-+        }
+         }
+-        pthread_mutex_unlock(&s_lock);
+-
+-        if (seq != shown_seq) {
+-            shown_seq = seq;
+-            px = s_slot[s_front].px;
+-            bpp = s_slot[s_front].bpp;
+-            pitch = FB_W * bpp;
+-        } else if (!shown_seq && s_fb_va && s_fb_pitch) {
+-            /* No flip yet: the display surface, as the GDI window reads it. */
+-            bpp = s_fb_pitch / FB_W;
+-            pitch = s_fb_pitch;
+-            if (bpp == 2 || bpp == 4)
+-                px = (const uint8_t *)((uintptr_t)s_fb_va + xbox_GetMemoryOffset());
 +        while (SDL_PollEvent(&e)) {
 +            if (e.type == SDL_QUIT) {
 +                /* Window close, Cmd+Q, and SDL turns SIGINT/SIGTERM into this
@@ -23624,20 +23675,7 @@ index b9b8c3e..7cfebd2 100644
 +                       e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
 +                fprintf(stderr, "[FBWIN] focus gained\n");
 +            }
-         }
--        pthread_mutex_unlock(&s_lock);
--
--        if (seq != shown_seq) {
--            shown_seq = seq;
--            px = s_slot[s_front].px;
--            bpp = s_slot[s_front].bpp;
--            pitch = FB_W * bpp;
--        } else if (!shown_seq && s_fb_va && s_fb_pitch) {
--            /* No flip yet: the display surface, as the GDI window reads it. */
--            bpp = s_fb_pitch / FB_W;
--            pitch = s_fb_pitch;
--            if (bpp == 2 || bpp == 4)
--                px = (const uint8_t *)((uintptr_t)s_fb_va + xbox_GetMemoryOffset());
++        }
 +        if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED)) {
 +            int cw, ch;
 +            SDL_GetWindowSize(win, &cw, &ch);
@@ -23878,12 +23916,17 @@ index b9b8c3e..7cfebd2 100644
 +    (void)i;
 +    return 1;
 +}
++
++void xbox_FramebufferSharedRelease(int i)
++{
++    (void)i;
++}
 diff --git a/src/video/fb_present_web.c b/src/video/fb_present_web.c
 new file mode 100644
-index 0000000..a940cf9
+index 0000000..08ce615
 --- /dev/null
 +++ b/src/video/fb_present_web.c
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,309 @@
 +/**
 + * Browser counterpart of fb_present_sdl.c: the guest framebuffer for a page.
 + *
@@ -24187,6 +24230,11 @@ index 0000000..a940cf9
 +{
 +    (void)i;
 +    return 1;
++}
++
++void xbox_FramebufferSharedRelease(int i)
++{
++    (void)i;
 +}
 diff --git a/src/video/frame_vblank.c b/src/video/frame_vblank.c
 new file mode 100644
