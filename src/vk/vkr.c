@@ -123,8 +123,10 @@ struct VkrContext {
     /* The blend of the next vsh draws with the previous game frame's
      * (xbox_vsh.vert push constants 84..96): vec4 bases in the upload
      * buffer and t; t = 0 = off (every draw pushes them). */
-    uint32_t hf_prev_in, hf_prev_const;
+    uint32_t hf_prev_in, hf_prev_const;     /* set by vkr_draw_vsh from the pointers below */
     float hf_t;
+    const float *hf_prev_in_p;              /* the previous frame's inputs (same layout) */
+    const float (*hf_prev_const_p)[4];      /* and constants; NULL = no blend */
     int (*sh_claim)(int);           /* the presenter's "texture i is free: mine" (vkr_shared_claim_fn) */
     int hf_extra;                   /* this submit is an image between game frames: shared copy only */
     int hf_replay;                  /* those images are replayed frames: no repeat copies */
@@ -2481,7 +2483,11 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
         c->white = vkr_tex_create(c, 0x77686974ull, 1, 1, &white);
         if (!c->white) return 0;
     }
-    buf_room(c, (size_t)in_bytes + (size_t)nidx * 4 + prog_bytes + sizeof c->vsh_consts + sizeof st->u + 512);
+    {
+        int blend = c->hf_t > 0.0f && c->hf_prev_in_p && c->hf_prev_const_p;
+        buf_room(c, (size_t)in_bytes * (blend ? 2 : 1) + (size_t)nidx * 4 + prog_bytes
+                    + sizeof c->vsh_consts * (blend ? 2 : 1) + sizeof st->u + 544);
+    }
     if (!begin_cmd(c)) return 0;
     begin_pass(c);
     if (c->vsh_serial != c->upload_serial) {
@@ -2503,6 +2509,19 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     ib = vb + in_bytes;
     ub = (ib + nidx * 4 + 255) & ~255u;
     end = ub + (uint32_t)sizeof st->u;
+    c->hf_prev_in = c->hf_prev_const = 0;
+    if (c->hf_t > 0.0f && c->hf_prev_in_p && c->hf_prev_const_p) {
+        /* High frame rates: the previous frame's inputs and constants next
+         * to this draw's; the shader blends them by hf_t. */
+        uint32_t pi = (end + 15) & ~15u, pk = pi + in_bytes;
+        end = pk + (uint32_t)sizeof c->vsh_consts;
+        if (end <= VKR_BUF_BYTES) {
+            memcpy(c->buf_map + pi, c->hf_prev_in_p, in_bytes);
+            memcpy(c->buf_map + pk, c->hf_prev_const_p, sizeof c->vsh_consts);
+            c->hf_prev_in = pi / 16;
+            c->hf_prev_const = pk / 16;
+        }
+    }
     if (end > VKR_BUF_BYTES) {
         up_full(c, end - c->buf_used);
         return 0;
@@ -2540,8 +2559,9 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     vkCmdPushConstants(c->cmd, c->layout, VK_SHADER_STAGE_VERTEX_BIT, 32, 16, pcu);
     {
         uint32_t hf[3];
+        float t = c->hf_prev_in ? c->hf_t : 0.0f;    /* no previous data: unblended */
         hf[0] = c->hf_prev_in; hf[1] = c->hf_prev_const;
-        memcpy(&hf[2], &c->hf_t, 4);
+        memcpy(&hf[2], &t, 4);
         vkCmdPushConstants(c->cmd, c->layout, VK_SHADER_STAGE_VERTEX_BIT, 84, 12, hf);
     }
     pcf[0] = st->alpha_func; pcf[1] = st->alpha_ref;
@@ -3363,7 +3383,7 @@ void vkr_hf_extra(VkrContext *c, int extra, int replay)
 /* The blend of the next vsh draws with the previous frame (xbox_vsh.vert):
  * vec4 bases of the previous inputs / constants in the upload buffer, and
  * t (0 = off). */
-void vkr_hf_blend(VkrContext *c, uint32_t prev_in, uint32_t prev_const, float t)
+void vkr_hf_blend(VkrContext *c, const float *prev_in, const float (*prev_const)[4], float t)
 {
-    c->hf_prev_in = prev_in; c->hf_prev_const = prev_const; c->hf_t = t;
+    c->hf_prev_in_p = prev_in; c->hf_prev_const_p = prev_const; c->hf_t = t;
 }

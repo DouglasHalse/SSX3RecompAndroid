@@ -81,7 +81,7 @@ matched: depth reprojection with the fitted camera (scene pass).
       address/stride/count, textures, constant block) and log how well
       frame N's draws match N-1's (matched %, per category: 3D world,
       riders, particles, 2D) in a race.
-- [ ] 5. Interpolated frame: render one extra frame at t = 0.5 from the
+- [x] 5. Interpolated frame: render one extra frame at t = 0.5 from the
       matched draw lists (constants lerped; unmatched from frame N; 2D from
       frame N) into its own target; snapshot it next to N-1 and N.
       Verification 3. Steps (item 4 showed the transforms ride in vertex
@@ -93,10 +93,10 @@ matched: depth reprojection with the fitted camera (scene pass).
         incl. offscreen shadow passes) and, after frame N's flip, REPLAY
         them into the main target and publish that image as the extra one;
         it must equal frame N (pixel diff ~0) -- proves replay.
-  - [ ] 5c. During the replay, matched draws (hifps.c key) get the previous
+  - [x] 5c. During the replay, matched draws (hifps.c key) get the previous
         frame's inputs/constants uploaded and blend at t = k/K; unmatched
         draws from N as they are; 2D not blended. Snapshot N-1 / t / N.
-  - [ ] 5d. Stamps: the in-between images at vbl + k/K and frame N one tick
+  - [x] 5d. Stamps: the in-between images at vbl + k/K and frame N one tick
         later (one frame of latency); verification 1-3.
 - [ ] 6. Matrix interpolation done right: lerp breaks rotations (shrink,
       shear); decompose the transform constants (camera view/projection,
@@ -184,3 +184,19 @@ matched: depth reprojection with the fitted camera (scene pass).
   frame: mean |diff| 0.000, max 0 every second; control
   RECOMP_HF_REPLAY_TEST=1 (replay clears only): mean 131-157 -- the replay
   really redraws the frame, identically.
+- 2026-12-12: items 5c + 5d (item 5 done). Two recordings (this frame and
+  the previous); hf_pair() pairs each vsh draw with the previous frame's
+  (key = program, primitive, counts, nin, texture objects; k-th with k-th,
+  hash chains): 99%+ as measured in item 4. The replay at t = k/K hands the
+  pair's previous inputs + constants to vkr_draw_vsh (vkr_hf_blend: copied
+  into the draw's own upload block, so a mid-frame buffer flush cannot
+  orphan them; bases in push constants 84..96) and the shader mixes them.
+  Stamps: in-between images at vbl + k/K, the game frame at vbl + 1 tick
+  (one frame of latency). RECOMP_HF_BLEND=0: replays unblended.
+  Verification at 120: game 60.0 updates/s, presented 119.8/s, audio
+  47992-48000 samples/s, 0 underruns; [HFCHECK] image vs N = 55-75% of the
+  game step N-1 -> N (t = 0.5; image differences are not linear in motion);
+  RECOMP_HF_DUMP=<frame> wrote N-1 / between / N (work\hifps\hf_*.ppm):
+  riders (one in the air, one near) and camera in between, HUD steady, no
+  broken geometry. Not yet judged on a real 120 Hz display (owner's main
+  monitor) -- the test monitor is 60 Hz.

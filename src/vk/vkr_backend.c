@@ -313,44 +313,83 @@ static void record_frame(const uint8_t *px, uint32_t w, uint32_t h)
  * frame is kept and every image between frames is compared with it --
  * once a second [HFCHECK]: mean and max per-channel difference (0 for a
  * pure replay; > 0 once the images are blended with the previous frame). */
-static void hf_check(int slot, int extra)
+static double img_diff(const uint8_t *a, const uint8_t *b, size_t n, int *mx)
 {
-    static uint8_t *keep;
-    static size_t keep_n;
-    static uint32_t kw, kh;
-    static double sum, t0;
-    static unsigned long long cnt;
-    static int mx, nimg;
-    static int on = -1;
-    uint32_t w, h;
-    const uint8_t *full;
-    size_t i, n;
-    if (on < 0) on = getenv("RECOMP_HF_CHECK") != NULL;
-    if (!on || !(full = vkr_frame_pixels_full(s_vk, slot, &w, &h)))
-        return;
-    n = (size_t)w * h * 4;
-    if (!extra) {
-        if (keep_n < n) { free(keep); keep = (uint8_t *)malloc(n); keep_n = keep ? n : 0; }
-        if (keep) { memcpy(keep, full, n); kw = w; kh = h; }
-        return;
-    }
-    if (!keep || w != kw || h != kh)
-        return;
+    double sum = 0;
+    size_t i;
     for (i = 0; i < n; i += 4) {
         int c;
         for (c = 0; c < 3; c++) {
-            int d = (int)full[i + c] - (int)keep[i + c];
+            int d = (int)a[i + c] - (int)b[i + c];
             if (d < 0) d = -d;
             sum += d;
-            if (d > mx) mx = d;
+            if (d > *mx) *mx = d;
         }
     }
-    cnt += (unsigned long long)(n / 4) * 3;
-    nimg++;
+    return n ? sum / (double)(n / 4 * 3) : 0.0;
+}
+
+static void ppm_write(const char *name, const uint8_t *px, uint32_t w, uint32_t h)
+{
+    FILE *f = fopen(name, "wb");
+    uint32_t i;
+    if (!f) return;
+    fprintf(f, "P6\n%u %u\n255\n", w, h);
+    for (i = 0; i < w * h; i++) {
+        uint8_t rgb[3] = { px[i * 4 + 2], px[i * 4 + 1], px[i * 4 + 0] };   /* BGRA */
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+}
+
+static void hf_check(int slot, int extra)
+{
+    static uint8_t *keep[2];                    /* [1] = the newest game frame, [0] the one before */
+    static size_t keep_n;
+    static uint32_t kw, kh;
+    static double step_sum, img_sum, t0;
+    static int step_n, img_n, step_mx, img_mx, frames, dump_at = -2;
+    static int on = -1;
+    uint32_t w, h;
+    const uint8_t *full;
+    size_t n;
+    if (on < 0) on = getenv("RECOMP_HF_CHECK") != NULL;
+    if (dump_at == -2) dump_at = getenv("RECOMP_HF_DUMP") ? atoi(getenv("RECOMP_HF_DUMP")) : -1;
+    if (!on || !(full = vkr_frame_pixels_full(s_vk, slot, &w, &h)))
+        return;
+    n = (size_t)w * h * 4;
+    if (keep_n < n) {
+        free(keep[0]); free(keep[1]);
+        keep[0] = (uint8_t *)calloc(1, n); keep[1] = (uint8_t *)calloc(1, n);
+        keep_n = keep[0] && keep[1] ? n : 0;
+        if (!keep_n) return;
+    }
+    if (!extra) {
+        uint8_t *t = keep[0];
+        keep[0] = keep[1]; keep[1] = t;
+        memcpy(keep[1], full, n);
+        if (w == kw && h == kh) {
+            step_sum += img_diff(keep[1], keep[0], n, &step_mx);   /* game frame step N-1 -> N */
+            step_n++;
+        }
+        kw = w; kh = h;
+        frames++;
+    } else if (w == kw && h == kh) {
+        img_sum += img_diff(full, keep[1], n, &img_mx);              /* image vs frame N */
+        img_n++;
+        if (dump_at >= 0 && frames >= dump_at) {
+            ppm_write("hf_a_prev.ppm", keep[0], w, h);
+            ppm_write("hf_b_between.ppm", full, w, h);
+            ppm_write("hf_c_next.ppm", keep[1], w, h);
+            fprintf(stderr, "[HFCHECK] dumped game frame %d-1, the image between, and %d\n", frames, frames);
+            dump_at = -1;
+        }
+    }
     if (now_ms() - t0 >= 1000.0) {
-        fprintf(stderr, "[HFCHECK] %d images vs their game frame: mean |diff| %.3f, max %d (of 255)\n",
-                nimg, cnt ? sum / (double)cnt : 0.0, mx);
-        sum = 0; cnt = 0; mx = 0; nimg = 0; t0 = now_ms();
+        fprintf(stderr, "[HFCHECK] game step N-1 -> N: mean |diff| %.3f (max %d, %d frames); "
+                        "image vs N: mean %.3f (max %d, %d images)\n",
+                step_n ? step_sum / step_n : 0.0, step_mx, step_n, img_n ? img_sum / img_n : 0.0, img_mx, img_n);
+        step_sum = img_sum = 0; step_n = img_n = step_mx = img_mx = 0; t0 = now_ms();
     }
 }
 
@@ -2067,12 +2106,23 @@ typedef struct {
     uint32_t prim, n, nin, nins, hash, k, flags, argb;
     float depth;
     size_t in, prog, consts, idx;        /* offsets into the arena */
+    uint64_t key;                        /* matching with the previous frame (5c) */
 } HfOp;
-static HfOp   *s_hf_ops;
-static int     s_hf_nops, s_hf_cap;
-static uint8_t *s_hf_arena;
-static size_t  s_hf_used, s_hf_size;
+/* Two recordings: [s_hf_cur] this game frame's, the other the previous
+ * frame's (the draws are blended with it). */
+static HfOp   *s_hf_opsv[2];
+static int     s_hf_nopsv[2], s_hf_capv[2];
+static uint8_t *s_hf_arenav[2];
+static size_t  s_hf_usedv[2], s_hf_sizev[2];
+static int     s_hf_cur;
+#define s_hf_ops   s_hf_opsv[s_hf_cur]
+#define s_hf_nops  s_hf_nopsv[s_hf_cur]
+#define s_hf_cap   s_hf_capv[s_hf_cur]
+#define s_hf_arena s_hf_arenav[s_hf_cur]
+#define s_hf_used  s_hf_usedv[s_hf_cur]
+#define s_hf_size  s_hf_sizev[s_hf_cur]
 static int     s_hf_on = -1, s_hf_k = 1, s_hf_replaying;
+static double  s_hf_vbl;
 
 static int hf_rec_on(void)
 {
@@ -2120,11 +2170,65 @@ static HfOp *hf_op(void)
 static int be_clear(const Nv2aTarget *t, uint32_t flags, uint32_t argb, float depth);
 static int pick_target(const Nv2aTarget *t, int *offscreen);
 
-/* Replay the recorded frame once into the main target (the caller wraps it
- * in vkr_hf_extra and an extra submit). */
-static void hf_replay(void)
+/* Each draw of this frame paired with the previous frame's (the k-th with
+ * a key with the k-th with that key): s_hf_match[i] = its index there, -1
+ * none. */
+static int *s_hf_match;
+static int  s_hf_match_cap;
+
+static void hf_pair(void)
+{
+    enum { HB = 16384 };
+    static int head[HB], *next, *cursor, ncap;
+    int np = s_hf_nopsv[s_hf_cur ^ 1], nc = s_hf_nopsv[s_hf_cur], i;
+    const HfOp *pv = s_hf_opsv[s_hf_cur ^ 1], *cv = s_hf_opsv[s_hf_cur];
+    if (s_hf_match_cap < nc) {
+        free(s_hf_match);
+        s_hf_match = (int *)malloc((size_t)nc * sizeof(int));
+        s_hf_match_cap = s_hf_match ? nc : 0;
+        if (!s_hf_match) return;
+    }
+    if (ncap < np) {
+        free(next);
+        next = (int *)malloc((size_t)np * sizeof(int));
+        ncap = next ? np : 0;
+    }
+    for (i = 0; i < HB; i++) head[i] = -1;
+    (void)cursor;
+    /* chains in reverse so the first occurrence is taken first */
+    for (i = np - 1; i >= 0 && next; i--) {
+        int b;
+        if (pv[i].op != HF_VSH) continue;
+        b = (int)(pv[i].key % HB);
+        next[i] = head[b];
+        head[b] = i;
+    }
+    for (i = 0; i < nc; i++) {
+        int b, j, *link;
+        s_hf_match[i] = -1;
+        if (cv[i].op != HF_VSH || !next) continue;
+        b = (int)(cv[i].key % HB);
+        link = &head[b];
+        for (j = *link; j >= 0; link = &next[j], j = *link)
+            if (pv[j].key == cv[i].key && pv[j].n == cv[i].n && pv[j].nin == cv[i].nin)
+                break;
+        if (j >= 0) {
+            s_hf_match[i] = j;
+            *link = next[j];                    /* used: unlink */
+        }
+    }
+}
+
+/* Replay the recorded frame once into the main target at t (the caller wraps
+ * it in vkr_hf_extra and an extra submit): matched draws blended with the
+ * previous frame's by t (xbox_vsh.vert), the rest as they are. */
+static void hf_replay(float t)
 {
     int i, off;
+    const HfOp *pv = s_hf_opsv[s_hf_cur ^ 1];
+    const uint8_t *pa = s_hf_arenav[s_hf_cur ^ 1];
+    static int blend = -1;
+    if (blend < 0) blend = !(getenv("RECOMP_HF_BLEND") && getenv("RECOMP_HF_BLEND")[0] == '0');
     s_hf_replaying = 1;
     for (i = 0; i < s_hf_nops; i++) {
         HfOp *o = &s_hf_ops[i];
@@ -2140,11 +2244,17 @@ static void hf_replay(void)
             if (test)
                 continue;
         }
-        if (o->op == HF_VSH)
+        if (o->op == HF_VSH) {
+            int j = blend && s_hf_match ? s_hf_match[i] : -1;
+            if (j >= 0)
+                vkr_hf_blend(s_vk, (const float *)(pa + pv[j].in), (const float (*)[4])(pa + pv[j].consts), t);
             vkr_draw_vsh(s_vk, (const float *)(s_hf_arena + o->in), o->n, o->nin,
                          (const uint32_t *)(s_hf_arena + o->prog), o->nins, o->hash,
                          (const float (*)[4])(s_hf_arena + o->consts),
                          (const uint32_t *)(s_hf_arena + o->idx), o->k, &o->st);
+            if (j >= 0)
+                vkr_hf_blend(s_vk, NULL, NULL, 0.0f);
+        }
         else
             vkr_draw(s_vk, (const VkrVertex *)(s_hf_arena + o->in), o->n,
                      (const uint32_t *)(s_hf_arena + o->idx), o->k, &o->st);
@@ -2409,6 +2519,18 @@ static int be_draw_vsh(const Nv2aTarget *t, uint32_t prim, const float *in, uint
             if (o) {
                 o->op = HF_VSH; o->t = *t; o->st = st; o->prim = prim; o->n = n;
                 o->nin = p->nin; o->nins = p->nins; o->hash = p->hash; o->k = k;
+                {
+                    /* the hifps.c key: program, primitive, counts, textures */
+                    const uint8_t *b;
+                    uint64_t h = 1469598103934665603ull;
+                    size_t q;
+                    uint32_t f[5] = { p->hash, prim, n, k, p->nin };
+                    b = (const uint8_t *)f;
+                    for (q = 0; q < sizeof f; q++) { h ^= b[q]; h *= 1099511628211ull; }
+                    b = (const uint8_t *)st.tex;
+                    for (q = 0; q < sizeof st.tex; q++) { h ^= b[q]; h *= 1099511628211ull; }
+                    o->key = h;
+                }
                 o->in = hf_keep(in, (size_t)n * (p->nin ? p->nin : 1) * 16);
                 o->prog = hf_keep(&p->ins[0][0], (size_t)p->nins * 32);
                 o->consts = hf_keep(p->consts, 192 * 16);
@@ -2748,6 +2870,15 @@ static void be_flip(const Nv2aTarget *t)
         xbox_FrameVblankFlush();
         j.vblank_ms = 0.0;
     }
+    {
+        /* High frame rates (5d): the images between the previous game frame
+         * and this one go first, at k/K of a tick; this frame one tick
+         * later -- one frame of latency. */
+        double vbl = j.vblank_ms;
+        if (hf_rec_on() && s_hf_nops && vbl > 0.0)
+            j.vblank_ms = vbl + 1000.0 / 60.0;
+        s_hf_vbl = vbl;
+    }
     s_gl_ord = 0;
     if (s_stats) { s_t[4] += now_ms() - tf; s_n[2]++; }
     if (j.slot < 0)
@@ -2761,19 +2892,21 @@ static void be_flip(const Nv2aTarget *t)
     pthread_cond_signal(&s_job_cond);
     pthread_mutex_unlock(&s_job_lock);
     if (hf_rec_on() && s_hf_nops) {
-        /* The images between this game frame and the next (5b: replays of
-         * this frame; 5c blends them with the previous one). */
+        /* The images between the previous game frame and this one: this
+         * frame replayed with its draws blended with the previous frame's
+         * at t = k/K (5c). */
         int k;
+        hf_pair();
         for (k = 1; k < s_hf_k; k++) {
             FlipJob x = j;
-            hf_replay();
+            hf_replay((float)k / (float)s_hf_k);
             vkr_hf_extra(s_vk, 1, 1);
             x.slot = vkr_flip_submit(s_vk);
             vkr_hf_extra(s_vk, 0, 1);
             if (x.slot < 0)
                 break;
             x.extra = 1;
-            x.vblank_ms = j.vblank_ms > 0.0 ? j.vblank_ms + (1000.0 / 60.0) * k / s_hf_k : 0.0;
+            x.vblank_ms = s_hf_vbl > 0.0 ? s_hf_vbl + (1000.0 / 60.0) * k / s_hf_k : 0.0;
             pthread_mutex_lock(&s_job_lock);
             while (s_job_n >= 4) {               /* the queue holds 4: wait for the flip thread */
                 pthread_mutex_unlock(&s_job_lock);
@@ -2786,6 +2919,7 @@ static void be_flip(const Nv2aTarget *t)
             pthread_mutex_unlock(&s_job_lock);
         }
     }
+    s_hf_cur ^= 1;                              /* this frame becomes "the previous" */
     s_hf_nops = 0;
     s_hf_used = 0;
     s_dirty = 0;
