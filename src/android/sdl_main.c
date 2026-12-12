@@ -290,6 +290,13 @@ int main(int argc, char **argv)
     setenv_def("RECOMP_FB_WINDOW", "1");
     setenv_def("RECOMP_HUD_EDGES", "1");
     setenv_def("RECOMP_HDTEX", "hd-textures");
+    /* Four device buffers emptied 3,459 times in 190 s at the title screen on
+     * an S24; 85 ms of queue never did. The depth is a time because the HAL,
+     * not the port, decides how big a buffer is. The servo holds the queue
+     * where the marks put it instead of letting it creep into the low mark:
+     * it corrects about 200 ppm between the emulated clock and the device's. */
+    setenv_def("RECOMP_AUDIO_QUEUE_MS", "85");
+    setenv_def("RECOMP_AUDIO_RESAMPLE", "1");
 
     fprintf(stderr, "[ANDROID] root=%s\n", root);
     {
