@@ -16,7 +16,7 @@ PLATFORM=${PLATFORM:-C:/Android/sdk/platforms/android-34/android.jar}
 ABI=${ABI:-arm64-v8a}
 SDL_LIB=${SDL_LIB:-C:/Android/sdl-prefix-16k/lib/libSDL2.so}   # 16 KB pages: docs/android/PAGES.md
 OUT=${OUT:-build/android}
-APK_NAME=${APK_NAME:-ssx3-debug.apk}
+APK_NAME=${APK_NAME:-}
 PKG=com.douglashalse.ssx3
 
 # What this APK is built from, stamped into it so the launcher can say so and
@@ -33,6 +33,11 @@ TOOLKIT_COMMIT=${TOOLKIT_COMMIT:-$( (cd "$TOOLKIT_DIR" 2>/dev/null && git rev-pa
 BUILD_DATE=${BUILD_DATE:-$(date +%Y-%m-%d)}
 VERSION_CODE=${VERSION_CODE:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 RELEASE=${RELEASE:-0}
+# Release and dev builds must not share a path: a release was once published
+# from a copy of the build directory while this script had signed a different
+# file, and the asset that reached the tester was unsigned. A release also has
+# no business being called "debug" in the name a user downloads.
+[ -n "${APK_NAME:-}" ] || { if [ "$RELEASE" = "1" ]; then APK_NAME=ssx3-release.apk; else APK_NAME=ssx3-debug.apk; fi; }
 if [ -n "${VERSION_NAME:-}" ]; then
     VERSION_NAME=${VERSION_NAME#v}
 elif [ -n "${VERSION_BASE:-}" ]; then
@@ -151,11 +156,15 @@ if [ ! -f "$KS" ]; then
         -dname "CN=SSX 3 Android port, O=local"
     echo "   created $KS"
 fi
-"$BT/zipalign.exe" -f 4 "$OUT/base.apk" "$OUT/aligned.apk"
+"$BT/zipalign.exe" -f 4 "$OUT/base.apk" "$OUT/aligned-unsigned.apk"
 "$BT/apksigner.bat" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
     --v1-signing-enabled false --v2-signing-enabled true \
-    --out "$OUT/$APK_NAME" "$OUT/aligned.apk"
-"$BT/apksigner.bat" verify --print-certs "$OUT/$APK_NAME" | head -3
+    --out "$OUT/$APK_NAME" "$OUT/aligned-unsigned.apk"
+rm -f "$OUT/aligned-unsigned.apk"
+"$BT/apksigner.bat" verify --print-certs "$OUT/$APK_NAME" | head -3 || {
+    echo "!! $OUT/$APK_NAME does not verify -- do not publish it" >&2
+    exit 1
+}
 
 ls -la "$OUT/$APK_NAME"
 echo
