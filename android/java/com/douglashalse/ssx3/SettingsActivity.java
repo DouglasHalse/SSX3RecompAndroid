@@ -108,6 +108,19 @@ public class SettingsActivity extends Activity {
         if (focused) hideSystemBars();
     }
 
+    /* The LAST RUN head is one ellipsised line; the renderer's path string now
+     * carries three choices, so the screen gets compact words and the full
+     * string stays in vkr_report.txt. */
+    private static String shortPath(String p) {
+        return p.replace(", ", " · ")
+                .replace("render pass path", "render pass")
+                .replace("dynamic rendering", "dyn render")
+                .replace("push descriptors", "push")
+                .replace("descriptor sets", "sets")
+                .replace("baked state", "baked")
+                .replace("dynamic state", "dyn state");
+    }
+
     private void readReport() {
         File f = new File(root, "vkr_report.txt");
 
@@ -121,7 +134,7 @@ public class SettingsActivity extends Activity {
                 if (eq <= 0) continue;
                 String k = line.substring(0, eq).trim();
                 String v = line.substring(eq + 1).trim();
-                if (k.equals("path")) reportPath = v;
+                if (k.equals("path")) reportPath = shortPath(v);
                 else if (k.equals("vulkan")) reportVer = v;
                 else if (k.equals("device")) reportDev = v;
                 else if (k.equals("why")) reportWhy = v;
@@ -315,14 +328,16 @@ public class SettingsActivity extends Activity {
                 return "NOT YET RUN";
             if (reportPath.equals("refused"))
                 return "REFUSED · NO " + (reportWhy == null ? "DRIVER" : reportWhy.toUpperCase());
-            return "VULKAN " + (reportVer == null ? "?" : reportVer) + " · "
-                    + reportPath.toUpperCase();
+            /* The path, not the version: three choices do not fit beside "VK 1.x",
+             * and the tail carries that. */
+            return reportPath.toUpperCase();
         }
 
         private String reportTail() {
             if (reportPath == null)
                 return "PRESS PLAY ONCE";
-            return reportDev == null ? "" : reportDev.toUpperCase();
+            String d = reportDev == null ? "?" : reportDev.toUpperCase();
+            return reportVer == null ? d : d + " · VK " + reportVer;
         }
 
         private int reportColour() {

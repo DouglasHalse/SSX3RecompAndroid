@@ -26,7 +26,7 @@ function(vkr_shader stage)
     set(hdr "${VKR_GEN}/${name}_spv.h")
     add_custom_command(
         OUTPUT "${hdr}"
-        COMMAND ${GLSLC} --target-env=vulkan1.3 -O -o "${spv}" "${src}"
+        COMMAND ${GLSLC} --target-env=vulkan1.1 -O -o "${spv}" "${src}"
         COMMAND ${CMAKE_COMMAND} -DIN=${spv} -DOUT=${hdr} -DNAME=${name}_spv
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spv.cmake"
         DEPENDS "${src}" "${CMAKE_CURRENT_SOURCE_DIR}/embed_spv.cmake"
@@ -46,7 +46,7 @@ function(vkr_shader_variant stage base name def)
     endforeach()
     add_custom_command(
         OUTPUT "${hdr}"
-        COMMAND ${GLSLC} --target-env=vulkan1.3 -O ${defs} -o "${spv}" "${src}"
+        COMMAND ${GLSLC} --target-env=vulkan1.1 -O ${defs} -o "${spv}" "${src}"
         COMMAND ${CMAKE_COMMAND} -DIN=${spv} -DOUT=${hdr} -DNAME=${name}_spv
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spv.cmake"
         DEPENDS "${src}" "${CMAKE_CURRENT_SOURCE_DIR}/embed_spv.cmake"

@@ -106,7 +106,9 @@ unsigned g_vkr_tex_made;
 
 #define VKR_FRAMES 2                    /* frames in flight */
 #define VKR_SPEC_WORDS 39               /* xbox.frag SPEC + S0..S37 */
+#define VKR_PIPE_WORDS 9                /* key words before the specialization */
 #define VKR_PIPE_INDEX 8192
+#define VKR_DSET_MAX 8192               /* texture tuples cached per frame */
 
 struct VkrTex {
     uint64_t key;
@@ -118,6 +120,16 @@ struct VkrTex {
     VkDeviceMemory mem;
     VkImageView view;
 };
+
+/* One cached descriptor set: the four textures and their samplers. The
+ * uniform buffer rides in as a dynamic offset, so a set stays the same draw
+ * after draw until a texture it names is freed. */
+typedef struct {
+    uint64_t key;                   /* hash of the tuple; 0 = empty slot */
+    VkDescriptorSet set;
+    VkImageView view[4];
+    VkSampler samp[4];
+} DscEnt;
 
 /* What one frame in flight owns: recorded while the previous one renders. */
 typedef struct {
@@ -140,6 +152,14 @@ typedef struct {
     int qreset;
     uint32_t npass;                 /* render passes begun in the frame */
     struct VkrProfDraw *meta;
+    /* Ordinary descriptor sets, where push descriptors are not available: one
+     * pool, one cache per frame in flight, so a set is only rewritten after
+     * this slot's frame has completed. */
+    VkDescriptorPool dpool;
+    VkDescriptorSet crt_set, sc_set;    /* the two full-screen passes */
+    DscEnt *dent;
+    uint32_t dent_cap, dent_n;
+    uint32_t dgen;                  /* tex_gen the pool was filled under */
 } VkrFrame;
 
 /* What a profiled draw was (RECOMP_VKR_GPUPROF). */
@@ -189,7 +209,7 @@ struct VkrContext {
      * specialized one is compiled by the worker (pipe_worker) while draws
      * use the interpreting one; pipe stays VK_NULL_HANDLE until then. */
     struct PipeEntry {
-        uint32_t key[8 + VKR_SPEC_WORDS];
+        uint32_t key[VKR_PIPE_WORDS + VKR_SPEC_WORDS];
         VkPipeline pipe;                /* render thread */
         VkPipeline built;               /* the worker's result, under pj_lock */
         struct PipeEntry *next_job;
@@ -271,6 +291,11 @@ struct VkrContext {
     VkFormat depth_fmt;             /* D32_SFLOAT_S8_UINT (or D24S8; D32 = no stencil) */
     /* No dynamic rendering and no synchronization2: the render pass path. */
     int legacy;
+    /* The two axes that are independent of the pass path: a Vulkan 1.3 device
+     * can still lack push descriptors. Both fall back rather than refuse. */
+    int push_desc;                  /* push descriptors: 1.4 core or KHR */
+    int eds;                        /* extended dynamic state: 1.3 or EXT */
+    int eds_ext;                    /* ...through the extension (name + feature) */
     char apiver[16];   /* what the settings screen shows the driver gave */
     char devname[256];
     char driverv[32];
@@ -795,6 +820,10 @@ static int make_layout(VkrContext *c)
         /* the upload buffer, for the GPU vertex program (xbox_vsh.vert) */
         {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL},
     };
+    /* Without push descriptors the set is written once and the per-draw uniform
+     * offset arrives as a dynamic offset (push has no parameter for one). */
+    if (!c->push_desc)
+        b[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     VkPushConstantRange pcr[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 64},
                                   {VK_SHADER_STAGE_FRAGMENT_BIT, 64, 20}};
@@ -818,7 +847,7 @@ static int make_layout(VkrContext *c)
         c->fs_tags[1] = shader(c, xbox_frag_wdepth_tags_spv, xbox_frag_wdepth_tags_spv_len);
         if (!c->fs_tags[0] || !c->fs_tags[1]) c->dual_src = 0;
     }
-    di.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+    di.flags = c->push_desc ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT : 0;
     di.bindingCount = 3; di.pBindings = b;
     CK(vkCreateDescriptorSetLayout(c->dev, &di, NULL, &c->dsl));
     li.setLayoutCount = 1; li.pSetLayouts = &c->dsl;
@@ -881,7 +910,7 @@ static int make_crt(VkrContext *c)
     c->crt_vs = shader(c, crt_vert_spv, crt_vert_spv_len);
     c->crt_fs = shader(c, crt_frag_spv, crt_frag_spv_len);
     if (!c->crt_vs || !c->crt_fs) { fprintf(stderr, "[VKR] CRT shader module failed\n"); return 0; }
-    di.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+    di.flags = c->push_desc ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT : 0;
     di.bindingCount = 1; di.pBindings = &b;
     CK(vkCreateDescriptorSetLayout(c->dev, &di, NULL, &c->crt_dsl));
     li.setLayoutCount = 1; li.pSetLayouts = &c->crt_dsl;
@@ -905,8 +934,11 @@ static int make_crt(VkrContext *c)
     ri.colorAttachmentCount = 1; ri.pColorAttachmentFormats = &cf;
     pi.subpass = 0;
     pi.renderPass = pipeline_pass(c, cf, VK_FORMAT_UNDEFINED, ms.rasterizationSamples);
-    if (c->legacy ? !pi.renderPass : 0)
+    if (c->legacy ? !pi.renderPass : 0) {
+        fprintf(stderr, "[VKR] pipeline skipped: no render pass for format %u depth %u\n",
+                (unsigned)cf, (unsigned)c->depth_fmt);
         return 0;
+    }
     if (!c->legacy)
         pi.pNext = &ri;
     pi.stageCount = 2; pi.pStages = stg;
@@ -1005,7 +1037,7 @@ static int make_scene(VkrContext *c)
     CK(vkCreateSampler(c->dev, &si, NULL, &c->sc_near));
     si.magFilter = si.minFilter = VK_FILTER_LINEAR;
     CK(vkCreateSampler(c->dev, &si, NULL, &c->sc_lin));
-    di.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+    di.flags = c->push_desc ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT : 0;
     di.bindingCount = 3; di.pBindings = b;
     CK(vkCreateDescriptorSetLayout(c->dev, &di, NULL, &c->sc_dsl));
     li.setLayoutCount = 1; li.pSetLayouts = &c->sc_dsl;
@@ -1022,8 +1054,11 @@ static int make_scene(VkrContext *c)
     ri.colorAttachmentCount = 1; ri.pColorAttachmentFormats = &cf;
     pi.subpass = 0;
     pi.renderPass = pipeline_pass(c, cf, VK_FORMAT_UNDEFINED, ms.rasterizationSamples);
-    if (c->legacy ? !pi.renderPass : 0)
+    if (c->legacy ? !pi.renderPass : 0) {
+        fprintf(stderr, "[VKR] pipeline skipped: no render pass for format %u depth %u\n",
+                (unsigned)cf, (unsigned)c->depth_fmt);
         return 0;
+    }
     if (!c->legacy)
         pi.pNext = &ri;
     pi.stageCount = 2; pi.pStages = stg;
@@ -1076,9 +1111,31 @@ static void spec_words(const VkrContext *c, const VkrDrawState *st, uint32_t *w)
 static uint32_t pipe_hash(const uint32_t *key)
 {
     uint32_t h = 2166136261u, i;
-    for (i = 0; i < 8 + VKR_SPEC_WORDS; i++)
+    for (i = 0; i < VKR_PIPE_WORDS + VKR_SPEC_WORDS; i++)
         h = (h ^ key[i]) * 16777619u;
     return h;
+}
+
+static VkStencilOp stencil_op(uint32_t gl);
+
+/* The depth/stencil word of the pipeline key, for drivers without
+ * VK_EXT_extended_dynamic_state: the state a draw would otherwise set with a
+ * command, canonicalized where it cannot matter (no depth test, no stencil
+ * test) so the variant space is what the game actually uses. */
+static uint32_t ds_key_word(const VkrDrawState *st, int has_stencil)
+{
+    uint32_t cmp = st->depth_test && st->depth_func >= 0x200 && st->depth_func <= 0x207
+                 ? st->depth_func - 0x200 : (uint32_t)VK_COMPARE_OP_LESS_OR_EQUAL;
+    int son = has_stencil && st->stencil_test;
+    uint32_t scmp = son && st->stencil_func >= 0x200 && st->stencil_func <= 0x207
+                  ? st->stencil_func - 0x200 : (uint32_t)VK_COMPARE_OP_ALWAYS;
+
+    return (uint32_t)(st->depth_test != 0)
+         | (uint32_t)(st->depth_write != 0) << 1
+         | cmp << 2 | (uint32_t)son << 5 | scmp << 6
+         | (son ? (uint32_t)stencil_op(st->stencil_fail) : 0u) << 9
+         | (son ? (uint32_t)stencil_op(st->stencil_zpass) : 0u) << 12
+         | (son ? (uint32_t)stencil_op(st->stencil_zfail) : 0u) << 15;
 }
 
 /* The pipeline for a key (get_pipeline). */
@@ -1100,12 +1157,11 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     VkPipelineColorBlendAttachmentState cba = {0};
     VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                            VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
-                            VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
-                            VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP,
-                            VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-                            VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+    /* Depth and stencil enable/compare/op arrive with Vulkan 1.3 or
+     * VK_EXT_extended_dynamic_state; viewport, scissor, blend constants and the
+     * stencil masks/reference are core 1.0 and stay dynamic on every path. */
+    VkDynamicState dyn[11];
+    uint32_t ndyn = 0;
     VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     VkFormat cf = VK_FORMAT_B8G8R8A8_UNORM;
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
@@ -1123,7 +1179,7 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
         sme[i].size = 4;
     }
     spi.mapEntryCount = VKR_SPEC_WORDS; spi.pMapEntries = sme;
-    spi.dataSize = VKR_SPEC_WORDS * sizeof key[0]; spi.pData = key + 8;
+    spi.dataSize = VKR_SPEC_WORDS * sizeof key[0]; spi.pData = key + VKR_PIPE_WORDS;
     stg[1].pSpecializationInfo = &spi;
     for (i = 0; i < 8; i++) {
         at[i].location = (uint32_t)i; at[i].binding = 0;
@@ -1143,6 +1199,21 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     rs.lineWidth = c->wide_lines ? (c->scale < c->max_line ? c->scale : c->max_line) : 1.0f;
     ms.rasterizationSamples = (VkSampleCountFlagBits)(key[7] >> 8 ? key[7] >> 8 : 1);  /* MSAA (get_pipeline) */
     ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    if (!c->eds) {
+        /* the state the draw would set per command, from the key */
+        uint32_t s = key[VKR_PIPE_WORDS - 1];
+
+        ds.depthTestEnable = (s & 1u) ? VK_TRUE : VK_FALSE;
+        ds.depthWriteEnable = (s & 2u) ? VK_TRUE : VK_FALSE;
+        ds.depthCompareOp = (VkCompareOp)((s >> 2) & 7u);
+        ds.stencilTestEnable = (s & 32u) ? VK_TRUE : VK_FALSE;
+        ds.front.compareOp = ds.back.compareOp = (VkCompareOp)((s >> 6) & 7u);
+        ds.front.failOp = ds.back.failOp = (VkStencilOp)((s >> 9) & 7u);
+        ds.front.passOp = ds.back.passOp = (VkStencilOp)((s >> 12) & 7u);
+        ds.front.depthFailOp = ds.back.depthFailOp = (VkStencilOp)((s >> 15) & 7u);
+        ds.front.compareMask = ds.back.compareMask = 0xFFu;
+        ds.front.writeMask = ds.back.writeMask = 0xFFu;
+    }
     cba.colorWriteMask = write_mask & 0xF;
     if (key[7] & 16u) {
         /* rider tags: colour blends with the real alpha (second source),
@@ -1169,7 +1240,20 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
         cba.colorBlendOp = cba.alphaBlendOp = blend_op(key[3]);
     }
     cb.attachmentCount = 1; cb.pAttachments = &cba;
-    dy.dynamicStateCount = (uint32_t)(sizeof dyn / sizeof dyn[0]); dy.pDynamicStates = dyn;
+    dyn[ndyn++] = VK_DYNAMIC_STATE_VIEWPORT;
+    dyn[ndyn++] = VK_DYNAMIC_STATE_SCISSOR;
+    if (c->eds) {
+        dyn[ndyn++] = VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_DEPTH_COMPARE_OP;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_STENCIL_OP;
+    }
+    dyn[ndyn++] = VK_DYNAMIC_STATE_BLEND_CONSTANTS;
+    dyn[ndyn++] = VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK;
+    dyn[ndyn++] = VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
+    dyn[ndyn++] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
+    dy.dynamicStateCount = ndyn; dy.pDynamicStates = dyn;
     ri.colorAttachmentCount = 1; ri.pColorAttachmentFormats = &cf;
     ri.depthAttachmentFormat = c->depth_fmt;
     if (c->has_stencil)
@@ -1177,8 +1261,11 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     pi.subpass = 0;
     pi.renderPass = pipeline_pass(c, cf, c->depth_fmt,
                                   (VkSampleCountFlagBits)(key[7] >> 8 ? key[7] >> 8 : 1));
-    if (c->legacy ? !pi.renderPass : 0)
+    if (c->legacy ? !pi.renderPass : 0) {
+        fprintf(stderr, "[VKR] pipeline skipped: no render pass for format %u depth %u\n",
+                (unsigned)cf, (unsigned)c->depth_fmt);
         return 0;
+    }
     if (!c->legacy)
         pi.pNext = &ri;
     pi.stageCount = 2; pi.pStages = stg;
@@ -1187,14 +1274,54 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = c->layout;
     {
         double t0 = vkr_now_ms();
-        if (pcache_graphics(c, &pi, &pipe) != VK_SUCCESS) {
-            fprintf(stderr, "[VKR] pipeline creation failed\n");
-            return VK_NULL_HANDLE;
+        VkResult pr = pcache_graphics(c, &pi, &pipe);
+        if (pr != VK_SUCCESS) {
+            /* A driver that refuses a pipeline leaves a black screen and one
+             * line saying so. Retry with the state a strict driver is most
+             * likely to be refusing dropped, in the order that loses the least:
+             * a draw without stencil still draws, a draw without depth draws in
+             * the wrong order, and a draw with no colour mask draws nothing.
+             * Every recovery and every final refusal is logged with the result
+             * code, because a driver says nothing else. */
+            static const char *const dropped[] = {"stencil", "depth", "colour mask"};
+            VkResult first = pr;
+            VkPipelineDepthStencilStateCreateInfo d0 = ds;
+            VkPipelineColorBlendAttachmentState c0 = cba;
+            int a;
+
+            for (a = 0; a < 3 && pr != VK_SUCCESS; a++) {
+                if (a == 0)
+                    ds.stencilTestEnable = VK_FALSE;
+                else if (a == 1) {
+                    ds.depthTestEnable = VK_FALSE;
+                    ds.depthWriteEnable = VK_FALSE;
+                } else
+                    cba.colorWriteMask = 0xF;
+                pr = pcache_graphics(c, &pi, &pipe);
+                if (pr == VK_SUCCESS)
+                    fprintf(stderr, "[VKR] pipeline needed %s dropped (as asked: VkResult %d,"
+                            " blend %u topo %u mask %X samples %u ds %u/%u/%u st %u)\n",
+                            dropped[a], (int)first, key[0], key[6], key[4],
+                            (unsigned)ms.rasterizationSamples,
+                            (unsigned)d0.depthTestEnable, (unsigned)d0.depthWriteEnable,
+                            (unsigned)d0.depthCompareOp, (unsigned)d0.stencilTestEnable);
+            }
+            if (pr != VK_SUCCESS) {
+                fprintf(stderr, "[VKR] pipeline creation failed: VkResult %d"
+                        " (blend %u topo %u mask %X samples %u leg %d ds %u/%u/%u st %u"
+                        " pass %p layout %p)\n", (int)first,
+                        key[0], key[6], key[4], (unsigned)ms.rasterizationSamples, c->legacy,
+                        (unsigned)d0.depthTestEnable, (unsigned)d0.depthWriteEnable,
+                        (unsigned)d0.depthCompareOp, (unsigned)d0.stencilTestEnable,
+                        (void *)pi.renderPass, (void *)pi.layout);
+                (void)c0;
+                return VK_NULL_HANDLE;
+            }
         }
         fprintf(stderr, "[VKR] pipeline: %.1f ms (blend %u %u/%u eq %u mask %X vsh %u topo %u wdepth %u"
                 " rc %u stages %u)\n", vkr_now_ms() - t0,
                 key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
-                key[8], key[8 + 35] & 255u);
+                key[VKR_PIPE_WORDS], key[VKR_PIPE_WORDS + 35] & 255u);
     }
     return pipe;
 }
@@ -1251,7 +1378,7 @@ static struct PipeEntry *pipe_entry(VkrContext *c, const uint32_t *key)
     if (!(e = (struct PipeEntry *)calloc(1, sizeof *e)))
         return NULL;
     memcpy(e->key, key, sizeof e->key);
-    if (!key[8] || c->spec_sync) {
+    if (!key[VKR_PIPE_WORDS] || c->spec_sync) {
         e->pipe = create_pipeline(c, key);
     } else {
         if (!c->pj_started) {
@@ -1287,7 +1414,7 @@ add:
  * failed) the interpreting one. */
 static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vsh)
 {
-    uint32_t key[8 + VKR_SPEC_WORDS];
+    uint32_t key[VKR_PIPE_WORDS + VKR_SPEC_WORDS];
     struct PipeEntry *e;
     VkPipeline p;
 
@@ -1304,7 +1431,9 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
         if (st->depth_test && st->depth_write)
             key[7] |= 32u;
     }
-    spec_words(c, st, key + 8);
+    /* depth/stencil is a key word only where it has to be baked */
+    key[VKR_PIPE_WORDS - 1] = c->eds ? 0 : ds_key_word(st, c->has_stencil);
+    spec_words(c, st, key + VKR_PIPE_WORDS);
     if (!(e = pipe_entry(c, key)))
         return VK_NULL_HANDLE;
     if (e->pending) {
@@ -1315,9 +1444,9 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
         }
         pthread_mutex_unlock(&c->pj_lock);
     }
-    if ((p = e->pipe) || !key[8])
+    if ((p = e->pipe) || !key[VKR_PIPE_WORDS])
         return p;
-    memset(key + 8, 0, VKR_SPEC_WORDS * sizeof key[0]);
+    memset(key + VKR_PIPE_WORDS, 0, VKR_SPEC_WORDS * sizeof key[0]);
     e = pipe_entry(c, key);
     return e ? e->pipe : VK_NULL_HANDLE;
 }
@@ -1369,6 +1498,131 @@ static void *vkr_devfn(VkDevice d, const char *name, const char *alt)
     return fn;
 }
 
+/* --------------------------------------------------------- descriptor sets
+ * What one push command does, for drivers that have no push descriptors: a set
+ * per texture tuple, written once, bound with the draw's uniform offset as a
+ * dynamic offset. One pool and one cache per frame in flight, so a set is only
+ * rewritten after that slot's frame has completed. */
+
+static void dset_clear(VkrFrame *fr)
+{
+    if (fr->dent)
+        memset(fr->dent, 0, (size_t)fr->dent_cap * sizeof *fr->dent);
+    fr->dent_n = 0;
+}
+
+static uint64_t dset_hash(const VkDescriptorImageInfo *di)
+{
+    uint64_t h = 1469598103934665603ull;
+    int k;
+
+    for (k = 0; k < 4; k++) {
+        h = (h ^ (uint64_t)(uintptr_t)di[k].imageView) * 1099511628211ull;
+        h = (h ^ (uint64_t)(uintptr_t)di[k].sampler) * 1099511628211ull;
+    }
+    return h ? h : 1;
+}
+
+static VkDescriptorSet dset_get(VkrContext *c, const VkDescriptorImageInfo *di,
+                                const VkDescriptorBufferInfo *bi, const VkDescriptorBufferInfo *sb)
+{
+    VkrFrame *fr = &c->fr[c->cur];
+    VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    VkDescriptorBufferInfo b0 = *bi;
+    VkWriteDescriptorSet w[3];
+    VkDescriptorSet s;
+    uint64_t h = dset_hash(di);
+    uint32_t slot = (uint32_t)h & (fr->dent_cap - 1), k;
+
+    for (; fr->dent[slot].key; slot = (slot + 1) & (fr->dent_cap - 1))
+        if (fr->dent[slot].key == h && fr->dent[slot].view[0] == di[0].imageView
+            && fr->dent[slot].view[1] == di[1].imageView
+            && fr->dent[slot].view[2] == di[2].imageView
+            && fr->dent[slot].view[3] == di[3].imageView
+            && fr->dent[slot].samp[0] == di[0].sampler
+            && fr->dent[slot].samp[1] == di[1].sampler
+            && fr->dent[slot].samp[2] == di[2].sampler
+            && fr->dent[slot].samp[3] == di[3].sampler)
+            return fr->dent[slot].set;
+
+    ai.descriptorPool = fr->dpool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &c->dsl;
+    if (vkAllocateDescriptorSets(c->dev, &ai, &s) != VK_SUCCESS) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "[VKR] descriptor pool exhausted\n");
+        return VK_NULL_HANDLE;
+    }
+    b0.offset = 0;                  /* the draw's offset rides as a dynamic offset */
+    memset(w, 0, sizeof w);
+    w[0].sType = w[1].sType = w[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    w[0].dstSet = w[1].dstSet = w[2].dstSet = s;
+    w[0].dstBinding = 0; w[0].descriptorCount = 4;
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[0].pImageInfo = di;
+    w[1].dstBinding = 4; w[1].descriptorCount = 1;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; w[1].pBufferInfo = &b0;
+    w[2].dstBinding = 5; w[2].descriptorCount = 1;
+    w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[2].pBufferInfo = sb;
+    vkUpdateDescriptorSets(c->dev, 3, w, 0, NULL);
+
+    if (fr->dent_n * 2 < fr->dent_cap) {
+        for (slot = (uint32_t)h & (fr->dent_cap - 1); fr->dent[slot].key;
+             slot = (slot + 1) & (fr->dent_cap - 1))
+            ;
+        fr->dent[slot].key = h;
+        fr->dent[slot].set = s;
+        for (k = 0; k < 4; k++) {
+            fr->dent[slot].view[k] = di[k].imageView;
+            fr->dent[slot].samp[k] = di[k].sampler;
+        }
+        fr->dent_n++;
+    }
+    return s;
+}
+
+/* The two full-screen passes: one set each, allocated on first use in a slot
+ * and dropped when that slot's pool is reset. */
+static VkDescriptorSet dset_aux(VkrContext *c, VkDescriptorSetLayout lay, VkDescriptorSet *dst)
+{
+    VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+
+    if (*dst)
+        return *dst;
+    ai.descriptorPool = c->fr[c->cur].dpool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &lay;
+    if (vkAllocateDescriptorSets(c->dev, &ai, dst) != VK_SUCCESS) {
+        *dst = VK_NULL_HANDLE;
+        return VK_NULL_HANDLE;
+    }
+    return *dst;
+}
+
+static int make_pools(VkrContext *c)
+{
+    VkDescriptorPoolSize ps[4] = {
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4u * VKR_DSET_MAX + 16u},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VKR_DSET_MAX},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VKR_DSET_MAX},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8u},        /* the scene pass */
+    };
+    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    int f;
+
+    pi.maxSets = VKR_DSET_MAX + 8;
+    pi.poolSizeCount = 4; pi.pPoolSizes = ps;
+    for (f = 0; f < VKR_FRAMES; f++) {
+        if (vkCreateDescriptorPool(c->dev, &pi, NULL, &c->fr[f].dpool) != VK_SUCCESS)
+            return 0;
+        c->fr[f].dent = (DscEnt *)calloc(VKR_DSET_MAX, sizeof *c->fr[f].dent);
+        if (!c->fr[f].dent)
+            return 0;
+        c->fr[f].dent_cap = VKR_DSET_MAX;
+    }
+    return 1;
+}
+
 VkrContext *vkr_create(void)
 {
     VkrContext *c = (VkrContext *)calloc(1, sizeof *c);
@@ -1380,10 +1634,9 @@ VkrContext *vkr_create(void)
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    static const char *s_both_ext[3];   /* push descriptors + the 1.1 dynamic state */
-#ifdef SSX3_VK_PUSH_DESC_EXT
-    static const char *s_push_ext[] = { "VK_KHR_push_descriptor" };
-#else
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT feds =
+        {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+#ifndef SSX3_VK_PUSH_DESC_EXT
     VkPhysicalDeviceVulkan14Features f14 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
 #endif
     VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
@@ -1391,9 +1644,10 @@ VkrContext *vkr_create(void)
     VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     void *map;
-    int f;
+    int f, push_core;
     uint32_t dev_api;
-    const char *push_ext = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+    const char *dev_exts[2];
+    uint32_t ndev_exts = 0;
 
     if (!c) return NULL;
     c->bc7 = -1;
@@ -1435,37 +1689,48 @@ VkrContext *vkr_create(void)
             {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         VkPhysicalDeviceFeatures2 fq = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
         const char *e = getenv("RECOMP_VK_LEGACY");
+        const char *ea = getenv("RECOMP_VK_API");
 
         vkGetPhysicalDeviceProperties(c->phys, &p);
         dev_api = p.apiVersion;
+        {
+            /* RECOMP_VK_API=1.1 makes the port believe the device is older, so
+             * a legacy path can be exercised on hardware that has the
+             * extensions: every gate below reads dev_api, and the device is
+             * created at the same version, so the driver behaves as claimed. */
+            const char *a = ea;
+            if (a && a[0] == '1' && a[1] == '.' && a[2] >= '0' && a[2] <= '4') {
+                uint32_t want = VK_MAKE_API_VERSION(0, 1, (uint32_t)(a[2] - '0'), 0);
+                if (want < dev_api)
+                    dev_api = want;
+            }
+        }
         fq.pNext = &have;
         vkGetPhysicalDeviceFeatures2(c->phys, &fq);
-        c->legacy = !(p.apiVersion >= VK_API_VERSION_1_3
+        c->legacy = !(dev_api >= VK_API_VERSION_1_3
                       && have.dynamicRendering && have.synchronization2);
         if (e && *e)
             c->legacy = *e != '0';
         /* NVIDIA packs the driver version 10.8.8.6 bits, others like Vulkan */
         if (p.vendorID == 0x10DE)
             fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u)%s%s\n", p.deviceName,
-                    VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion),
+                    VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
                     p.driverVersion >> 22, (p.driverVersion >> 14) & 0xFF,
                     c->legacy ? ", render pass path" : ", dynamic rendering",
-                    (e && *e) ? " (RECOMP_VK_LEGACY)" : "");
+                    (e && *e) ? " (RECOMP_VK_LEGACY)" : (ea && *ea ? " (RECOMP_VK_API)" : ""));
         else
             fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u.%u, vendor %04X)%s%s\n",
-                    p.deviceName, VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion),
+                    p.deviceName, VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
                     VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
                     VK_VERSION_PATCH(p.driverVersion), p.vendorID,
                     c->legacy ? ", render pass path" : ", dynamic rendering",
-                    (e && *e) ? " (RECOMP_VK_LEGACY)" : "");
-        snprintf(c->apiver, sizeof c->apiver, "%u.%u", VK_VERSION_MAJOR(p.apiVersion),
+                    (e && *e) ? " (RECOMP_VK_LEGACY)" : (ea && *ea ? " (RECOMP_VK_API)" : ""));
+        snprintf(c->apiver, sizeof c->apiver, "%u.%u", VK_VERSION_MAJOR(dev_api),
                  VK_VERSION_MINOR(p.apiVersion));
         snprintf(c->devname, sizeof c->devname, "%s", p.deviceName);
         snprintf(c->driverv, sizeof c->driverv, "%u.%u.%u",
                  VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
                  VK_VERSION_PATCH(p.driverVersion));
-        report_write(c->legacy ? "render pass path" : "dynamic rendering",
-                     c->apiver, c->devname, NULL);
     }
     vkGetPhysicalDeviceMemoryProperties(c->phys, &c->mem);
     vkGetPhysicalDeviceQueueFamilyProperties(c->phys, &nq, NULL);
@@ -1526,83 +1791,95 @@ VkrContext *vkr_create(void)
             c->bc7 = 0;
         di.pEnabledFeatures = &en;
     }
-    if (!c->legacy) {
-        f13.dynamicRendering = VK_TRUE;
-        f13.synchronization2 = VK_TRUE;
-    } else {
-        /* The depth and stencil state is set per draw, which Vulkan 1.1 only
-         * allows through this extension; without it a device cannot be used. */
+    {
+        /* Both axes run whatever the pass path, and both have a fallback: a
+         * driver that lacks them is described, not refused. */
         VkExtensionProperties ex[512];
-        uint32_t have = 0, k, ok = 0, push = 0;
+        uint32_t have = 0, k;
+        int has_push = 0, has_eds = 0;
+        const char *e;
 
         vkEnumerateDeviceExtensionProperties(c->phys, NULL, &have, NULL);
         if (have > (uint32_t)(sizeof ex / sizeof ex[0]))
             have = (uint32_t)(sizeof ex / sizeof ex[0]);
         vkEnumerateDeviceExtensionProperties(c->phys, NULL, &have, ex);
         for (k = 0; k < have; k++) {
-            if (!strcmp(ex[k].extensionName, "VK_EXT_extended_dynamic_state"))
-                ok = 1;
             if (!strcmp(ex[k].extensionName, "VK_KHR_push_descriptor"))
-                push = 1;
+                has_push = 1;
+            if (!strcmp(ex[k].extensionName, "VK_EXT_extended_dynamic_state"))
+                has_eds = 1;
         }
-        if (!ok || !push) {
-            char why[160];
-
-            snprintf(why, sizeof why, "%s%s%s",
-                     ok ? "" : "VK_EXT_extended_dynamic_state",
-                     (!ok && !push) ? " and " : "",
-                     push ? "" : "VK_KHR_push_descriptor");
-            fprintf(stderr, "[VKR] this driver has neither Vulkan 1.3 nor %s\n", why);
-            report_write("refused", c->apiver, c->devname, why);
-            goto fail;
-        }
+        push_core = VK_API_VERSION_MAJOR(dev_api) > 1 || VK_API_VERSION_MINOR(dev_api) >= 4;
 #ifdef SSX3_VK_PUSH_DESC_EXT
-        s_both_ext[0] = "VK_KHR_push_descriptor";
-#endif
-        s_both_ext[1] = "VK_EXT_extended_dynamic_state";
-        s_both_ext[2] = NULL;
-    }
-#ifdef SSX3_VK_PUSH_DESC_EXT
-    /* Android ships Vulkan 1.3 headers, so push descriptors come from the
-     * extension on either path. */
-    di.enabledExtensionCount   = c->legacy ? 2u : 1u;
-    di.ppEnabledExtensionNames = c->legacy ? s_both_ext : s_push_ext;
-    di.pNext = &f13; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi;
-    if (vkCreateDevice(c->phys, &di, NULL, &c->dev) != VK_SUCCESS) goto fail;
-    vkr_push_desc = (PFN_vkCmdPushDescriptorSetKHR)
-        vkGetDeviceProcAddr(c->dev, "vkCmdPushDescriptorSetKHR");
-    if (!vkr_push_desc) {
-        fprintf(stderr, "[VKR] VK_KHR_push_descriptor is not available\n");
-        goto fail;
-    }
+        c->push_desc = has_push;        /* 1.4 core is not in this loader */
 #else
-    if (VK_API_VERSION_MINOR(dev_api) >= 4 || VK_API_VERSION_MAJOR(dev_api) > 1) {
-        f14.pushDescriptor = VK_TRUE;
-        f13.pNext = &f14;
-    } else {
-        VkExtensionProperties ext[512];
-        uint32_t ne = 512, k;
-
-        if (vkEnumerateDeviceExtensionProperties(c->phys, NULL, &ne, ext) < 0) ne = 0;
-        for (k = 0; k < ne && strcmp(ext[k].extensionName, push_ext); k++)
-            ;
-        if (k == ne) {
-            fprintf(stderr, "[VKR] the driver has Vulkan %u.%u without %s: needs Vulkan 1.4 or that extension\n",
-                    VK_API_VERSION_MAJOR(dev_api), VK_API_VERSION_MINOR(dev_api), push_ext);
-            goto fail;
-        }
-        di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = &push_ext;
-    }
-    di.pNext = &f13; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi;
-    if (vkCreateDevice(c->phys, &di, NULL, &c->dev) != VK_SUCCESS) goto fail;
-    vkr_push_desc = (PFN_vkCmdPushDescriptorSet)vkGetDeviceProcAddr(c->dev, "vkCmdPushDescriptorSet");
-    if (!vkr_push_desc)
-        vkr_push_desc = (PFN_vkCmdPushDescriptorSet)vkGetDeviceProcAddr(c->dev, "vkCmdPushDescriptorSetKHR");
-    if (!vkr_push_desc) {
-        fprintf(stderr, "[VKR] the driver has no push descriptors (Vulkan 1.4 or VK_KHR_push_descriptor)\n");
-        goto fail;
-    }
+        c->push_desc = push_core || has_push;
 #endif
+        c->eds = dev_api >= VK_API_VERSION_1_3 || has_eds;
+        c->eds_ext = c->eds && dev_api < VK_API_VERSION_1_3 && has_eds;
+        /* Run a fallback on a driver that has the feature instead: the desktop
+         * build never executes one otherwise. */
+        if ((e = getenv("RECOMP_VK_NOPUSH")) && *e && *e != '0')
+            c->push_desc = 0;
+        if ((e = getenv("RECOMP_VK_NOEDS")) && *e && *e != '0')
+            c->eds = c->eds_ext = 0;
+    }
+    {
+        /* The feature chain carries what this path uses and nothing else: a
+         * Vulkan 1.1 driver must not see a 1.3 struct it cannot parse. */
+        void *next = NULL;
+
+#ifndef SSX3_VK_PUSH_DESC_EXT
+        f14.pushDescriptor = c->push_desc && push_core ? VK_TRUE : VK_FALSE;
+        next = &f14;
+#endif
+        if (!c->legacy) {
+            f13.dynamicRendering = VK_TRUE;
+            f13.synchronization2 = VK_TRUE;
+            f13.pNext = next;
+            next = &f13;
+        }
+        if (c->eds_ext) {
+            /* Vulkan 1.1 has no core extended dynamic state: the extension name
+             * alone does nothing, the feature enables it. */
+            feds.extendedDynamicState = VK_TRUE;
+            feds.pNext = next;
+            next = &feds;
+        }
+        di.pNext = next;
+    }
+    {
+        /* dev_exts outlives this block: di keeps the pointer into vkCreateDevice. */
+#ifdef SSX3_VK_PUSH_DESC_EXT
+        if (c->push_desc)
+            dev_exts[ndev_exts++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+#else
+        if (c->push_desc && !push_core)
+            dev_exts[ndev_exts++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+#endif
+        if (c->eds_ext)
+            dev_exts[ndev_exts++] = "VK_EXT_extended_dynamic_state";
+        di.enabledExtensionCount = ndev_exts;
+        di.ppEnabledExtensionNames = ndev_exts ? dev_exts : NULL;
+    }
+    di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi;
+    if (vkCreateDevice(c->phys, &di, NULL, &c->dev) != VK_SUCCESS) goto fail;
+    if (c->push_desc) {
+#ifdef SSX3_VK_PUSH_DESC_EXT
+        vkr_push_desc = (PFN_vkCmdPushDescriptorSetKHR)
+            vkGetDeviceProcAddr(c->dev, "vkCmdPushDescriptorSetKHR");
+#else
+        vkr_push_desc = (PFN_vkCmdPushDescriptorSet)
+            vkGetDeviceProcAddr(c->dev, "vkCmdPushDescriptorSet");
+        if (!vkr_push_desc)
+            vkr_push_desc = (PFN_vkCmdPushDescriptorSet)
+                vkGetDeviceProcAddr(c->dev, "vkCmdPushDescriptorSetKHR");
+#endif
+        if (!vkr_push_desc) {           /* the name was there, the command is not */
+            fprintf(stderr, "[VKR] the driver has no push descriptors\n");
+            c->push_desc = 0;
+        }
+    }
     vkGetDeviceQueue(c->dev, c->qfam, 0, &c->queue);
     {
         VkPhysicalDeviceProperties pp;
@@ -1624,9 +1901,17 @@ VkrContext *vkr_create(void)
     p_set_stencil_op = (PFN_vkCmdSetStencilOp)
         vkr_devfn(c->dev, "vkCmdSetStencilOp", "vkCmdSetStencilOpEXT");
     if (!p_set_depth_test || !p_set_depth_write || !p_set_depth_compare ||
-        !p_set_stencil_test || !p_set_stencil_op) {
-        fprintf(stderr, "[VKR] the driver offers no per-draw depth and stencil state\n");
-        goto fail;
+        !p_set_stencil_test || !p_set_stencil_op)
+        c->eds = 0;                  /* baked into the pipeline instead */
+    {
+        char path[96];
+
+        snprintf(path, sizeof path, "%s, %s, %s",
+                 c->legacy ? "render pass path" : "dynamic rendering",
+                 c->push_desc ? "push descriptors" : "descriptor sets",
+                 c->eds ? "dynamic state" : "baked state");
+        fprintf(stderr, "[VKR] path: %s\n", path);
+        report_write(path, c->apiver, c->devname, NULL);
     }
     p_write_timestamp2 = (PFN_vkCmdWriteTimestamp2)
         vkr_devfn(c->dev, "vkCmdWriteTimestamp2", NULL);
@@ -1726,6 +2011,8 @@ VkrContext *vkr_create(void)
     pthread_cond_init(&c->freed, NULL);
     use_frame(c, 0);
     if (!make_layout(c)) goto fail;
+    /* Ordinary sets exist only where push descriptors do not. */
+    if (!c->push_desc && !make_pools(c)) goto fail;
     crt_config(c);
     if (c->crt && !make_crt(c))
         c->crt = 0;
@@ -1947,7 +2234,12 @@ void vkr_destroy(VkrContext *c)
         vkDestroyBuffer(c->dev, c->fr[i].buf, NULL);
         vkFreeMemory(c->dev, c->fr[i].buf_mem, NULL);
         vkDestroyFence(c->dev, c->fr[i].fence, NULL);
+        free(c->fr[i].dent);
+        if (c->fr[i].dpool)
+            vkDestroyDescriptorPool(c->dev, c->fr[i].dpool, NULL);
     }
+    for (int i = 0; i < c->nrps; i++)
+        vkDestroyRenderPass(c->dev, c->rps[i].rp, NULL);
     pthread_mutex_lock(&c->pc_lock);
     pcache_save_locked(c);
     if (c->pcache)
@@ -2188,6 +2480,13 @@ static int begin_cmd(VkrContext *c)
     pthread_mutex_unlock(&c->lock);
     CK(vkResetFences(c->dev, 1, &c->fence));
     CK(vkResetCommandBuffer(c->cmd, 0));
+    if (!c->push_desc && c->fr[c->cur].dgen != c->tex_gen) {
+        /* a texture one of this slot's sets names was freed: its view is gone */
+        CK(vkResetDescriptorPool(c->dev, c->fr[c->cur].dpool, 0));
+        dset_clear(&c->fr[c->cur]);
+        c->fr[c->cur].dgen = c->tex_gen;
+        c->fr[c->cur].crt_set = c->fr[c->cur].sc_set = VK_NULL_HANDLE;
+    }
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     CK(vkBeginCommandBuffer(c->cmd, &bi));
     c->recording = 1;
@@ -2915,13 +3214,19 @@ static void set_stencil(VkrContext *c, const VkrDrawState *st)
 {
     VkStencilFaceFlags f = VK_STENCIL_FACE_FRONT_AND_BACK;
     int on = c->has_stencil && st->stencil_test;
-    vkCmdSetStencilTestEnable(c->cmd, on ? VK_TRUE : VK_FALSE);
+
+    /* Enable and op are 1.3/EXT dynamic state; baked into the pipeline when the
+     * driver has neither. The masks and the reference are core 1.0. */
+    if (c->eds) {
+        vkCmdSetStencilTestEnable(c->cmd, on ? VK_TRUE : VK_FALSE);
+        if (c->has_stencil)
+            vkCmdSetStencilOp(c->cmd, f, stencil_op(st->stencil_fail), stencil_op(st->stencil_zpass),
+                              stencil_op(st->stencil_zfail),
+                              st->stencil_func >= 0x200 && st->stencil_func <= 0x207
+                                  ? (VkCompareOp)(st->stencil_func - 0x200) : VK_COMPARE_OP_ALWAYS);
+    }
     if (!c->has_stencil)
         return;
-    vkCmdSetStencilOp(c->cmd, f, stencil_op(st->stencil_fail), stencil_op(st->stencil_zpass),
-                      stencil_op(st->stencil_zfail),
-                      st->stencil_func >= 0x200 && st->stencil_func <= 0x207
-                          ? (VkCompareOp)(st->stencil_func - 0x200) : VK_COMPARE_OP_ALWAYS);
     vkCmdSetStencilCompareMask(c->cmd, f, st->stencil_read_mask);
     vkCmdSetStencilWriteMask(c->cmd, f, on ? st->stencil_write_mask : 0);
     vkCmdSetStencilReference(c->cmd, f, st->stencil_ref);
@@ -3003,13 +3308,24 @@ int vkr_draw(VkrContext *c, const VkrVertex *v, uint32_t nverts,
     w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[0].pImageInfo = di;
     w[1].dstBinding = 4; w[1].descriptorCount = 1;
     w[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[1].pBufferInfo = &bi;
-    vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->layout, 0, 2, w);
+    if (c->push_desc) {
+        vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->layout, 0, 2, w);
+    } else {
+        VkDescriptorBufferInfo whole = {c->buf, 0, VK_WHOLE_SIZE};
+        VkDescriptorSet s = dset_get(c, di, &bi, &whole);
 
-    vkCmdSetDepthTestEnable(c->cmd, st->depth_test ? VK_TRUE : VK_FALSE);
-    vkCmdSetDepthWriteEnable(c->cmd, st->depth_write ? VK_TRUE : VK_FALSE);
-    vkCmdSetDepthCompareOp(c->cmd, st->depth_func >= 0x200 && st->depth_func <= 0x207
-                                       ? (VkCompareOp)(st->depth_func - 0x200)
-                                       : VK_COMPARE_OP_LESS_OR_EQUAL);
+        if (!s) return 0;
+        vkCmdBindDescriptorSets(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->layout, 0,
+                                1, &s, 1, &ub);
+    }
+
+    if (c->eds) {
+        vkCmdSetDepthTestEnable(c->cmd, st->depth_test ? VK_TRUE : VK_FALSE);
+        vkCmdSetDepthWriteEnable(c->cmd, st->depth_write ? VK_TRUE : VK_FALSE);
+        vkCmdSetDepthCompareOp(c->cmd, st->depth_func >= 0x200 && st->depth_func <= 0x207
+                                           ? (VkCompareOp)(st->depth_func - 0x200)
+                                           : VK_COMPARE_OP_LESS_OR_EQUAL);
+    }
     set_stencil(c, st);
     vkCmdSetBlendConstants(c->cmd, st->blend_color);
     vkCmdBindVertexBuffers(c->cmd, 0, 1, &c->buf, &off);
@@ -3129,13 +3445,23 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     w[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[1].pBufferInfo = &bi;
     w[2].dstBinding = 5; w[2].descriptorCount = 1;
     w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[2].pBufferInfo = &sb;
-    vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->layout, 0, 3, w);
+    if (c->push_desc) {
+        vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->layout, 0, 3, w);
+    } else {
+        VkDescriptorSet s = dset_get(c, di, &bi, &sb);
 
-    vkCmdSetDepthTestEnable(c->cmd, st->depth_test ? VK_TRUE : VK_FALSE);
-    vkCmdSetDepthWriteEnable(c->cmd, st->depth_write ? VK_TRUE : VK_FALSE);
-    vkCmdSetDepthCompareOp(c->cmd, st->depth_func >= 0x200 && st->depth_func <= 0x207
-                                       ? (VkCompareOp)(st->depth_func - 0x200)
-                                       : VK_COMPARE_OP_LESS_OR_EQUAL);
+        if (!s) return 0;
+        vkCmdBindDescriptorSets(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->layout, 0,
+                                1, &s, 1, &ub);
+    }
+
+    if (c->eds) {
+        vkCmdSetDepthTestEnable(c->cmd, st->depth_test ? VK_TRUE : VK_FALSE);
+        vkCmdSetDepthWriteEnable(c->cmd, st->depth_write ? VK_TRUE : VK_FALSE);
+        vkCmdSetDepthCompareOp(c->cmd, st->depth_func >= 0x200 && st->depth_func <= 0x207
+                                           ? (VkCompareOp)(st->depth_func - 0x200)
+                                           : VK_COMPARE_OP_LESS_OR_EQUAL);
+    }
     set_stencil(c, st);
     vkCmdSetBlendConstants(c->cmd, st->blend_color);
     vkCmdBindIndexBuffer(c->cmd, c->buf, ib, VK_INDEX_TYPE_UINT32);
@@ -3258,6 +3584,7 @@ static void crt_pass(VkrContext *c, VkImage src)
              mpitch, lines, flicker, noise; } pc;
     int32_t mw = (int32_t)c->sw, mh = (int32_t)c->sh;
     uint32_t i;
+    int ok;
 
     barrier_mips(c, c->crt_in, 0, c->crt_levels,
                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -3323,9 +3650,25 @@ static void crt_pass(VkrContext *c, VkImage src)
     vkCmdBindPipeline(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->crt_pipe);
     w.dstBinding = 0; w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &dii;
-    vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->crt_layout, 0, 1, &w);
-    vkCmdPushConstants(c->cmd, c->crt_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-    vkCmdDraw(c->cmd, 3, 1, 0, 0);
+    ok = 0;
+    if (c->push_desc) {
+        vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->crt_layout, 0, 1, &w);
+        ok = 1;
+    } else {
+        VkDescriptorSet s = dset_aux(c, c->crt_dsl, &c->fr[c->cur].crt_set);
+
+        if (s) {
+            w.dstSet = s;
+            vkUpdateDescriptorSets(c->dev, 1, &w, 0, NULL);
+            vkCmdBindDescriptorSets(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->crt_layout,
+                                    0, 1, &s, 0, NULL);
+            ok = 1;
+        }
+    }
+    if (ok) {
+        vkCmdPushConstants(c->cmd, c->crt_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+        vkCmdDraw(c->cmd, 3, 1, 0, 0);
+    }
     pass_end(c);
     barrier(c, c->crt_out, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -3429,7 +3772,21 @@ static void scene_pass(VkrContext *c)
     vkCmdSetViewport(c->cmd, 0, 1, &vp);
     vkCmdSetScissor(c->cmd, 0, 1, &sc);
     vkCmdBindPipeline(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->sc_pipe);
-    vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->sc_layout, 0, 3, wr);
+    if (c->push_desc) {
+        vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->sc_layout, 0, 3, wr);
+    } else {
+        VkDescriptorSet s = dset_aux(c, c->sc_dsl, &c->fr[c->cur].sc_set);
+
+        if (!s) {
+            pass_end(c);
+            return;
+        }
+        for (k = 0; k < 3; k++)
+            wr[k].dstSet = s;
+        vkUpdateDescriptorSets(c->dev, 3, wr, 0, NULL);
+        vkCmdBindDescriptorSets(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->sc_layout,
+                                0, 1, &s, 0, NULL);
+    }
     vkCmdDraw(c->cmd, 3, 1, 0, 0);
     pass_end(c);
 

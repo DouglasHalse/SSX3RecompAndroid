@@ -231,6 +231,7 @@ static const struct { const char *tag; int level; } k_tags[] = {
     {"[VKR] scene shader modules failed", LOG_ERROR}, {"[VKR] no host-visible memory", LOG_ERROR},
     {"[VKR] pipeline cache full", LOG_WARN}, {"[VKR] this GPU cannot sample BC7", LOG_WARN},
     {"[VKR] pipeline cache ", LOG_INFO},
+    {"[VKR] path:", LOG_INFO},
     {"[VKR] upload flush:", LOG_WARN}, {"[VKR] frame readback:", LOG_WARN},
     {"[TUNE]", LOG_INFO},
     {"[VKR] no depth-stencil format", LOG_WARN}, {"[VKR] CRT needs", LOG_WARN},
