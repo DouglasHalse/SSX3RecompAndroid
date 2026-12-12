@@ -29,6 +29,7 @@ extern int ssx3_main(int argc, char **argv);        /* src/main.c, -Dmain=ssx3_m
 extern void xbox_FramebufferWindowRunHere(void);    /* toolkit: fb_present_sdl.c */
 extern void ssx3_SettingsLoad(void);                /* src/settings.c */
 extern void ssx3_SettingsPageInstall(void);        /* src/settings_page.c */
+extern void ssx3_log_raw(const char *line);        /* src/log.c, the one file writer */
 
 static int    s_argc;
 static char **s_argv;
@@ -37,7 +38,6 @@ static char **s_argv;
  * Android neither goes anywhere, so both are pointed at a pipe that a thread
  * copies into logcat: `adb logcat -s SSX3`. */
 static int s_log_fd[2];
-static FILE *s_log_file;    /* the same lines as logcat, in a file a kill cannot lose */
 
 static void *log_reader(void *unused)
 {
@@ -51,17 +51,32 @@ static void *log_reader(void *unused)
         for (ssize_t i = 0; i < r; i++) {
             if (buf[i] == '\n' || n >= sizeof line - 1) {
                 line[n] = 0;
-                __android_log_write(ANDROID_LOG_INFO, "SSX3", line);
-                if (s_log_file) {
-                    fputs(line, s_log_file);
-                    fputc('\n', s_log_file);
-                    fflush(s_log_file);
-                }
+                ssx3_log_raw(line);
                 n = 0;
             } else if (buf[i] != '\r') {
                 line[n++] = buf[i];
             }
         }
+    }
+    return NULL;
+}
+
+/* SDL takes fd 1/2 for its own logcat pipe during SDL_Init, which is why every
+ * line the port and the toolkit printed after the first second or two vanished:
+ * logcat only showed them as SDL/APP, truncated, and stderr.log stopped where
+ * SDL started. Point them back at the port's pipe whenever they have moved. */
+static void *log_keep(void *unused)
+{
+    struct stat ours, now;
+    (void)unused;
+    if (fstat(s_log_fd[0], &ours) != 0)
+        return NULL;
+    for (;;) {
+        if (stat("/proc/self/fd/2", &now) != 0 || now.st_ino != ours.st_ino) {
+            dup2(s_log_fd[1], STDOUT_FILENO);
+            dup2(s_log_fd[1], STDERR_FILENO);
+        }
+        usleep(500 * 1000);
     }
     return NULL;
 }
@@ -77,6 +92,8 @@ static void log_to_logcat(void)
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IOLBF, 0);
     if (pthread_create(&t, NULL, log_reader, NULL) == 0)
+        pthread_detach(t);
+    if (pthread_create(&t, NULL, log_keep, NULL) == 0)
         pthread_detach(t);
 }
 
@@ -186,8 +203,6 @@ int main(int argc, char **argv)
     s_argc = argc;
     s_argv = argv;
 
-    log_to_logcat();
-
     if (ext && *ext)
         snprintf(root, sizeof root, "%s/ssx3", ext);
     else if (in && *in)
@@ -243,9 +258,19 @@ int main(int argc, char **argv)
     }
     {
         const char *sl = getenv("RECOMP_STDERR_LOG");
-        if (sl && *sl)
-            s_log_file = fopen(sl, "w");
+        if (sl && *sl) {
+            /* Truncate here and nowhere else: log.c opens the file once, in
+             * append mode, and is the only writer. A second handle in this file
+             * would write over it from a different offset. */
+            FILE *f = fopen(sl, "w");
+            if (f)
+                fclose(f);
+        }
     }
+    /* The pump starts after the file exists and is empty: log.c opens it in
+     * append mode on the first line, and a truncate behind that handle writes
+     * into the hole instead of the file. */
+    log_to_logcat();
     ssx3_SettingsLoad();
 
     /* Display: the window is the phone's screen; render internally at a
