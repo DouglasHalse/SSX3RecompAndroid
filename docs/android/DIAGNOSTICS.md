@@ -14,7 +14,9 @@ Files the port writes beside the game data, in
 
 `signals.log` exists because the report is written once and the signal is
 re-raised: by then the thread can be anywhere, so the report can describe the
-second entry while the first was the fault. Read `signals.log` first.
+second entry while the first was the fault. Read `signals.log` first. It is
+capped at 2000 entries per run, whatever the `si_code`: an unclaimed crash
+still gets its full report in `crash.txt` and the tombstone.
 
 The log pump drops the last lines of a dying process, so a run that dies leaves
 the trace files above as the only record. `logcat -s SSX3` has everything the
