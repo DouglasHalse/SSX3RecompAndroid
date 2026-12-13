@@ -1008,8 +1008,9 @@ static void signals_log(int sig, siginfo_t *si, uintptr_t pc)
 
     if (!s_sig_log_path[0])
         return;
-    /* After the first 2000 entries, handled device faults are dropped: they
-     * arrive hundreds a second and would bury the one that matters. */
+    /* After the first 2000 entries every fault is dropped: they arrive
+     * hundreds a second and would bury the one that matters. The unclaimed
+     * fault still gets its full report in crash.txt. */
     if (lines >= 2000)
         return;
     lines++;
