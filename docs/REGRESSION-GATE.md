@@ -34,7 +34,7 @@ and cannot see a driver change.
 | --- | --- | --- | --- |
 | `tests/` host unit tests + CTest (`gpu_profile_test`, `mods_list_test`, `hdtex_dump_test`, `tests/xiso`) | pure modules: the GPU table and `gpu.cfg` record, mod lists, texture-dump filters, the XISO reader | build host (`if(UNIX AND NOT ANDROID)` — so not on the Windows build) | not run by `release.sh` |
 | `vkr_selftest` | the Vulkan device, pipeline creation, frame pixels | Android target, on a phone | does not compile: `gpu_profile.c` includes `build_info.h`, which nobody puts on that target's include path |
-| `third_party/xboxrecomp/tests/` | ~90 standalone CMake projects: kernel, NV2A (combiners, vsh, pushbuffer walk, raster batch), APU, MMIO, guest CPU, present cadence, vblank grid/fifo, XISO, input | anywhere; the toolkit's README reports **988 passed / 1 skipped** on its own CI | not built by the game; `scripts/gate_toolkit_tests.sh` (added here) runs them with MSVC — first full run in progress, see below |
+| `third_party/xboxrecomp/tests/` | ~90 standalone CMake projects: kernel, NV2A (combiners, vsh, pushbuffer walk, raster batch), APU, MMIO, guest CPU, present cadence, vblank grid/fifo, XISO, input | anywhere; the toolkit's README reports **988 passed / 1 skipped** on its own CI | not built by the game; `scripts/gate_toolkit_tests.sh` (added here) runs the Windows leg: 56 pass of 87, the rest a known-fail baseline (item 4) |
 | `LogReport.java` | the pasteable report: build, device, renderer, audio, settings, last run, system log, traces | in-app | manual (the tester pastes it) |
 | on-device files | `boot.trace`, `layout.log`, `signals.log`, `crash.txt`, `vkr_report.txt`, `stderr.log`, pipeline cache | every run | pulled by hand |
 | `RECOMP_AUTONAV=race` | boot → menus → race, hands-free by game screen id (~27 s) | every platform | used by the tester scripts, not by a gate |
@@ -64,18 +64,28 @@ and cannot see a driver change.
    failing test. Exit code 77 from a test is SKIP, not failure (POSIX-only
    cases on Windows).
 
-   What the first run on this PC says: the suite was written for the toolkit's
-   own Linux CI, and about a fifth of it does not build on the MSVC route —
-   `apu_lifecycle`/`apu_monitor` collide with the XAudio2 backend's own symbols
-   (LNK2005 — the stubs are only stubs where that backend is not compiled),
-   `d3d8_smoke` wants include paths the standalone project does not set, and
-   `apu_vp` references `s_ssl_advance`, which this toolkit revision does not
-   declare. The Linux leg is one container command away (gcc/cmake are in the
-   `video2splat` image already; that toolkit build wants `libssl-dev`), and it
-   is the configuration the 988 number comes from. Either way the gate's rule
-   is the same: a baseline of known-fail per platform, and **any new failure
-   blocks** — which is how `apu_vp`-shaped drift gets caught instead of
-   shipped.
+   First full run on this PC (87 projects, ~6 min): **56 pass, 6 fail,
+   11 build-fail, 14 configure-fail**. What the non-passes are:
+
+   - 14 configure-fail: the `*_posix` projects and the SDL input ones cannot
+     configure on Windows (expected; they are the Linux leg's work);
+   - 9 of the 11 build-fails are one root cause: a toolkit source pulls
+     `platform/xbox_winnt.h` and the standalone project's CMakeLists do not put
+     the toolkit's `src/` on the include path — that is a small fix in the
+     toolkit's test projects and it would bring the NV2A renderer tests
+     (`nv2a_vsh`, `nv2a_raster_batch`, `nv2a_pb_walk`, `nv2a_ffp_backend`,
+     `nv2a_tex_filter`, `nv2a_rhw0_quad`, `nv2a_pb_constants`) — the ones worth
+     gating — into the Windows leg;
+   - the APU link failures (`apu_lifecycle`, `apu_monitor`) define XAudio2 stubs
+     that collide with the real backend at link on Windows;
+   - genuine drift: `apu_vp` references `s_ssl_advance`, which this toolkit
+     revision does not declare.
+
+   The Linux leg (the configuration the toolkit's 988 number comes from) is one
+   container command away: gcc/cmake are in the `video2splat` image, that
+   toolkit build additionally wants `libssl-dev`. Either way the gate's rule is
+   the same: a baseline of known-fail per platform, and **any new failure
+   blocks** — which is how `apu_vp`-shaped drift gets caught instead of shipped.
 
 ### Tier 1 — the release gate: A/B against the previous release (1–2 days)
 
