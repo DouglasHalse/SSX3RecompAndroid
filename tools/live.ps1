@@ -20,7 +20,8 @@
 # "none" = empty (first boot), "user" = the player's own game\UDATA.
 param([Parameter(Position = 0)][string]$Cmd = "snap", [string]$Out = "snap.png",
       [string]$Buttons = "", [string]$Mem = "", [hashtable]$Env = @{},
-      [string]$Key = "0x0D", [int]$Hold = 200, [string]$Dir = "", [string]$Save = "unlocked")
+      [string]$Key = "0x0D", [int]$Hold = 200, [string]$Dir = "", [string]$Save = "unlocked",
+      [string]$Exe = "", [switch]$Min)
 
 $root = Split-Path -Parent $PSScriptRoot
 $work = if ($Dir) { $Dir } else { $root }
@@ -54,6 +55,12 @@ switch ($Cmd) {
         $env:RECOMP_NO_HOST_PAD = "1"
         # ...and are silent (RECOMP_MUTE='0' in -Env for sound).
         $env:RECOMP_MUTE = "1"
+        # ...and open their window behind the others without taking the focus
+        # (RECOMP_WINDOW_BEHIND=0 in -Env to bring it up).
+        $env:RECOMP_WINDOW_BEHIND = "1"
+        # ...on the second monitor when there is one (RECOMP_WINDOW_MONITOR=1 in -Env:
+        # the primary), in front there but still without the focus.
+        $env:RECOMP_WINDOW_MONITOR = "2"
         # ...and log everything, as before the log levels (docs/LOGGING.md):
         # the test scripts read [HUD], [GLITCH], [UI] ... lines.
         # -Env @{RECOMP_LOG_LEVEL='info'} for a player's log.
@@ -80,7 +87,11 @@ switch ($Cmd) {
         $env:RECOMP_THREAD_DUMP_TRIGGER = (Join-Path $work "dump.trigger")
         $env:RECOMP_SNAP_TRIGGER = (Join-Path $work "snap.trigger")
         foreach ($k in $Env.Keys) { Set-Item -Path "env:$k" -Value $Env[$k] }
-        $p = Start-Process -FilePath "$root\build\ssx3_recomp.exe" -WorkingDirectory $work `
+        # -Exe <path>: another build (e.g. a release's ssx3_recomp.exe); -Min:
+        # start it minimized (for builds without RECOMP_WINDOW_BEHIND).
+        $exePath = if ($Exe) { $Exe } else { "$root\build\ssx3_recomp.exe" }
+        $winStyle = if ($Min) { "Minimized" } else { "Normal" }
+        $p = Start-Process -FilePath $exePath -WindowStyle $winStyle -WorkingDirectory $work `
                 -RedirectStandardOutput "$work\stdout.txt" -RedirectStandardError "$work\stderr.txt" -PassThru
         Set-Content -Path $pidFile -Value $p.Id
         "started pid $($p.Id)"

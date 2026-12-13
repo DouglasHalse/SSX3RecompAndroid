@@ -144,8 +144,7 @@ built on, including the parts that already work on Android unchanged.
 | **Windows** (x86-64) | Fully supported: the release download, the launcher, everything below. |
 | **Linux** (x86-64) | Boots to a race at 60 FPS on the Vulkan renderer, with its own launcher. Build it yourself (see [Build](#build)). |
 | **Linux on Apple Silicon Macs** (arm64, [Asahi Linux](https://asahilinux.org)) | Boots through the intro to the menus. Gameplay not checked yet. |
-
-Native macOS is not supported. On a Mac, run it under Asahi Linux.
+| **macOS** (Apple silicon, native) | Boots, menus, launcher and races at 60 FPS (Vulkan on MoltenVK). Build it yourself (`macos/`, from a Mac with Docker); see [docs/MACOS.md](docs/MACOS.md). |
 
 ![Snow Jam in 32:9 at 5120x1440](docs/screenshots/33-widescreen-32x9-snow-jam.png)
 <sub>Snow Jam on a 5120x1440 (32:9) monitor: the game's camera is widened, so nothing is stretched, and the HUD keeps its shape.</sub>
@@ -156,7 +155,36 @@ the scripts below.
 
 <img src="docs/screenshots/44-launcher.png" width="420" alt="The launcher: game folder, display options, controllers">
 
-<sub>The launcher: point it at your SSX 3 files, pick the display options and press Play. Download it with the game from the [latest release](https://github.com/koenhendriks/SSX3-recomp/releases/latest).</sub>
+1. Download **SSX3-recomp.zip** from the [latest release](https://github.com/koenhendriks/SSX3-recomp/releases/latest) and unzip it anywhere.
+2. Run **`launcher.exe`**, press **Browse** and pick the folder with your
+   `default.xbe` and `data\` (SSX 3, PAL). The launcher checks it.
+3. Pick your settings and press **Play**.
+
+<img src="docs/screenshots/51-launcher.png" width="760" alt="The launcher: game folder, display (resolution, aspect ratio, frame pacing, frame rate), graphics, audio, game and log options, controllers">
+
+<sub>The launcher. Settings are kept in `launcher.ini`; with "Check for updates" on it tells you when a newer release is out. **Frame rate** (here 144) draws extra frames between the game's own 60 -- see [Frame rates above 60](#features).</sub>
+
+### With RecompLauncher
+
+The release carries a [`recomplauncher.json`](recomplauncher.json), so
+[RecompLauncher](https://recomplauncher.com/game/ssx3-recomp) can install and
+update the game, set it up from your copy and back up your saves. Install
+SSX3-recomp there, pick the folder with your `default.xbe` and `data\` (SSX 3,
+PAL) in its Easy Setup, and press Play: it starts `ssx3_recomp.exe` directly,
+with the settings from the game's page (the same ones as `launcher.exe`, passed
+as `RECOMP_<NAME>=<value>` arguments). F1 in game still changes them while you
+play.
+
+Under RecompLauncher everything the game writes goes in the install's
+`recompdata\` folder: saves in `recompdata\saves\UDATA`, the emulated hard
+disk in `recompdata\system`, logs in `recompdata\logs` (the Saves and Logs
+buttons open them). Saves from `launcher.exe` (`%LOCALAPPDATA%\xboxrecomp\UDATA`,
+or `game\UDATA` from older versions) are not moved: copy the `UDATA` folder
+into the Saves folder once. Controls (`keys.ini`, set in `launcher.exe`'s
+Controls window) and asset mods (`mods\`, Open Mods Folder) are read from the
+install folder. With RecompLauncher's Skip Easy Setup, pick `launcher.exe` as
+the game executable. `launcher.exe` makes no update check when RecompLauncher
+starts it.
 
 ## What works
 
@@ -198,6 +226,16 @@ the scripts below.
 | ![briefing](docs/screenshots/35-widescreen-briefing.png) | ![menu](docs/screenshots/37-menu-pillarboxed.png) | ![character select](docs/screenshots/38-character-select-1080p.png) |
 | the race briefing fills the screen | menus keep their 4:3 artwork | character select at 1080p |
 
+**Frame rates above 60** (launcher "Frame rate": 120, 144, 165, 240 or
+Unlimited; also in the F1 menu, from the next start). The game itself keeps running at 60 updates a second -- its
+physics, timing and speed are untouched -- and the renderer draws extra
+images between the game's frames, each frame's draws blended with the
+previous frame's (riders, camera and world move smoothly; the HUD and
+menus stay crisp; camera cuts are not blended). It costs one game frame
+(16.7 ms) of extra latency and CPU time per image (~2.7 ms on a Ryzen 9
+3900X, so 240 reaches ~220 there); 144/165 Hz displays get each image on a
+refresh. Needs a resolution above 480p; motion blur is off with it.
+
 Also in the launcher: **5.1 surround** (the game mixes front, centre and
 rear speakers), **motion blur** (camera and speed streaks, riders kept
 sharp), a **modern race camera** (smoother follow, wider view with speed,
@@ -233,14 +271,14 @@ Other things in the repository:
 
 ## Play
 
-On Windows, after building, start **`build\launcher.exe`**: browse to the
-folder of your SSX 3 rip (it checks that `default.xbe` is SSX 3 PAL), pick
-resolution, aspect ratio, fullscreen, CRT shader, FPS counter, intro
-movies and the debug quick-start menu, see which controllers are
-connected, and press Play. The choices are kept in `launcher.ini`.
-`tools\package.ps1` builds a release folder and zip (`launcher.exe`,
-`ssx3_recomp.exe`, a player README; no game files) for running it without
-a build environment: unzip, run `launcher.exe`, play.
+On Windows, start **`launcher.exe`** (from the release, or `build\launcher.exe`
+after building): browse to the folder of your SSX 3 rip (it checks that
+`default.xbe` is the build it was made from), pick the display (including the frame rate: 60, or 120 / 144 / 165 / 240 /
+unlimited with frames drawn between the game's), graphics, audio, game and
+log options, see which controllers are connected, and press Play. The
+choices are kept in `launcher.ini`; **Reset to defaults** puts them back.
+`tools\package.ps1` builds the release folder and zip (`launcher.exe`,
+`ssx3_recomp.exe`, the HD textures and a player README; no game files).
 
 On Android the launcher is drawn like the game's own front end: an icefield,
 then one wide **PLAY** tile (which becomes **IMPORT** until your disc is in) and
@@ -266,7 +304,8 @@ On Linux, start **`build-linux/launcher`**. It has the same settings and
 Linux build doesn't have yet. `tools/play.sh` starts the game directly with
 the defaults.
 
-The launcher's choices are these environment variables:
+The launcher's choices are these environment variables (each can also be
+passed as an argument, `ssx3_recomp.exe RECOMP_MSAA=8`):
 
 | Setting | Default | |
 |---|---|---|
@@ -292,7 +331,8 @@ The launcher's choices are these environment variables:
 | `RECOMP_HDTEX` | `hd-textures` | the HD texture pack (Bl4ckH4nd's, see below) and its `ssx3_map.txt`; `0` = off |
 | `RECOMP_HDTEX_PRELOAD` | `1` | the HD pack is read into memory in the background at start (~170 MB), so a texture seen for the first time does not wait for the disk; `0` = read each file at first use |
 | `RECOMP_FPS30` | `0` | `1` = keep the game's own 30 FPS stretches (split screen, Metro-City's tunnel); by default they render at 60 |
-| `RECOMP_FPS_OVERLAY` | `0` | `1` = start with the FPS counter on. On Android it is the launcher's **FPS counter** switch, and the line reads `FPS 60`; on Windows F3 toggles it and the line also carries frames shown and the slowest frame |
+| `RECOMP_FPS_OVERLAY` | `0` | `1` = start with the FPS counter on (F3 toggles it): game FPS, frames shown, slowest frame; Windows |
+| `RECOMP_FPS` | `60` | frame rate: `120`, `144`, `165`, `240`, `0` = unlimited -- images rendered between the game's 60 frames (the game's speed is unchanged; one frame of extra latency; needs a resolution above 480; turns motion blur off); see docs/HIGH-FPS.md. Windows |
 | `RECOMP_MBLUR` | off | motion blur strength (the launcher uses `0.5`): camera blur and speed streaks, riders kept sharp |
 | `RECOMP_CAM` | `0` | `1` = the modern race camera (smoother follow, look-ahead, wider view with speed, landing shake) |
 | `RECOMP_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `critical`: how much the session log keeps (the launcher's "Log level") |
@@ -301,6 +341,8 @@ The launcher's choices are these environment variables:
 | `RECOMP_INK_COLOR` | `100` | Ink & Color: how much richer the colours get, `0`..`100` |
 | `RECOMP_INK_SHARPEN` | `100` | Ink & Color: contrast-adaptive sharpening, `0`..`100` |
 | `RECOMP_INK_LINES` | `100` | Ink & Color: outline strength, `0`..`100` (far lines are lighter) |
+| `RECOMP_PRESENT_TIMING` | `auto` | frame pacing: `auto` shows the 60 frames evenly -- locked to the display on 60/120/240 Hz, exactly 1/60 s apart under G-Sync/FreeSync; on 144/165 Hz without VRR it cannot be even and the log and F3 overlay say so. `legacy` = show each frame as soon as it is ready. Windows |
+| `RECOMP_VBLANK_SYNC` | `display` | the emulated vblank follows the display's refreshes where it can (`free` = its own 60.000 Hz) |
 
 
 **Keyboard.** The game window must have focus. Remap keys and controller
@@ -329,12 +371,12 @@ resolution, anti-aliasing, texture filtering, draw distance, rider shadows,
 HD textures, motion blur, CRT filter, modern camera, HUD at the screen
 edges, FPS counter, fullscreen, log detail, boost cheat and autopilot. Up /
 Down picks a line, Left / Right (or Enter / A) changes it, Esc / B or F1
-closes it; opening it during a race pauses the game. Shadow quality and
-audio output are listed too but take effect from the next start. **Save as
+closes it; opening it during a race pauses the game. Shadow quality, frame
+rate and audio output are listed too but take effect from the next start. **Save as
 launcher defaults** writes the choices to `launcher.ini`, so the launcher
 starts with them next time. Windows only for now.
 
-<img src="docs/screenshots/54-settings-menu-16x9.jpg" width="760" alt="The in-game settings menu over a paused race">
+<img src="docs/screenshots/54-settings-menu-16x9.jpg" width="760" alt="The in-game settings menu over a paused race, Frame rate 144 selected">
 
 F4-F6 change the setting until the game is closed, show it on screen and
 write it to the log. F12 and F4-F8 also work on Linux (without the
@@ -453,6 +495,52 @@ no save. Run these from the repo root on Windows:
 | `tools\burst.ps1 -From 15 -To 40 -Every 2` | screenshot burst during a race |
 | `tools\bench.ps1 -Seconds 60 -Peak N -Event N` | frame-time benchmark (`logs\bench_*.json`) |
 | `tools\xemu.ps1 start -Snapshot race_go -Paused` / `cap` / `press` | reference frames from xemu |
+| `tools\allpeak.ps1 [-Pilot ai\|autopilot]` | the end-to-end test: Conquer the Mountain's **All Peak Race**, Peak 3's summit to the bottom of Peak 1 (25:00 to beat), ridden by the AI pilot (default) or the autopilot; needs the `work\saves\allpeak` fixture (below). The AI pilot finishes it in about 22 of the 25 minutes, ridden at a far-behind computer rider's catch-up speed |
+
+Scripted windows open on the second monitor when there is one, without
+taking the focus (behind your other windows otherwise).
+
+**Races ridden by the game's own AI.** `RECOMP_AI_PILOT=1` lets the
+computer-rider AI ride player 1: its line, tuck, boost, jumps and tricks,
+exactly as a computer rider rides (docs/AI-RIDER.md). With autonav:
+
+```
+RECOMP_AUTONAV=race,peak=0,mode=0,event=0
+RECOMP_AI_PILOT=1
+```
+
+It finishes Snow Jam 2nd-3rd of 6 in about 3:17, wins the Peak 1 and 2
+peak runs and places in freestyle; the session log ends each event with
+`[AIPILOT] event done` lines comparing player 1 with every computer rider
+(jumps, tricks, boost, crashes). `RECOMP_AI_TRACE=1` logs every rider's
+input record. The autopilot below is the older, simpler alternative.
+
+**Test races at full pace.** Races are ridden by the autopilot
+(`RECOMP_AUTOPILOT=1`, F8): player 1 steers along the line the computer
+riders follow. It does no tricks, so the boost meter stays empty unless the
+race's own **Unlimited boost** rule is on; autonav sets the My Rules
+modifiers before the race with `rules=` (rows: Continue, Super AI, AI
+Headstart, Start with full boost, Unlimited boost, ...; the cursor skips
+greyed rows):
+
+```
+RECOMP_AUTONAV=race,peak=0,mode=0,event=0,rules=down+down+down+down+right+up+up+up
+RECOMP_AUTOPILOT=1
+```
+
+Snow Jam then finishes in about 3 minutes at 80-100 km/h. Add `down+right`
+first for Super AI as well (faster, closer computer riders). The peak runs
+are the last Race event of each peak: `peak=2,event=1` The Throne,
+`peak=1,event=2` Ruthless, `peak=0,event=2` Happiness. Avoid the F7 boost
+cheat for test rides: its top-speed straight line pins the rider into the
+terrain on The Throne.
+
+**The All Peak Race fixture.** Conquer the Mountain progress belongs to the
+rider, and the race unlocks once that rider has Peak 3's races done. Copy a
+`game\UDATA` with such a rider to `work\saves\allpeak\UDATA` and run
+`tools\allpeak.ps1 -Rider N` (N = right presses from Zoe on Select
+Character: Zoe, Moby, Psymon, Griff, Viggo, Elise, Nate, Mac, Allegra,
+Kaori; default 5, Elise).
 
 ## Known issues
 

@@ -121,3 +121,6 @@ vkr_pipe_*.bin
 vkr_report.txt
 build-vk/
 build-vk-arm64/
+
+# Python bytecode from the tools and their tests
+__pycache__/

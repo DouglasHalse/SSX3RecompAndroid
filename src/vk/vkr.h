@@ -156,5 +156,20 @@ void vkr_frame_release(VkrContext *c, int slot);
 /* With RECOMP_RES above the guest's: the full-resolution image of the frame
  * (after vkr_frame_pixels), else NULL. */
 const uint8_t *vkr_frame_pixels_full(VkrContext *c, int slot, uint32_t *w, uint32_t *h);
+/* Frames shared with the window's D3D11 presenter (Windows): whether the
+ * presenter's textures are wanted (again) for the full image's size w x h,
+ * on the device with this LUID; their import; the texture a frame went to. */
+int vkr_shared_wanted(VkrContext *c, uint32_t *w, uint32_t *h, uint8_t luid[8]);
+int vkr_shared_import(VkrContext *c, void *const handles[20], int n, uint32_t w, uint32_t h,
+                      const uint8_t luid[8]);
+int vkr_frame_shared(VkrContext *c, int slot, uint32_t *w, uint32_t *h);
+/* The frame's extra images for frame rates above 60 (RECOMP_FPS): k < 0 =
+ * how many, else the k-th's shared texture (-1 none). */
+int vkr_frame_shared_extra(VkrContext *c, int slot, int k);
+int vkr_shared_active(const VkrContext *c);
+void vkr_shared_claim_fn(VkrContext *c, int (*claim)(int));
+void vkr_hf_extra(VkrContext *c, int extra, int replay);
+void vkr_hf_blend(VkrContext *c, const float *prev_in, const float (*prev_const)[4], float t);
+void vkr_want_full(VkrContext *c, int on);
 
 #endif

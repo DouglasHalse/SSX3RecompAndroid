@@ -33,13 +33,15 @@
 #include "build_info.h"           /* SSX3_BUILD_COMMIT: v0.2.4, or a commit */
 
 #define GAME_EXE   "ssx3_recomp.exe"
-#define TITLE_ID   0x4541003Cu      /* SSX 3, PAL: what this build was made from */
+#define TITLE_ID   0x4541003Cu      /* SSX 3: PAL and NTSC-U share it (regen picks the build) */
+#define XBE_ENTRY_KEY_RETAIL 0xA8FC57ABu   /* the header's entry point is XORed with one */
+#define XBE_ENTRY_KEY_DEBUG  0x94859D4Bu
 #define RELEASES   "https://github.com/koenhendriks/SSX3-recomp/releases/latest"
 #define WM_UPDATE  (WM_APP + 1)      /* the update check's answer (lParam: malloc'd tag) */
 
 enum {
     ID_PATH = 100, ID_BROWSE, ID_STATUS,
-    ID_RES, ID_ASPECT, ID_MSAA, ID_ANISO, ID_DRAWDIST, ID_SHADOWS, ID_AUDIO, ID_HUDEDGES, ID_FULLSCREEN, ID_CRT,
+    ID_RES, ID_ASPECT, ID_MSAA, ID_ANISO, ID_DRAWDIST, ID_SHADOWS, ID_AUDIO, ID_PACING, ID_PACENOTE, ID_FRAMERATE, ID_HUDEDGES, ID_FULLSCREEN, ID_CRT,
     ID_MBLUR, ID_CAM, ID_FPS, ID_HDTEX,
     ID_SKIPINTRO, ID_FASTBOOT, ID_DEBUGMENU, ID_MONEY, ID_UPDATES, ID_LOGLEVEL,
     ID_PAD0, ID_PAD1, ID_PAD2, ID_PAD3, ID_KEYS,
@@ -89,6 +91,27 @@ static const struct { const char *label, *value; } k_loglevel[] = {
     {"Detailed (for bug reports)", "debug"},
     {"Everything (large logs)", "trace"},
 };
+/* Frame pacing (RECOMP_PRESENT_TIMING): auto paces each frame to the
+ * display (even on 60/120/240 Hz and under G-Sync/FreeSync); "variable
+ * refresh" always spaces frames 1/60 s apart and never locks to the
+ * display -- for a VRR display run at 60 Hz, which auto cannot tell from a
+ * fixed 60 Hz one; legacy shows each frame as soon as it is ready. */
+static const struct { const char *label, *value; } k_pacing[] = {
+    {"Auto: paced to the display (recommended)", "auto"},
+    {"Variable refresh display (G-Sync/FreeSync)", "timed"},
+    {"Legacy: show frames when ready", "legacy"},
+};
+/* Frame rate (docs/HIGH-FPS.md): the game keeps running at its own 60;
+ * above that, frames are rendered between the game's frames (blended), one
+ * game frame of extra latency. RECOMP_FPS. */
+static const struct { const char *label, *value; } k_framerate[] = {
+    {"60 (the game's own)", "60"},
+    {"120 (smoothed)", "120"},
+    {"144 (smoothed)", "144"},
+    {"165 (smoothed)", "165"},
+    {"240 (smoothed, needs a fast CPU)", "240"},
+    {"Unlimited (smoothed, as fast as it can)", "0"},
+};
 static const struct { const char *label, *value; } k_msaa[] = {
     {"Off", "0"},
     {"2x MSAA", "2"},
@@ -121,8 +144,9 @@ static int dir_exists(const char *p)
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-/* Reads the XBE certificate: title id and name. 0 = not an XBE. */
-static int read_xbe(const char *path, unsigned *title_id, char *name, size_t name_size)
+/* Reads the XBE certificate (title id, name) and the entry point, which tells
+ * builds with one title id apart. 0 = not an XBE. */
+static int read_xbe(const char *path, unsigned *title_id, unsigned *entry, char *name, size_t name_size)
 {
     unsigned char hdr[0x180], cert[0xA0];
     unsigned base, cert_va;
@@ -136,6 +160,7 @@ static int read_xbe(const char *path, unsigned *title_id, char *name, size_t nam
     }
     memcpy(&base, hdr + 0x104, 4);
     memcpy(&cert_va, hdr + 0x118, 4);
+    memcpy(entry, hdr + 0x128, 4);
     if (cert_va < base || fseek(f, (long)(cert_va - base), SEEK_SET)
         || fread(cert, 1, sizeof cert, f) != sizeof cert) {
         fclose(f);
@@ -157,7 +182,7 @@ static int read_xbe(const char *path, unsigned *title_id, char *name, size_t nam
 static int check_game(const char *dir, char *msg, size_t n)
 {
     char xbe[MAX_PATH], data[MAX_PATH], name[48];
-    unsigned id = 0;
+    unsigned id = 0, entry = 0;
     if (!*dir) {
         snprintf(msg, n, "Choose the folder of your SSX 3 game files (the one with default.xbe).");
         return 0;
@@ -168,7 +193,7 @@ static int check_game(const char *dir, char *msg, size_t n)
         snprintf(msg, n, "No default.xbe in this folder. Pick the folder that holds default.xbe and data\\.");
         return 0;
     }
-    if (!read_xbe(xbe, &id, name, sizeof name)) {
+    if (!read_xbe(xbe, &id, &entry, name, sizeof name)) {
         snprintf(msg, n, "default.xbe could not be read (not an Xbox executable?).");
         return 0;
     }
@@ -177,11 +202,16 @@ static int check_game(const char *dir, char *msg, size_t n)
         return 0;
     }
     if (id != TITLE_ID) {
-        snprintf(msg, n, "This is %s (title %08X). This build needs SSX 3, PAL version (4541003C).",
+        snprintf(msg, n, "This is %s (title %08X). This build needs SSX 3 (4541003C).",
                  *name ? name : "another game", id);
         return 0;
     }
-    snprintf(msg, n, "Found %s (PAL). Ready to play.", name);
+    if ((entry ^ XBE_ENTRY_KEY_RETAIL) != VA(0x00181AD2) && (entry ^ XBE_ENTRY_KEY_DEBUG) != VA(0x00181AD2)) {
+        snprintf(msg, n, "This is another build of SSX 3 than this program was made for (" SSX3_BUILD_NAME
+                 "). Build it from source for your copy: docs/PORTS.md.");
+        return 0;
+    }
+    snprintf(msg, n, "Found %s (" SSX3_BUILD_NAME "). Ready to play.", name);
     return 1;
 }
 
@@ -283,7 +313,8 @@ static const struct { int id, combo; const char *key; int def; } k_settings[] = 
     {ID_RES, 1, "resolution", 0},       {ID_ASPECT, 1, "aspect", 0},
     {ID_MSAA, 1, "msaa", 2},            {ID_ANISO, 1, "aniso", 3},
     {ID_DRAWDIST, 1, "draw_distance", 1}, {ID_SHADOWS, 1, "shadows", 1},
-    {ID_AUDIO, 1, "audio_output", 0},   {ID_LOGLEVEL, 1, "log_level", 2},
+    {ID_AUDIO, 1, "audio_output", 0},   {ID_PACING, 1, "pacing", 0},   {ID_LOGLEVEL, 1, "log_level", 2},
+    {ID_FRAMERATE, 1, "frame_rate", 0},
     {ID_FULLSCREEN, 0, "fullscreen", 0}, {ID_CRT, 0, "crt", 0},
     {ID_MBLUR, 0, "motion_blur", 0},    {ID_CAM, 0, "modern_camera", 0},
     {ID_FPS, 0, "fps_counter", 0},      {ID_HDTEX, 0, "hd_textures", 1},
@@ -452,6 +483,9 @@ static void play(void)
     SetEnvironmentVariableA("RECOMP_WIDESCREEN", asp >= 0 && asp < (int)(sizeof k_aspect / sizeof k_aspect[0])
                                                  ? k_aspect[asp].value : "auto");
     {
+        int pc = (int)SendDlgItemMessageA(s_wnd, ID_PACING, CB_GETCURSEL, 0, 0);
+        SetEnvironmentVariableA("RECOMP_PRESENT_TIMING", pc >= 0 && pc < (int)(sizeof k_pacing / sizeof k_pacing[0])
+                                                         ? k_pacing[pc].value : "auto");
         int aa = (int)SendDlgItemMessageA(s_wnd, ID_MSAA, CB_GETCURSEL, 0, 0);
         SetEnvironmentVariableA("RECOMP_MSAA", aa >= 0 && aa < (int)(sizeof k_msaa / sizeof k_msaa[0])
                                                ? k_msaa[aa].value : NULL);
@@ -470,7 +504,14 @@ static void play(void)
     }
     SetEnvironmentVariableA("RECOMP_FULLSCREEN", IsDlgButtonChecked(s_wnd, ID_FULLSCREEN) ? "1" : NULL);
     SetEnvironmentVariableA("RECOMP_CRT", IsDlgButtonChecked(s_wnd, ID_CRT) ? "1" : NULL);
-    SetEnvironmentVariableA("RECOMP_MBLUR", IsDlgButtonChecked(s_wnd, ID_MBLUR) ? "0.5" : NULL);
+    {
+        /* Frame rate above 60: frames are rendered between the game's;
+         * motion blur is not applied to those and would flicker: off. */
+        int fr = (int)SendDlgItemMessageA(s_wnd, ID_FRAMERATE, CB_GETCURSEL, 0, 0);
+        const char *fv = fr > 0 && fr < (int)(sizeof k_framerate / sizeof k_framerate[0]) ? k_framerate[fr].value : NULL;
+        SetEnvironmentVariableA("RECOMP_FPS", fv);
+        SetEnvironmentVariableA("RECOMP_MBLUR", IsDlgButtonChecked(s_wnd, ID_MBLUR) && !fv ? "0.5" : NULL);
+    }
     SetEnvironmentVariableA("RECOMP_CAM", IsDlgButtonChecked(s_wnd, ID_CAM) ? "1" : NULL);
     SetEnvironmentVariableA("RECOMP_FPS_OVERLAY", IsDlgButtonChecked(s_wnd, ID_FPS) ? "1" : NULL);
     SetEnvironmentVariableA("RECOMP_HDTEX", IsDlgButtonChecked(s_wnd, ID_HDTEX) ? NULL : "0");
@@ -982,6 +1023,34 @@ static void make_fonts(void)
     } while (0)
 #define LCHECK(text, id, x, y) add("BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP, id, (x), (y), 390, 22, s_font)
 
+/* What the display the launcher is on means for 60 FPS: even on a multiple
+ * of 60 Hz; uneven on other rates unless variable refresh is on (the
+ * launcher cannot see whether it is). */
+static void pacing_note(void)
+{
+    DEVMODEA dm;
+    MONITORINFOEXA mi;
+    char text[200];
+    int hz = 0, mult;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    memset(&dm, 0, sizeof dm);
+    dm.dmSize = sizeof dm;
+    if (GetMonitorInfoA(MonitorFromWindow(s_wnd, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&mi)
+        && EnumDisplaySettingsA(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm))
+        hz = (int)dm.dmDisplayFrequency;
+    mult = hz > 0 ? (hz + 30) / 60 : 0;
+    if (hz <= 0)
+        text[0] = 0;
+    else if (mult >= 1 && abs(hz - mult * 60) <= hz / 100 + 1)
+        snprintf(text, sizeof text, "This display runs at %d Hz: 60 FPS is shown evenly.%s", hz,
+                 hz <= 61 ? " With G-Sync/FreeSync on, pick Variable refresh display." : "");
+    else
+        snprintf(text, sizeof text, "This display runs at %d Hz: 60 FPS is shown unevenly unless "
+                 "G-Sync/FreeSync is on. Otherwise use 60 or 120 Hz.", hz);
+    SetDlgItemTextA(s_wnd, ID_PACENOTE, text);
+}
+
 static void build(void)
 {
     int y = 14, ya, yb, i, xa = 20, xb = 450;
@@ -1012,6 +1081,13 @@ static void build(void)
     SendMessageA(cb, CB_INSERTSTRING, 0, (LPARAM)auto_res);
     ya += 30;
     LCOMBO("Aspect ratio", ID_ASPECT, k_aspect, xa, ya);
+    ya += 30;
+    LCOMBO("Frame pacing", ID_PACING, k_pacing, xa, ya);
+    ya += 28;
+    add("STATIC", "", 0, ID_PACENOTE, xa + 120, ya, 270, 34, s_font);
+    pacing_note();
+    ya += 38;
+    LCOMBO("Frame rate", ID_FRAMERATE, k_framerate, xa, ya);
     ya += 32;
     LCHECK("Fullscreen (F11 toggles in game)", ID_FULLSCREEN, xa, ya);
     ya += 24;
@@ -1191,8 +1267,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     load_settings();
     update_pads();
     SetTimer(s_wnd, ID_TIMER, 1000, NULL);
-    if (IsDlgButtonChecked(s_wnd, ID_UPDATES) == BST_CHECKED)
-        CloseHandle(CreateThread(NULL, 0, update_thread, NULL, 0, NULL));
+    {
+        /* Installed by RecompLauncher (it sets RECOMPLAUNCHER=1): it brings
+         * every release itself, so no update check of our own. */
+        const char *rl = getenv("RECOMPLAUNCHER");
+        if (rl && *rl && *rl != '0') {
+            SetDlgItemTextA(s_wnd, ID_UPDATE, "RecompLauncher keeps this up to date");
+            EnableWindow(GetDlgItem(s_wnd, ID_UPDATES), FALSE);
+        } else if (IsDlgButtonChecked(s_wnd, ID_UPDATES) == BST_CHECKED) {
+            CloseHandle(CreateThread(NULL, 0, update_thread, NULL, 0, NULL));
+        }
+    }
     {
         /* centre on the screen */
         RECT r, wa;
