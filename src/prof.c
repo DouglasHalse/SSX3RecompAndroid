@@ -10,6 +10,11 @@
  * RECOMP_PROFILE=<path>     start the sampler, write samples here
  * RECOMP_PROFILE_DELAY=<s>  arm it this many seconds in (skip loading screens)
  */
+#ifdef _WIN32
+/* The sampler is POSIX (ITIMER_PROF, ucontext, /proc/task); on Windows
+ * RECOMP_PROFILE is accepted and does nothing. */
+void ssx3_prof_start(const char *path) { (void)path; }
+#else
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -155,3 +160,4 @@ void ssx3_prof_start(const char *path) {
     if (pthread_create(&th, NULL, prof_flusher, NULL) == 0)
         pthread_detach(th);
 }
+#endif

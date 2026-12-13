@@ -363,6 +363,10 @@ void ssx3_StackOfThread(unsigned long tid, const char *why)
 #include <string.h>
 #include "recomp/gen/recomp_types.h"   /* the thread-local guest registers */
 
+/* The POSIX side's WD_PRINT (logcat on Android, stderr elsewhere) is defined
+ * above; the Windows side prints to stderr. */
+#define WD_PRINT(...) fprintf(stderr, __VA_ARGS__)
+
 extern ULONG _tls_index;
 
 #define TD_MAX_THREADS 64

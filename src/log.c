@@ -254,6 +254,7 @@ static size_t s_have;
 /* The log file, on a descriptor above 2: Bionic gives the app no usable fds 0-2
  * at startup, so this open can land on one of them, and the first dup2 over
  * fd 2 (SDL taking stderr for its own log) takes the file with it. */
+#if defined(__ANDROID__)
 static FILE *open_log(void)
 {
     const char *path = getenv("RECOMP_STDERR_LOG");
@@ -271,6 +272,7 @@ static FILE *open_log(void)
     }
     return f;
 }
+#endif
 
 static void out(const char *p, size_t n)
 {
@@ -365,13 +367,22 @@ static volatile int s_ring_lock;
 
 static void ring_acquire(void)
 {
+#ifdef _WIN32
+    while (InterlockedExchange((volatile LONG *)&s_ring_lock, 1))
+        ;
+#else
     while (__atomic_exchange_n(&s_ring_lock, 1, __ATOMIC_ACQUIRE))
         ;
+#endif
 }
 
 static void ring_release(void)
 {
+#ifdef _WIN32
+    InterlockedExchange((volatile LONG *)&s_ring_lock, 0);
+#else
     __atomic_store_n(&s_ring_lock, 0, __ATOMIC_RELEASE);
+#endif
 }
 
 static void ring_flush(void)
