@@ -69,7 +69,6 @@ static void stats_tick(void)
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern void *xbox_GuestToHost(uint32_t va);   /* any mapped guest range (also the web build) */
-extern void xbox_FramebufferPublishImage(const uint32_t *px, uint32_t w, uint32_t h);
 extern void xbox_FramebufferPublishImageVbl(const uint32_t *px, uint32_t w, uint32_t h, double vblank_ms);
 extern int xbox_FramebufferSharedMake(uint32_t w, uint32_t h, void *handles[20], uint8_t luid[8]);
 extern void xbox_FramebufferPublishShared(int tex, uint32_t w, uint32_t h, double vblank_ms);
@@ -574,11 +573,14 @@ static void *flip_thread(void *unused)
                         fprintf(stderr, "[VKR] dumped %s: %ux%u\n", path, fw, fh);
                     }
                 }
-                xbox_FramebufferPublishImage((const uint32_t *)full, fw, fh);
-                ssx3_FramesPresented++;
-                vkr_frame_published();
+                /* One publish per frame: the plain call before the Vbl one (a
+                 * leftover of the v0.2.12 merge) made the presenter
+                 * gamma-copy the whole image a second time on this thread --
+                 * the path a phone's frame rate gives up first
+                 * (docs/android/PERF.md). */
                 xbox_FramebufferPublishImageVbl((const uint32_t *)full, fw, fh, j.vblank_ms);
                 ssx3_FramesPresented++;
+                vkr_frame_published();
                 record_frame(full, fw, fh);
             }
             if (full && j.shot)
