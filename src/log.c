@@ -205,6 +205,8 @@ static const struct { const char *tag; int level; } k_tags[] = {
     {"[ALLOC] FAILED", LOG_ERROR}, {"[CONTIG] arena exhausted", LOG_ERROR},
     {"[IRQLBUG]", LOG_WARN}, {"[GPU] REFUSING", LOG_WARN},
     {"[GPU] gpu.cfg", LOG_INFO},
+    {"[VKR] software rasteriser kept", LOG_WARN},
+    {"[VKR] no pipeline in", LOG_WARN},
     {"[BOOT] hardware TSO unavailable", LOG_WARN}, {"[BOOT] flat dispatch unavailable", LOG_WARN},
     {"[BOOT] widescreen", LOG_INFO}, {"[BOOT]", LOG_DEBUG},
     {"[VIDEO] File not found", LOG_ERROR}, {"[VIDEO] could not open", LOG_ERROR},
