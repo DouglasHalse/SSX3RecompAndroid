@@ -1447,10 +1447,20 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
                 return VK_NULL_HANDLE;
             }
         }
-        fprintf(stderr, "[VKR] pipeline: %.1f ms (blend %u %u/%u eq %u mask %X vsh %u topo %u wdepth %u"
-                " rc %u stages %u)\n", vkr_now_ms() - t0,
-                key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
-                key[VKR_PIPE_WORDS], key[VKR_PIPE_WORDS + 35] & 255u);
+        {
+            char gap[64] = "";
+#ifdef __ANDROID__
+            if (s_frame_seen)
+                snprintf(gap, sizeof gap, ", %.0f ms since the last frame",
+                         vkr_now_ms() - s_frame_ms);
+            else
+                snprintf(gap, sizeof gap, ", no frame yet");
+#endif
+            fprintf(stderr, "[VKR] pipeline: %.1f ms (blend %u %u/%u eq %u mask %X vsh %u topo %u wdepth %u"
+                    " rc %u stages %u%s)\n", vkr_now_ms() - t0,
+                    key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
+                    key[VKR_PIPE_WORDS], key[VKR_PIPE_WORDS + 35] & 255u, gap);
+        }
     }
     return pipe;
 }
@@ -1866,8 +1876,9 @@ VkrContext *vkr_create(void)
                                                  VK_VERSION_MINOR(p.driverVersion));
 
             if (gp.use_sw) {
-                fprintf(stderr, "[VKR] %s: software rasteriser kept - %s\n",
+                fprintf(stderr, "[VKR] software rasteriser kept (\%s): %s\n",
                         gp.family, gp.reason);
+                report_write("software", c->apiver, c->devname, gp.reason);
                 vkDestroyInstance(c->inst, NULL);
                 c->inst = VK_NULL_HANDLE;
                 goto fail;

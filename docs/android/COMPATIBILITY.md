@@ -16,7 +16,8 @@ Everything here is decided in `src/gpu_profile.c` from the values
    software rasteriser, `auto` (the default) applies the table below.
 2. `<files>/gpu.cfg`: written by the renderer itself when a driver could not
    finish a pipeline. It survives restarts so the same device does not hang
-   twice. Delete the file to try Vulkan again.
+   twice, and it names the build that wrote it: a different build deletes it
+   and tries the GPU once more. Delete the file to retry sooner.
 3. The GPU table.
 
 ## The table
@@ -39,11 +40,17 @@ Anything not matched is tried as a normal GPU.
 from it, the render thread is gone and the port shows “Loading…” forever with
 no error — which reads as a broken port and hides the real cause.
 
-Every pipeline creation is therefore watched: if one is in flight and nothing
-has completed for `RECOMP_GPU_STALL_S` seconds (default 20; a healthy driver
-needs milliseconds, the slowest measured is 120 ms), the renderer writes
-`gpu.cfg` with `renderer=sw` and exits with code **120**. The next start uses
-the software rasteriser and the game runs.
+Every pipeline creation is therefore watched: if one is in flight and no frame
+has reached the screen for `RECOMP_GPU_STALL_S` seconds (default 120, and 300
+before the first frame; a healthy driver needs milliseconds), the renderer
+writes `gpu.cfg` with `renderer=sw` and exits with code **120**. The next
+start uses the software rasteriser and the game runs.
+
+A frame on screen is the sign of life, not a submitted one: on a slow device a
+submitted frame can be a minute from the display. Each pipeline creation logs
+its duration and how long the screen had gone without a frame
+(`[VKR] pipeline: 20.3 ms (..., 250 ms since the last frame)`), which is what
+separates a slow driver from a hung one in a report.
 
 This is the reason the guard exists rather than a longer timeout: a driver that
 is going to fail does it by hanging, not by returning an error (`VkResult` is
@@ -74,10 +81,13 @@ after the first launch.
 
 - In the launcher: **Advanced → Renderer → Vulkan / Software / Auto**.
 - Without adb access, drop a file: `<files>/env.cfg` with `RECOMP_GPU=vk`.
-- To retry a device that fell back: delete `<files>/gpu.cfg`.
+- To retry a device that fell back: delete `<files>/gpu.cfg`, or pick
+  **Advanced → Renderer → Vulkan**; a new build retries by itself.
 - To see the decision: the log line `[VKR] profile: <family>, tier <n> (<reason>)`
-  on success, `[VKR] <family>: software rasteriser kept - <reason>` when the
-  GPU is refused.
+  on success, `[VKR] software rasteriser kept (<family>): <reason>` when the
+  GPU is refused. The settings screen's **LAST RUN** line says
+  `SOFTWARE · <reason>` after a fallback, `REFUSED · NO <extension>` when the
+  driver lacks one, and the path otherwise.
 
 `<files>` is `/sdcard/Android/data/com.douglashalse.ssx3/files/ssx3` on Android
 (default package).

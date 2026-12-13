@@ -1,5 +1,7 @@
 #include "gpu_profile.h"
 
+#include "build_info.h"      /* SSX3_BUILD_COMMIT: which build wrote gpu.cfg */
+
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,10 +52,25 @@ static int name_has(const char *name, const char *needle)
 }
 
 /* gpu.cfg belongs to the renderer, not to the settings screen: it is what a
- * previous run learned, and deleting it is the way to retry Vulkan. */
+ * previous run learned, and deleting it is the way to retry Vulkan. A record
+ * is only trusted by the build that wrote it -- a new renderer, shader or
+ * extension path can clear what it describes, and a stale file would
+ * otherwise keep a phone on the software rasteriser for every release after
+ * the one that hit the guard. */
+
+/* The stamp this binary reports: the same string the session line prints. */
+static const char *build_stamp(void)
+{
+#ifdef SSX3_BUILD_COMMIT
+    return SSX3_BUILD_COMMIT;
+#else
+    return "unknown";
+#endif
+}
+
 static int persisted_software(void)
 {
-    char path[600], line[256];
+    char path[600], line[256], stamp[80] = "";
     FILE *f;
     int sw = 0;
 
@@ -80,10 +97,19 @@ static int persisted_software(void)
             *--end = 0;
         if (!strcmp(p, "reason"))
             snprintf(s_persisted_why, sizeof s_persisted_why, "%s", v);
+        else if (!strcmp(p, "version"))
+            snprintf(stamp, sizeof stamp, "%s", v);
         else if (!strcmp(p, "renderer") && !strcmp(v, "sw"))
             sw = 1;
     }
     fclose(f);
+    if (sw && strcmp(stamp, build_stamp())) {
+        fprintf(stderr, "[GPU] gpu.cfg was written by %s, this build is %s: "
+                        "trying the GPU again\n",
+                stamp[0] ? stamp : "a build that did not name itself", build_stamp());
+        remove(path);
+        return 0;
+    }
     return sw;
 }
 
@@ -103,9 +129,10 @@ void gpu_profile_persist_software(const char *why)
     if (!f)
         return;
     fprintf(f, "# Written by the renderer. This GPU's driver could not build a\n"
-               "# pipeline. Delete this file to try Vulkan on this device again.\n"
+               "# pipeline. Delete this file to try Vulkan on this device again;\n"
                "renderer=sw\n"
-               "reason=%s\n", clean);
+               "version=%s\n"
+               "reason=%s\n", build_stamp(), clean);
     fclose(f);
 }
 

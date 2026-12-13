@@ -217,6 +217,7 @@ public class SettingsActivity extends Activity {
             header(c);
             rail(c);
             content(c);
+            lastRun(c);
             footer(c);
             c.restore();
         }
@@ -263,20 +264,27 @@ public class SettingsActivity extends Activity {
             back.tap = this::close;
             hits.add(back);
 
-            /* What the last run of the game got from its driver: the one thing a
-             * report about a device needs, and the reason this is on screen. */
-            float y = panelBottom + dp(60);
-            float rw = railW - dp(16);
-            Ui.tracked(c, "LAST RUN", dp(42), y, sp(7), 0xFF4E6172, Ui.MED, dp(1));
-            Ui.tracked(c, Ui.fitTracked(reportHead(), rw, sp(7.5f), Ui.MED, dp(0.9f)),
-                    dp(42), y + dp(15), sp(7.5f), reportColour(), Ui.MED, dp(0.9f));
-            Ui.tracked(c, Ui.fitTracked(reportTail(), rw, sp(7.5f), Ui.MED, dp(0.9f)),
-                    dp(42), y + dp(28), sp(7.5f), 0xFF8FA3B3, Ui.MED, dp(0.9f));
         }
 
         private void close() {
             SettingsActivity.this.finish();
         }
+        /* What the last run of the game got from its driver: the one thing a
+         * report about a device needs, and the reason this is on screen. It
+         * sits under the options, not under the rail: on a phone in landscape
+         * the rail ends too low for three lines, and the block ran off the
+         * bottom of the screen with its values cut. */
+        private void lastRun(Canvas c) {
+            float l = dp(26) + dp(176) + dp(22);
+            float y = h - dp(52);
+            float rw = w - dp(26) - dp(190) - l;
+            Ui.tracked(c, "LAST RUN", l, y, sp(7), 0xFF4E6172, Ui.MED, dp(1));
+            Ui.tracked(c, Ui.fitTracked(reportHead(), rw, sp(7.5f), Ui.MED, dp(0.9f)),
+                    l, y + dp(14), sp(7.5f), reportColour(), Ui.MED, dp(0.9f));
+            Ui.tracked(c, Ui.fitTracked(reportTail(), rw, sp(7.5f), Ui.MED, dp(0.9f)),
+                    l, y + dp(26), sp(7.5f), 0xFF8FA3B3, Ui.MED, dp(0.9f));
+        }
+
 
         private void content(Canvas c) {
             float l = dp(26) + dp(176) + dp(22);
@@ -328,6 +336,11 @@ public class SettingsActivity extends Activity {
                 return "NOT YET RUN";
             if (reportPath.equals("refused"))
                 return "REFUSED · NO " + (reportWhy == null ? "DRIVER" : reportWhy.toUpperCase());
+            /* The profile sent this run to the software rasteriser: the reason
+             * is what a report needs, so it takes the line that would name the
+             * path. */
+            if (reportPath.equals("software"))
+                return "SOFTWARE · " + (reportWhy == null ? "GPU SKIPPED" : reportWhy.toUpperCase());
             /* The path, not the version: three choices do not fit beside "VK 1.x",
              * and the tail carries that. */
             return reportPath.toUpperCase();
@@ -341,7 +354,10 @@ public class SettingsActivity extends Activity {
         }
 
         private int reportColour() {
-            return reportPath != null && reportPath.equals("refused") ? 0xFFFF8A6A : 0xFF6FA8C8;
+            if (reportPath == null)
+                return 0xFF6FA8C8;
+            return reportPath.equals("refused") || reportPath.equals("software")
+                    ? 0xFFFF8A6A : 0xFF6FA8C8;
         }
 
         private void row(Canvas c, Settings.Opt o, float l, float y, float gw, float rowH) {
