@@ -584,27 +584,67 @@ void sub_000D3740(void)
 
 extern float ssx3_CamFovScale(void);
 
+/* The display mode the game's own Widescreen option put the renderer in, as
+ * the projection factor it will apply (renderer +0x16CC: 0.75 Anamorphic,
+ * else 1.0). +0x16C0 is the option itself (0 Normal, 1 16:9 letterbox,
+ * 2 Anamorphic; the setter is the renderer's vtable +0xA4). */
+static float game_aspect_scale(void)
+{
+    uint32_t r = MEM32(0x00369528u), bits;
+    float f;
+
+    if (r < 0x10000u)
+        return 1.0f;
+    bits = MEM32(r + 0x16CC);
+    memcpy(&f, &bits, 4);
+    return f >= 0.5f && f <= 1.0f ? f : 1.0f;
+}
+
 void sub_0024EA13(void)
 {
     {
-        /* RECOMP_PROJ_TRACE=1: each new (fovy, aspect, zn, zf) the game asks
-         * for -- the near/far planes the draw distance work starts from. */
-        static int on = -1, n;
-        static uint32_t last[4];
+        /* RECOMP_PROJ_TRACE=1: each distinct (fovy, aspect, zn, zf) the game
+         * asks for, with the renderer's own display mode and camera viewport
+         * at that moment (the aspect is [camera+0x48]/[camera+0x4C], scaled
+         * by the game's Widescreen mode: 1/0.75 in Anamorphic). One camera
+         * asks every frame, so a small ring of recent tuples replaces a
+         * single last one -- two projections alternating (zn 25 / 30) used
+         * to fill the whole cap. */
+        static int on = -1, n, slot;
+        static uint32_t seen[8][4];
         uint32_t a[4];
-        int k;
+        int k, hit = 0;
         if (on < 0)
             on = getenv("RECOMP_PROJ_TRACE") != NULL;
         for (k = 0; k < 4; k++)
             a[k] = MEM32(g_esp + 8 + 4 * k);
-        if (on && n < 64 && memcmp(a, last, sizeof a)) {
-            float f[4];
+        for (k = 0; k < 8; k++)
+            if (!memcmp(a, seen[k], sizeof a)) {
+                hit = 1;
+                break;
+            }
+        if (on && n < 200 && !hit) {
+            float f[4], vw = 0.0f, vh = 0.0f;
+            uint32_t r = MEM32(0x00369528u), cam;
+            uint32_t vwb, vhb;
+            int mode = -1;
             memcpy(f, a, sizeof f);
-            memcpy(last, a, sizeof a);
+            memcpy(seen[slot], a, sizeof a);
+            slot = (slot + 1) & 7;
             n++;
-            fprintf(stderr, "[PROJ] t=%lu fovy %.4f (%.1f deg) aspect %.4f zn %.3f zf %.1f in-game %d caller %08X\n",
+            if (r >= 0x10000u) {
+                mode = (int)MEM32(r + 0x16C0);
+                cam = MEM32(r + 0x13B0);
+                if (cam >= 0x10000u) {
+                    vwb = MEM32(cam + 0x48);
+                    vhb = MEM32(cam + 0x4C);
+                    memcpy(&vw, &vwb, 4);
+                    memcpy(&vh, &vhb, 4);
+                }
+            }
+            fprintf(stderr, "[PROJ] t=%lu fovy %.4f (%.1f deg) aspect %.4f zn %.3f zf %.1f in-game %d caller %08X mode %d vp %.0fx%.0f\n",
                     GetTickCount(), f[0], f[0] * 57.29578f, f[1], f[2], f[3], ssx3_InGame(),
-                    MEM32(g_esp));
+                    MEM32(g_esp), mode, vw, vh);
         }
     }
     float fk = ssx3_CamFovScale();
@@ -616,13 +656,28 @@ void sub_0024EA13(void)
         memcpy(&bits, &fovy, 4);
         ST32(g_esp + 8, bits);
     }
-    if (ssx3_WidescreenNow()) {
-        uint32_t bits = MEM32(g_esp + 12);
-        float aspect;
-        memcpy(&aspect, &bits, 4);
-        aspect *= ssx3_Aspect() * 0.75f;
-        memcpy(&bits, &aspect, 4);
-        ST32(g_esp + 12, bits);
+    {
+        /* The game's own Widescreen option (frontend Options -> Game: Normal,
+         * 16:9, Anamorphic) already scales the projection, and the renderer
+         * keeps the factor in +0x16CC: 0.75 in Anamorphic (the camera covers
+         * 4/3 of the frame's aspect so a TV can stretch the frame back), 1.0
+         * in the other two. It is what the game picks with the Xbox video
+         * flags the port reports by default (widescreen display -> Anamorphic);
+         * widening on top of it renders the 3D 4/3 too wide -- characters 25%
+         * narrow while the 2D stays right (the HUD measures square: [PROJ]
+         * shows aspect 1.7778 for 640x480). The port's widening is relative to
+         * the frame as drawn, so the game's factor comes out first. */
+        float ws = game_aspect_scale();
+        if (ssx3_WidescreenNow())
+            ws *= ssx3_Aspect() * 0.75f;
+        if (ws != 1.0f) {
+            uint32_t bits = MEM32(g_esp + 12);
+            float aspect;
+            memcpy(&aspect, &bits, 4);
+            aspect *= ws;
+            memcpy(&bits, &aspect, 4);
+            ST32(g_esp + 12, bits);
+        }
     }
     sub_0024EA13_gen();
 }
