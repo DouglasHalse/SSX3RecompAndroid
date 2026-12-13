@@ -1010,7 +1010,7 @@ static void signals_log(int sig, siginfo_t *si, uintptr_t pc)
         return;
     /* After the first 2000 entries, handled device faults are dropped: they
      * arrive hundreds a second and would bury the one that matters. */
-    if (lines > 2000 && code == 2)
+    if (lines >= 2000)
         return;
     lines++;
     p = sig_put_str(p, "sig=");
