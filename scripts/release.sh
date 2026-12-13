@@ -33,7 +33,7 @@ while [ $# -gt 1 ]; do
 done
 
 REPO=${REPO:-DouglasHalse/SSX3RecompAndroid}
-REMOTE=${REMOTE:-mine}
+REMOTE=${REMOTE:-origin}
 
 say() { printf '\n== %s\n' "$*"; }
 
@@ -46,6 +46,13 @@ say "checking the tree"
 }
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && {
     echo "tag $TAG already exists" >&2
+    exit 1
+}
+# The tag is pushed before the release is created, so a remote that is not
+# configured there strands a tag with no release behind it.
+git remote get-url "$REMOTE" >/dev/null 2>&1 || {
+    echo "remote '$REMOTE' is not configured in this repository" >&2
+    git remote >&2
     exit 1
 }
 [ -d src/recomp/gen ] && [ -n "$(ls -A src/recomp/gen 2>/dev/null)" ] || {
