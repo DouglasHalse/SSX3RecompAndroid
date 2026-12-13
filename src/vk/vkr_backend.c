@@ -576,6 +576,7 @@ static void *flip_thread(void *unused)
                 }
                 xbox_FramebufferPublishImage((const uint32_t *)full, fw, fh);
                 ssx3_FramesPresented++;
+                vkr_frame_published();
                 xbox_FramebufferPublishImageVbl((const uint32_t *)full, fw, fh, j.vblank_ms);
                 ssx3_FramesPresented++;
                 record_frame(full, fw, fh);

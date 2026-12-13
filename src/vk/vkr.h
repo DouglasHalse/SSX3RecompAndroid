@@ -128,6 +128,8 @@ void vkr_scene_run(VkrContext *c);
 
 /* RECOMP_WIDESCREEN target: 1 = show the 4:3 picture pillarboxed (menus). */
 void vkr_set_pillarbox(VkrContext *c, int on);
+/* The presenter showed a frame: the stall watch's sign of life. */
+void vkr_frame_published(void);
 /* Target shape, width / height (> 4:3 = widescreen); applies at the next
  * vkr_set_target. */
 void vkr_set_aspect(VkrContext *c, float aspect);

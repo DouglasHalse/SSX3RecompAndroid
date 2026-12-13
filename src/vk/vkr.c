@@ -554,15 +554,15 @@ static void pcache_save_locked(VkrContext *c)
  * again.
  *
  * A compile alone is not the signal: the specialised pipelines are built in the
- * background while frames keep coming, and on a slow driver one of those takes
- * seconds (measured: the whole first race on an Xclipse 940). The game is only
- * gone when a compile is in flight AND no frame has been presented since it
- * started. */
+ * background while frames keep coming, and a render-thread one can block for
+ * tens of seconds on an older driver (measured: 20 s+ at the race load on an
+ * Adreno 540, seconds on an Xclipse 940). The game is only gone when a compile
+ * is in flight AND no frame has reached the screen since it started. */
 static volatile int s_pipes_busy;
 static double s_pipe_busy_ms;
-static double s_frame_ms;                /* the last flip (vkr_flip_submit) */
-static int s_frame_seen;                 /* a flip has completed at least once */
-static int s_pipe_stall_s = 20;
+static double s_frame_ms;                /* the last published frame */
+static int s_frame_seen;                 /* one has been published */
+static int s_pipe_stall_s = 120;
 
 static void *pipe_stall_watch(void *arg)
 {
@@ -614,6 +614,16 @@ static void pipe_stall_arm(void)
 #else
 static void pipe_stall_arm(void) {}
 #endif
+
+/* A published frame is the stall watch's sign of life: a submitted one can
+ * still be minutes away from the screen on a slow device. */
+void vkr_frame_published(void)
+{
+#ifdef __ANDROID__
+    s_frame_ms = vkr_now_ms();
+    s_frame_seen = 1;
+#endif
+}
 
 /* Every pipeline goes through here: the cache is externally synchronised, and
  * a save happens off the render thread's critical path when it has grown. */
@@ -4238,10 +4248,6 @@ int vkr_flip_submit(VkrContext *c)
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     int slot = c->cur;
     VkImage frame;                       /* the finished, single-sample image */
-#ifdef __ANDROID__
-    s_frame_ms = vkr_now_ms();           /* the stall watch's "frames still come" */
-    s_frame_seen = 1;
-#endif
     vkr_offscreen_done(c);               /* the frame is the main target's */
     if (!begin_cmd(c)) return -1;
     frame = c->resolved ? c->resolved : c->color;
