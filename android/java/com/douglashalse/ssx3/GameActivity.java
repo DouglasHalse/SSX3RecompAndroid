@@ -5,8 +5,10 @@ import android.os.PowerManager;
 import android.app.GameManager;
 import android.util.Log;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 
 /**
  * The game runs under SDL's activity. From API 35 an app is edge-to-edge whether
@@ -20,6 +22,17 @@ public class GameActivity extends org.libsdl.app.SDLActivity {
     static String sMode = "unsupported";
     private PowerManager mPower;
     private PowerManager.OnThermalStatusChangedListener mThermal;
+    private boolean mBarsLogged;
+    /** Bars hidden, then shown again by a swipe or a focus round-trip. */
+    private final Runnable mRehide = this::hideSystemBars;
+    /** The settled window state, a moment after the window-style messages. */
+    private final Runnable mBarsLog = () -> {
+        Window w = getWindow();
+        Log.i(TAG, "[BARS] api " + Build.VERSION.SDK_INT
+                + " window flags 0x" + Integer.toHexString(w.getAttributes().flags)
+                + " visibility 0x"
+                + Integer.toHexString(w.getDecorView().getSystemUiVisibility()));
+    };
 
     @Override
     protected void onCreate(android.os.Bundle b) {
@@ -36,6 +49,9 @@ public class GameActivity extends org.libsdl.app.SDLActivity {
                 mPower.addThermalStatusListener(getMainExecutor(), mThermal);
             }
         }
+        /* SDL posts its own window style from its onCreate, and that message
+         * runs after onResume: apply ours behind it, not before. */
+        getWindow().getDecorView().post(this::hideSystemBars);
     }
 
     @Override
@@ -108,6 +124,25 @@ public class GameActivity extends org.libsdl.app.SDLActivity {
     }
 
     /**
+     * SDL's own re-hide runs only while its fullscreen mode is on, which a
+     * windowed session never sets, and an Android 10 build can leave the bars
+     * up after a transient reveal (issue 46). Put them away once the reveal is
+     * over; the listener fires only when the bars actually moved.
+     */
+    @Override
+    public void onSystemUiVisibilityChange(int visibility) {
+        super.onSystemUiVisibilityChange(visibility);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || !hasWindowFocus())
+            return;
+        if ((visibility & (View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION))
+                == (View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION))
+            return;
+        View decor = getWindow().getDecorView();
+        decor.removeCallbacks(mRehide);
+        decor.postDelayed(mRehide, 2000);
+    }
+
+    /**
      * The game renders 60 frames a second whatever the panel does; without this
      * a 120 Hz phone shows each of them twice and pays the display for 120.
      * The call belongs to the surface SDL presents into, not to the window.
@@ -138,12 +173,19 @@ public class GameActivity extends org.libsdl.app.SDLActivity {
     }
 
     private void hideSystemBars() {
+        Window w = getWindow();
+        /* SDL's windowed style sets FLAG_FORCE_NOT_FULLSCREEN, which outranks
+         * every decor flag below API 30 (DisplayPolicy forces the status bar
+         * shown while it is there) and is never cleared by anyone else. The
+         * port is always full-screen, so replace it with the legacy
+         * fullscreen flag SDL itself sets on a real fullscreen call. */
+        w.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             /* Hiding the bars is not enough: unless the decor is told to ignore
              * the insets it lays the surface out inside them, which leaves the
              * status bar's 30 dp as a black strip along the top of the frame. */
-            getWindow().setDecorFitsSystemWindows(false);
-            WindowInsetsController c = getWindow().getInsetsController();
+            w.setDecorFitsSystemWindows(false);
+            WindowInsetsController c = w.getInsetsController();
             if (c != null) {
                 c.hide(WindowInsets.Type.systemBars());
                 c.setSystemBarsBehavior(
@@ -152,13 +194,20 @@ public class GameActivity extends org.libsdl.app.SDLActivity {
         } else {
             /* The same on 10: the LAYOUT flags are what let the surface run
              * under where the bars would be. */
-            getWindow().getDecorView().setSystemUiVisibility(
+            w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            w.getDecorView().setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
+        if (!mBarsLogged) {
+            /* One line per process, after the window-style messages settle, so
+             * a report says what the window ended up carrying. */
+            mBarsLogged = true;
+            w.getDecorView().postDelayed(mBarsLog, 300);
         }
     }
 }
