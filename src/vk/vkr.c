@@ -561,6 +561,7 @@ static void pcache_save_locked(VkrContext *c)
 static volatile int s_pipes_busy;
 static double s_pipe_busy_ms;
 static double s_frame_ms;                /* the last flip (vkr_flip_submit) */
+static int s_frame_seen;                 /* a flip has completed at least once */
 static int s_pipe_stall_s = 20;
 
 static void *pipe_stall_watch(void *arg)
@@ -568,14 +569,19 @@ static void *pipe_stall_watch(void *arg)
     (void)arg;
     for (;;) {
         double now = vkr_now_ms();
+        /* A cold start may spend minutes in the first pipeline on old
+         * hardware (measured: 2.5 min to the first frame on an Adreno 540),
+         * and that is not a hang. After the first frame, a game that goes
+         * s_pipe_stall_s without presenting is. */
+        double limit = s_frame_seen ? s_pipe_stall_s : 300;
 
-        if (s_pipes_busy && now - s_pipe_busy_ms > 1000.0 * s_pipe_stall_s
-                && now - s_frame_ms > 1000.0 * s_pipe_stall_s) {
+        if (s_pipes_busy && now - s_pipe_busy_ms > 1000.0 * limit
+                && now - s_frame_ms > 1000.0 * limit) {
             fprintf(stderr, "[VKR] no pipeline in %d s and no frame since it "
                             "started: this driver cannot build the renderer's "
                             "shaders. Writing the software fallback; the next "
                             "start uses it.\n",
-                    s_pipe_stall_s);
+                    (int)limit);
             fflush(NULL);
             gpu_profile_persist_software("pipeline compile did not finish");
             /* stderr is a pipe that a thread copies into the log file;
@@ -4234,6 +4240,7 @@ int vkr_flip_submit(VkrContext *c)
     VkImage frame;                       /* the finished, single-sample image */
 #ifdef __ANDROID__
     s_frame_ms = vkr_now_ms();           /* the stall watch's "frames still come" */
+    s_frame_seen = 1;
 #endif
     vkr_offscreen_done(c);               /* the frame is the main target's */
     if (!begin_cmd(c)) return -1;
