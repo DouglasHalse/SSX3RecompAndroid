@@ -297,6 +297,22 @@ int main(int argc, char **argv)
      * it corrects about 200 ppm between the emulated clock and the device's. */
     setenv_def("RECOMP_AUDIO_QUEUE_MS", "85");
     setenv_def("RECOMP_AUDIO_RESAMPLE", "1");
+#ifdef SSX3_AUDIO_DIAG
+    {
+        /* Diagnostic pre-release: every launch keeps the first 40 s of the
+         * mixer and of what the device queue is handed, and counts the
+         * device's dry spells. One ordinary race is the whole report. */
+        char mix[1200], out[1200];
+        snprintf(mix, sizeof mix, "%s/audio_mix.wav", root);
+        snprintf(out, sizeof out, "%s/audio_out.wav", root);
+        setenv_def("RECOMP_AUDIO_WAV", mix);
+        setenv_def("RECOMP_AUDIO_WAV_SECS", "40");
+        setenv_def("RECOMP_AUDIO_WAV_OUT", out);
+        setenv_def("RECOMP_AUDIO_HOST", "1");
+        fprintf(stderr, "[ANDROID] audio diagnostics: %s, %s (40 s each), starvation log on\n",
+                mix, out);
+    }
+#endif
 
     fprintf(stderr, "[ANDROID] root=%s\n", root);
     {

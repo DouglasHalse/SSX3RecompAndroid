@@ -265,6 +265,15 @@ elseif(SSX3_VULKAN)
     target_compile_definitions(${PROJECT_NAME} PRIVATE SSX3_VULKAN=1)
 endif()
 
+# Audio-diagnostic build (a pre-release cut for a tester who reports a noise):
+# every launch dumps the mixer output and what the device queue is handed, and
+# turns on the starvation accounting, so one ordinary race yields everything
+# needed to trace it without asking the player to configure anything.
+option(SSX3_AUDIO_DIAG "Audio diagnostics: WAV taps and starvation log" OFF)
+if(SSX3_AUDIO_DIAG)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE SSX3_AUDIO_DIAG=1)
+endif()
+
 # MSVC-specific: large address aware, increase section limit for big generated files
 if(MSVC)
     target_link_options(${PROJECT_NAME} PRIVATE
