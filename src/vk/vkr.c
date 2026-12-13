@@ -551,21 +551,30 @@ static void pcache_save_locked(VkrContext *c)
  * from it the render thread is gone and the port shows "Loading..." for ever,
  * with no error and no way back; the only exit is out of the process. Leave a
  * note first so the next start uses the software rasteriser instead of hanging
- * again. A healthy driver needs milliseconds per pipeline (the slowest
- * measured is 120 ms), so the default 20 s is far outside normal. */
-static volatile int s_pipes_done, s_pipes_started;
-static double s_pipe_progress_ms;
+ * again.
+ *
+ * A compile alone is not the signal: the specialised pipelines are built in the
+ * background while frames keep coming, and on a slow driver one of those takes
+ * seconds (measured: the whole first race on an Xclipse 940). The game is only
+ * gone when a compile is in flight AND no frame has been presented since it
+ * started. */
+static volatile int s_pipes_busy;
+static double s_pipe_busy_ms;
+static double s_frame_ms;                /* the last flip (vkr_flip_submit) */
 static int s_pipe_stall_s = 20;
 
 static void *pipe_stall_watch(void *arg)
 {
     (void)arg;
     for (;;) {
-        if (s_pipes_started > s_pipes_done
-                && vkr_now_ms() - s_pipe_progress_ms > 1000.0 * s_pipe_stall_s) {
-            fprintf(stderr, "[VKR] no pipeline in %d s with one in flight: this "
-                            "driver cannot build the renderer's shaders. Writing "
-                            "the software fallback; the next start uses it.\n",
+        double now = vkr_now_ms();
+
+        if (s_pipes_busy && now - s_pipe_busy_ms > 1000.0 * s_pipe_stall_s
+                && now - s_frame_ms > 1000.0 * s_pipe_stall_s) {
+            fprintf(stderr, "[VKR] no pipeline in %d s and no frame since it "
+                            "started: this driver cannot build the renderer's "
+                            "shaders. Writing the software fallback; the next "
+                            "start uses it.\n",
                     s_pipe_stall_s);
             fflush(NULL);
             gpu_profile_persist_software("pipeline compile did not finish");
@@ -591,7 +600,8 @@ static void pipe_stall_arm(void)
     e = getenv("RECOMP_GPU_STALL_S");
     if (e && atoi(e) > 0)
         s_pipe_stall_s = atoi(e);
-    s_pipe_progress_ms = vkr_now_ms();
+    s_pipe_busy_ms = vkr_now_ms();
+    s_frame_ms = vkr_now_ms();          /* the boot's first frame is not a stall */
     if (pthread_create(&th, NULL, pipe_stall_watch, NULL) == 0)
         pthread_detach(th);
 }
@@ -608,13 +618,13 @@ static VkResult pcache_graphics(VkrContext *c, const VkGraphicsPipelineCreateInf
 
     pipe_stall_arm();
 #ifdef __ANDROID__
-    s_pipes_started++;
+    if (s_pipes_busy++ == 0)
+        s_pipe_busy_ms = vkr_now_ms();
 #endif
     pthread_mutex_lock(&c->pc_lock);
     r = vkCreateGraphicsPipelines(c->dev, c->pcache, 1, pi, NULL, out);
 #ifdef __ANDROID__
-    s_pipes_done++;
-    s_pipe_progress_ms = vkr_now_ms();
+    s_pipes_busy--;
 #endif
     if (r == VK_SUCCESS && ++c->pcache_dirty >= 16
             && vkr_now_ms() - c->pcache_saved_at > 5000.0)
@@ -2022,6 +2032,8 @@ VkrContext *vkr_create(void)
             }
         di.enabledExtensionCount = n_ext;
         di.ppEnabledExtensionNames = n_ext ? exts : NULL;
+        di.queueCreateInfoCount = 1;
+        di.pQueueCreateInfos = &qi;
     }
     if (vkCreateDevice(c->phys, &di, NULL, &c->dev) != VK_SUCCESS) goto fail;
     if (c->push_desc) {
@@ -4220,6 +4232,9 @@ int vkr_flip_submit(VkrContext *c)
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     int slot = c->cur;
     VkImage frame;                       /* the finished, single-sample image */
+#ifdef __ANDROID__
+    s_frame_ms = vkr_now_ms();           /* the stall watch's "frames still come" */
+#endif
     vkr_offscreen_done(c);               /* the frame is the main target's */
     if (!begin_cmd(c)) return -1;
     frame = c->resolved ? c->resolved : c->color;
