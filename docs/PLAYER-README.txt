@@ -9,7 +9,8 @@ SSX 3 -- static recompilation for Windows
    included here.
 
 3. Run launcher.exe, press Browse and pick the folder that holds
-   default.xbe. The launcher checks that it is SSX 3 (PAL).
+   default.xbe. The launcher checks that it is SSX 3 (PAL). This download
+   plays the PAL disc only; for NTSC-U, build from source (docs/PORTS.md).
    Choose resolution, aspect ratio, CRT shader and so on, then press Play.
 
 Requirements
@@ -56,6 +57,31 @@ HD textures
 
 Saves are written next to the game files (UDATA). Logs go to a logs
 folder next to the game folder; "Open logs" in the launcher shows them.
+
+Smoothness and variable refresh
+  The game runs at 60 frames a second, and "Frame pacing: Auto" in the
+  launcher shows them evenly:
+  - On a 60, 120 or 240 Hz display every frame is on screen for the same
+    time.
+  - On a G-Sync / FreeSync / HDMI VRR display (turn it on in the graphics
+    driver, and on the monitor or TV) the frames arrive exactly 1/60 s
+    apart and the display follows them. G-Sync only works for the window
+    in front.
+  - On a 144 or 165 Hz display without variable refresh, 60 frames cannot
+    be spread evenly over its refreshes: the launcher says so under Frame
+    pacing. Turn variable refresh on, or set the display to 120 Hz.
+
+Frame rate above 60
+  "Frame rate" in the launcher (also in the F1 menu, from the next start)
+  shows 120, 144, 165, 240 or as many frames a second as the PC can draw.
+  The game still runs at 60 -- same speed, same physics -- and the extra
+  frames are drawn between the game's own, blended from one to the next.
+  - It adds one game frame (17 ms) of delay; on a fast display that is
+    usually a fair trade, on a 60 Hz display keep it at 60.
+  - It needs a fast CPU for 240 / Unlimited; 120 and 144 are easy.
+  - For a 144 or 165 Hz display without variable refresh, pick the
+    display's own rate: every frame then lands on a refresh.
+  - Not at 480p, and motion blur is turned off with it.
 
 Reporting a problem
   Every session writes a log: the settings, the menus and events you

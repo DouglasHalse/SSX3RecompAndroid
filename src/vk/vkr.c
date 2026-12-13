@@ -32,6 +32,7 @@
 #include "scene_frag_ms_spv.h"
 #ifdef _WIN32
 #include <windows.h>
+#include <vulkan/vulkan_win32.h>
 #define strtok_r strtok_s
 #else
 #include <time.h>
@@ -137,6 +138,8 @@ typedef struct {
 } DscEnt;
 
 /* What one frame in flight owns: recorded while the previous one renders. */
+#define VKR_HF_MAX 4             /* images published per game frame, at most (RECOMP_FPS) */
+
 typedef struct {
     VkCommandBuffer cmd;
     VkFence fence;
@@ -165,6 +168,11 @@ typedef struct {
     DscEnt *dent;
     uint32_t dent_cap, dent_n;
     uint32_t dgen;                  /* tex_gen the pool was filled under */
+    int sh_tex;                     /* the shared texture the frame was copied into; -1 none */
+    int sh_x[VKR_HF_MAX - 1];       /* more of them: the frame's extra images (RECOMP_FPS) */
+    int sh_xn;
+    uint32_t sh_w, sh_h;
+    double submit_ms;               /* when the frame was submitted (RECOMP_FRAME_STATS) */
 } VkrFrame;
 
 /* What a profiled draw was (RECOMP_VKR_GPUPROF). */
@@ -175,7 +183,35 @@ typedef struct VkrProfDraw {
 } VkrProfDraw;
 #define VKR_PROF_MAX 8192
 
+#define VKR_SHARED 20            /* at most: 4, or 20 for frames above 60 (RECOMP_FPS) */
 struct VkrContext {
+    /* Frames shared with the window's D3D11 presenter (Windows, see
+     * gpu_present.c): the finished frame is copied into one of these on the
+     * GPU instead of being read back for the CPU to copy and upload. */
+    int sh_ext;                     /* external memory win32 + keyed mutex enabled */
+    uint8_t luid[8];
+    int luid_ok;
+    VkImage sh_img[VKR_SHARED];
+    VkDeviceMemory sh_mem[VKR_SHARED];
+    uint32_t sh_w, sh_h;
+    int sh_n, sh_next;
+    int hf_k;                       /* images per game frame (RECOMP_FPS / 60; 1 = off) */
+    /* The blend of the next vsh draws with the previous game frame's
+     * (xbox_vsh.vert push constants 84..96): vec4 bases in the upload
+     * buffer and t; t = 0 = off (every draw pushes them). */
+    uint32_t hf_prev_in, hf_prev_const;     /* set by vkr_draw_vsh from the pointers below */
+    float hf_t;
+    const float *hf_prev_in_p;              /* the previous frame's inputs (same layout) */
+    const float (*hf_prev_const_p)[4];      /* and constants; NULL = no blend */
+    float hf_pk_cache[192][4];              /* the last uploaded previous constants ... */
+    uint32_t hf_pk_off, hf_pk_serial;       /* ... and where (valid for this upload buffer) */
+    int (*sh_claim)(int);           /* the presenter's "texture i is free: mine" (vkr_shared_claim_fn) */
+    int hf_extra;                   /* this submit is an image between game frames: shared copy only */
+    int hf_replay;                  /* those images are replayed frames: no repeat copies */
+    int sh_off;                     /* this submit must not use them (vkr_read_back) */
+    int sh_dead;                    /* presenter stopped releasing them: readback for good */
+    int sh_timeouts;                /* keyed-mutex timeouts in a row */
+    int want_full;                  /* read the full image back as well (recording, tests) */
     VkInstance inst;
     VkPhysicalDevice phys;
     VkDevice dev;
@@ -515,22 +551,37 @@ static void pcache_save_locked(VkrContext *c)
  * from it the render thread is gone and the port shows "Loading..." for ever,
  * with no error and no way back; the only exit is out of the process. Leave a
  * note first so the next start uses the software rasteriser instead of hanging
- * again. A healthy driver needs milliseconds per pipeline (the slowest
- * measured is 120 ms), so the default 20 s is far outside normal. */
-static volatile int s_pipes_done, s_pipes_started;
-static double s_pipe_progress_ms;
-static int s_pipe_stall_s = 20;
+ * again.
+ *
+ * A compile alone is not the signal: the specialised pipelines are built in the
+ * background while frames keep coming, and a render-thread one can block for
+ * tens of seconds on an older driver (measured: 20 s+ at the race load on an
+ * Adreno 540, seconds on an Xclipse 940). The game is only gone when a compile
+ * is in flight AND no frame has reached the screen since it started. */
+static volatile int s_pipes_busy;
+static double s_pipe_busy_ms;
+static double s_frame_ms;                /* the last published frame */
+static int s_frame_seen;                 /* one has been published */
+static int s_pipe_stall_s = 120;
 
 static void *pipe_stall_watch(void *arg)
 {
     (void)arg;
     for (;;) {
-        if (s_pipes_started > s_pipes_done
-                && vkr_now_ms() - s_pipe_progress_ms > 1000.0 * s_pipe_stall_s) {
-            fprintf(stderr, "[VKR] no pipeline in %d s with one in flight: this "
-                            "driver cannot build the renderer's shaders. Writing "
-                            "the software fallback; the next start uses it.\n",
-                    s_pipe_stall_s);
+        double now = vkr_now_ms();
+        /* A cold start may spend minutes in the first pipeline on old
+         * hardware (measured: 2.5 min to the first frame on an Adreno 540),
+         * and that is not a hang. After the first frame, a game that goes
+         * s_pipe_stall_s without presenting is. */
+        double limit = s_frame_seen ? s_pipe_stall_s : 300;
+
+        if (s_pipes_busy && now - s_pipe_busy_ms > 1000.0 * limit
+                && now - s_frame_ms > 1000.0 * limit) {
+            fprintf(stderr, "[VKR] no pipeline in %d s and no frame since it "
+                            "started: this driver cannot build the renderer's "
+                            "shaders. Writing the software fallback; the next "
+                            "start uses it.\n",
+                    (int)limit);
             fflush(NULL);
             gpu_profile_persist_software("pipeline compile did not finish");
             /* stderr is a pipe that a thread copies into the log file;
@@ -555,13 +606,24 @@ static void pipe_stall_arm(void)
     e = getenv("RECOMP_GPU_STALL_S");
     if (e && atoi(e) > 0)
         s_pipe_stall_s = atoi(e);
-    s_pipe_progress_ms = vkr_now_ms();
+    s_pipe_busy_ms = vkr_now_ms();
+    s_frame_ms = vkr_now_ms();          /* the boot's first frame is not a stall */
     if (pthread_create(&th, NULL, pipe_stall_watch, NULL) == 0)
         pthread_detach(th);
 }
 #else
 static void pipe_stall_arm(void) {}
 #endif
+
+/* A published frame is the stall watch's sign of life: a submitted one can
+ * still be minutes away from the screen on a slow device. */
+void vkr_frame_published(void)
+{
+#ifdef __ANDROID__
+    s_frame_ms = vkr_now_ms();
+    s_frame_seen = 1;
+#endif
+}
 
 /* Every pipeline goes through here: the cache is externally synchronised, and
  * a save happens off the render thread's critical path when it has grown. */
@@ -572,13 +634,13 @@ static VkResult pcache_graphics(VkrContext *c, const VkGraphicsPipelineCreateInf
 
     pipe_stall_arm();
 #ifdef __ANDROID__
-    s_pipes_started++;
+    if (s_pipes_busy++ == 0)
+        s_pipe_busy_ms = vkr_now_ms();
 #endif
     pthread_mutex_lock(&c->pc_lock);
     r = vkCreateGraphicsPipelines(c->dev, c->pcache, 1, pi, NULL, out);
 #ifdef __ANDROID__
-    s_pipes_done++;
-    s_pipe_progress_ms = vkr_now_ms();
+    s_pipes_busy--;
 #endif
     if (r == VK_SUCCESS && ++c->pcache_dirty >= 16
             && vkr_now_ms() - c->pcache_saved_at > 5000.0)
@@ -891,8 +953,9 @@ static int make_layout(VkrContext *c)
     if (!c->push_desc)
         b[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    VkPushConstantRange pcr[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 64},
-                                  {VK_SHADER_STAGE_FRAGMENT_BIT, 64, 20}};
+    VkPushConstantRange pcr[3] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 64},
+                                  {VK_SHADER_STAGE_FRAGMENT_BIT, 64, 20},
+                                  {VK_SHADER_STAGE_VERTEX_BIT, 84, 12}};   /* high-FPS blend (xbox_vsh.vert) */
     VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 
     c->vs = shader(c, xbox_vert_spv, xbox_vert_spv_len);
@@ -917,7 +980,7 @@ static int make_layout(VkrContext *c)
     di.bindingCount = 3; di.pBindings = b;
     CK(vkCreateDescriptorSetLayout(c->dev, &di, NULL, &c->dsl));
     li.setLayoutCount = 1; li.pSetLayouts = &c->dsl;
-    li.pushConstantRangeCount = 2; li.pPushConstantRanges = pcr;
+    li.pushConstantRangeCount = 3; li.pPushConstantRanges = pcr;
     CK(vkCreatePipelineLayout(c->dev, &li, NULL, &c->layout));
     return 1;
 }
@@ -1712,8 +1775,6 @@ VkrContext *vkr_create(void)
     void *map;
     int f, push_core;
     uint32_t dev_api;
-    const char *dev_exts[2];
-    uint32_t ndev_exts = 0;
 
     if (!c) return NULL;
     c->bc7 = -1;
@@ -1932,20 +1993,64 @@ VkrContext *vkr_create(void)
         di.pNext = next;
     }
     {
-        /* dev_exts outlives this block: di keeps the pointer into vkCreateDevice. */
-#ifdef SSX3_VK_PUSH_DESC_EXT
-        if (c->push_desc)
-            dev_exts[ndev_exts++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
-#else
-        if (c->push_desc && !push_core)
-            dev_exts[ndev_exts++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+        /* Device extensions, together: the push-descriptor one a Vulkan 1.3
+         * driver needs (above), the extended-dynamic-state one a 1.1 driver
+         * does, the two frame sharing needs on Windows (PR #26;
+         * RECOMP_PRESENT_SHARED=0: not even asked for, plus the device's LUID to
+         * check the window's D3D11 device is on the same GPU), and MoltenVK's
+         * portability subset (macOS, PR #33: the spec requires it when the
+         * device lists it). */
+        static const char *exts[8];
+        static VkExtensionProperties ep[1024];
+        uint32_t ne = 1024, k, n_ext = 0;
+        if (vkEnumerateDeviceExtensionProperties(c->phys, NULL, &ne, ep) < 0)
+            ne = 0;
+#ifdef _WIN32
+        {
+            const char *e = getenv("RECOMP_PRESENT_SHARED");
+            uint32_t shave = 0;
+            VkPhysicalDeviceIDProperties idp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+            VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            if (!(e && e[0] == '0')) {
+                for (k = 0; k < ne; k++)
+                    if (!strcmp(ep[k].extensionName, VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME)
+                        || !strcmp(ep[k].extensionName, VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME))
+                        shave++;
+                if (shave == 2) {
+                    exts[n_ext++] = VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
+                    exts[n_ext++] = VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME;
+                    c->sh_ext = 1;
+                }
+            }
+            p2.pNext = &idp;
+            vkGetPhysicalDeviceProperties2(c->phys, &p2);
+            if (idp.deviceLUIDValid) {
+                memcpy(c->luid, idp.deviceLUID, 8);
+                c->luid_ok = 1;
+            }
+        }
 #endif
+        if (c->push_desc) {
+#ifdef SSX3_VK_PUSH_DESC_EXT
+            exts[n_ext++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+#else
+            if (!push_core)
+                exts[n_ext++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+#endif
+        }
         if (c->eds_ext)
-            dev_exts[ndev_exts++] = "VK_EXT_extended_dynamic_state";
-        di.enabledExtensionCount = ndev_exts;
-        di.ppEnabledExtensionNames = ndev_exts ? dev_exts : NULL;
+            exts[n_ext++] = "VK_EXT_extended_dynamic_state";
+        for (k = 0; k < ne; k++)
+            if (!strcmp(ep[k].extensionName, "VK_KHR_portability_subset")) {
+                exts[n_ext++] = "VK_KHR_portability_subset";
+                fprintf(stderr, "[VKR] portability subset enabled\n");
+                break;
+            }
+        di.enabledExtensionCount = n_ext;
+        di.ppEnabledExtensionNames = n_ext ? exts : NULL;
+        di.queueCreateInfoCount = 1;
+        di.pQueueCreateInfos = &qi;
     }
-    di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi;
     if (vkCreateDevice(c->phys, &di, NULL, &c->dev) != VK_SUCCESS) goto fail;
     if (c->push_desc) {
 #ifdef SSX3_VK_PUSH_DESC_EXT
@@ -3089,6 +3194,11 @@ VkrTex *vkr_tex_create(VkrContext *c, uint64_t key, uint32_t w, uint32_t h,
  * levels distant surfaces shimmer and anisotropic filtering has nothing to
  * blend. Not for textures later rewritten with vkr_tex_update. Off with
  * RECOMP_TEX_MIPS=0. */
+/* RECOMP_VKR_STATS: time in vkAllocateMemory for textures (vkr_backend.c's
+ * [VKRSTAT] line takes and clears it once a second; PR #24/#26). */
+double g_vkr_alloc_ms;
+unsigned g_vkr_allocs;
+
 VkrTex *vkr_tex_create_ex(VkrContext *c, uint64_t key, uint32_t w, uint32_t h,
                           const uint32_t *pixels, int mips)
 {
@@ -3122,8 +3232,14 @@ VkrTex *vkr_tex_create_ex(VkrContext *c, uint64_t key, uint32_t w, uint32_t h,
     vkGetImageMemoryRequirements(c->dev, t->img, &mr);
     m = find_mem(c, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     ai.allocationSize = mr.size; ai.memoryTypeIndex = (uint32_t)(m < 0 ? 0 : m);
-    if (vkAllocateMemory(c->dev, &ai, NULL, &t->mem) != VK_SUCCESS) {
-        vkDestroyImage(c->dev, t->img, NULL); free(t); return NULL;
+    {
+        double a0 = vkr_now_ms();
+        VkResult ar = vkAllocateMemory(c->dev, &ai, NULL, &t->mem);
+        g_vkr_alloc_ms += vkr_now_ms() - a0;
+        g_vkr_allocs++;
+        if (ar != VK_SUCCESS) {
+            vkDestroyImage(c->dev, t->img, NULL); free(t); return NULL;
+        }
     }
     vkBindImageMemory(c->dev, t->img, t->mem, 0);
     vi.image = t->img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = ii.format;
@@ -3443,7 +3559,11 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
         c->white = vkr_tex_create(c, 0x77686974ull, 1, 1, &white);
         if (!c->white) return 0;
     }
-    buf_room(c, (size_t)in_bytes + (size_t)nidx * 4 + prog_bytes + sizeof c->vsh_consts + sizeof st->u + 512);
+    {
+        int blend = c->hf_t > 0.0f && c->hf_prev_in_p && c->hf_prev_const_p;
+        buf_room(c, (size_t)in_bytes * (blend ? 2 : 1) + (size_t)nidx * 4 + prog_bytes
+                    + sizeof c->vsh_consts * (blend ? 2 : 1) + sizeof st->u + 544);
+    }
     if (!begin_cmd(c)) return 0;
     begin_pass(c);
     if (!c->in_pass) return 0;
@@ -3466,6 +3586,29 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     ib = vb + in_bytes;
     ub = (ib + nidx * 4 + 255) & ~255u;
     end = ub + (uint32_t)sizeof st->u;
+    c->hf_prev_in = c->hf_prev_const = 0;
+    if (c->hf_t > 0.0f && c->hf_prev_in_p && c->hf_prev_const_p) {
+        /* High frame rates: the previous frame's inputs and constants next
+         * to this draw's; the shader blends them by hf_t. */
+        uint32_t pi = (end + 15) & ~15u, pk;
+        int reuse = c->hf_pk_serial == c->upload_serial && c->hf_pk_off
+                    && !memcmp(c->hf_pk_cache, c->hf_prev_const_p, sizeof c->hf_pk_cache);
+        end = pi + in_bytes;
+        pk = reuse ? c->hf_pk_off : end;           /* the previous constants: shared by draws in a row */
+        if (!reuse)
+            end = pk + (uint32_t)sizeof c->vsh_consts;
+        if (end <= VKR_BUF_BYTES) {
+            memcpy(c->buf_map + pi, c->hf_prev_in_p, in_bytes);
+            if (!reuse) {
+                memcpy(c->buf_map + pk, c->hf_prev_const_p, sizeof c->vsh_consts);
+                memcpy(c->hf_pk_cache, c->hf_prev_const_p, sizeof c->hf_pk_cache);
+                c->hf_pk_off = pk;
+                c->hf_pk_serial = c->upload_serial;
+            }
+            c->hf_prev_in = pi / 16;
+            c->hf_prev_const = pk / 16;
+        }
+    }
     if (end > VKR_BUF_BYTES) {
         up_full(c, end - c->buf_used);
         return 0;
@@ -3501,6 +3644,13 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     }
     pcu[0] = vb / 16; pcu[1] = nin ? nin : 1; pcu[2] = po / 16; pcu[3] = co / 16;
     vkCmdPushConstants(c->cmd, c->layout, VK_SHADER_STAGE_VERTEX_BIT, 32, 16, pcu);
+    {
+        uint32_t hf[3];
+        float t = c->hf_prev_in ? c->hf_t : 0.0f;    /* no previous data: unblended */
+        hf[0] = c->hf_prev_in; hf[1] = c->hf_prev_const;
+        memcpy(&hf[2], &t, 4);
+        vkCmdPushConstants(c->cmd, c->layout, VK_SHADER_STAGE_VERTEX_BIT, 84, 12, hf);
+    }
     pcf[0] = st->alpha_func; pcf[1] = st->alpha_ref;
     {
         float ws = st->w_buffer ? 1.0f / c->zmax : 0.0f;
@@ -3894,6 +4044,204 @@ void vkr_scene_run(VkrContext *c)
     c->scene_done = 1;
 }
 
+/* ---- Shared frames (Windows) ---- */
+static void shared_free(VkrContext *c)
+{
+    int i;
+    for (i = 0; i < c->sh_n; i++) {
+        if (c->sh_img[i]) vkDestroyImage(c->dev, c->sh_img[i], NULL);
+        if (c->sh_mem[i]) vkFreeMemory(c->dev, c->sh_mem[i], NULL);
+        c->sh_img[i] = VK_NULL_HANDLE;
+        c->sh_mem[i] = VK_NULL_HANDLE;
+    }
+    c->sh_n = 0;
+    c->sh_w = c->sh_h = 0;
+}
+
+int vkr_shared_wanted(VkrContext *c, uint32_t *w, uint32_t *h, uint8_t luid[8])
+{
+    if (!c->sh_ext || !c->luid_ok || (c->scale == 1.0f && c->scale_x == 1.0f))
+        return 0;
+    *w = c->sw; *h = c->sh;
+    memcpy(luid, c->luid, 8);
+    return c->sh_n == 0 || c->sh_w != c->sw || c->sh_h != c->sh;
+}
+
+/* Import the presenter's four textures (NT handles of D3D11 textures with a
+ * keyed mutex each), w x h. 1 on success; 0 leaves sharing off. */
+int vkr_shared_import(VkrContext *c, void *const handles[VKR_SHARED], int n, uint32_t w, uint32_t h,
+                      const uint8_t luid[8])
+{
+#ifdef _WIN32
+    PFN_vkGetMemoryWin32HandlePropertiesKHR props_fn =
+        (PFN_vkGetMemoryWin32HandlePropertiesKHR)vkGetDeviceProcAddr(c->dev,
+                                                                     "vkGetMemoryWin32HandlePropertiesKHR");
+    int i;
+    vkDeviceWaitIdle(c->dev);
+    shared_free(c);
+    if (!c->sh_ext || !props_fn || memcmp(luid, c->luid, 8)) {
+        if (memcmp(luid, c->luid, 8))
+            fprintf(stderr, "[VKR] the window's D3D11 device is on another GPU: frames are copied through the CPU\n");
+        return 0;
+    }
+    if (n > VKR_SHARED)
+        n = VKR_SHARED;
+    {
+        /* RECOMP_FPS (docs/HIGH-FPS.md): K images per game frame -- 120 -> 2,
+         * 240 or 0 (unlimited) -> 4; each needs its own texture in flight. */
+        const char *f = getenv("RECOMP_FPS");
+        int fps = f && *f ? atoi(f) : 60;
+        c->hf_k = fps == 60 ? 1 : fps <= 0 ? VKR_HF_MAX : (fps + 30) / 60;
+        if (c->hf_k < 1) c->hf_k = 1;
+        if (c->hf_k > VKR_HF_MAX) c->hf_k = VKR_HF_MAX;
+        if (c->hf_k > 1 && n < 20)
+            c->hf_k = 1;
+    }
+    for (i = 0; i < n; i++) {
+        VkExternalMemoryImageCreateInfo emi = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+        VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        VkMemoryWin32HandlePropertiesKHR hp = {VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR};
+        VkImportMemoryWin32HandleInfoKHR imp = {VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR};
+        VkMemoryDedicatedAllocateInfo ded = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        VkMemoryRequirements mr;
+        uint32_t t, bits;
+        emi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+        ii.pNext = &emi;
+        ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_B8G8R8A8_UNORM;
+        ii.extent.width = w; ii.extent.height = h; ii.extent.depth = 1;
+        ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vkCreateImage(c->dev, &ii, NULL, &c->sh_img[i]) != VK_SUCCESS)
+            goto fail;
+        c->sh_n = i + 1;
+        vkGetImageMemoryRequirements(c->dev, c->sh_img[i], &mr);
+        if (props_fn(c->dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT, (HANDLE)handles[i], &hp)
+            != VK_SUCCESS)
+            goto fail;
+        bits = mr.memoryTypeBits & hp.memoryTypeBits;
+        for (t = 0; t < c->mem.memoryTypeCount && !(bits & (1u << t)); t++)
+            ;
+        if (t == c->mem.memoryTypeCount)
+            goto fail;
+        imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+        imp.handle = (HANDLE)handles[i];
+        ded.image = c->sh_img[i];
+        imp.pNext = &ded;
+        ai.pNext = &imp;
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = t;
+        if (vkAllocateMemory(c->dev, &ai, NULL, &c->sh_mem[i]) != VK_SUCCESS
+            || vkBindImageMemory(c->dev, c->sh_img[i], c->sh_mem[i], 0) != VK_SUCCESS)
+            goto fail;
+    }
+    c->sh_w = w; c->sh_h = h; c->sh_next = 0;
+    fprintf(stderr, "[VKR] frames shared with the window (%ux%u, %d textures): no CPU copies\n",
+            w, h, n);
+    return 1;
+fail:
+    fprintf(stderr, "[VKR] importing the window's frame textures failed: frames are copied through the CPU\n");
+    shared_free(c);
+    c->sh_ext = 0;                          /* do not try again */
+    return 0;
+#else
+    (void)c; (void)handles; (void)w; (void)h; (void)luid;
+    return 0;
+#endif
+}
+
+void vkr_want_full(VkrContext *c, int on)
+{
+    c->want_full = on;
+}
+
+/* The shared texture frame slot's image went into (its size in *w, *h), or -1. */
+int vkr_frame_shared(VkrContext *c, int slot, uint32_t *w, uint32_t *h)
+{
+    *w = c->fr[slot].sh_w; *h = c->fr[slot].sh_h;
+    return c->fr[slot].sh_tex;
+}
+
+/* The frame's extra images (RECOMP_FPS): how many, and the k-th's texture. */
+int vkr_frame_shared_extra(VkrContext *c, int slot, int k)
+{
+    return k >= 0 && k < c->fr[slot].sh_xn ? c->fr[slot].sh_x[k] : (k < 0 ? c->fr[slot].sh_xn : -1);
+}
+
+/* Copy src (TRANSFER_SRC_OPTIMAL, sw x sh) into the next shared texture.
+ * 1 when done; the submit then takes the texture's keyed mutex. */
+static int shared_copy_to(VkrContext *c, VkImage src);
+
+static int shared_copy(VkrContext *c, int slot, VkImage src)
+{
+    int t = shared_copy_to(c, src), k;
+    c->fr[slot].sh_xn = 0;
+    if (t < 0)
+        return 0;
+    c->fr[slot].sh_tex = t;
+    c->fr[slot].sh_w = c->sw; c->fr[slot].sh_h = c->sh;
+    /* RECOMP_FPS: the frame's extra images (repeats until interpolation,
+     * docs/HIGH-FPS.md items 3-5), each into its own texture. */
+    for (k = 1; k < (c->hf_replay || c->hf_extra ? 1 : c->hf_k); k++) {
+        int x = shared_copy_to(c, src);
+        if (x < 0)
+            break;
+        c->fr[slot].sh_x[c->fr[slot].sh_xn++] = x;
+    }
+    return 1;
+}
+
+/* Copy src into the next shared texture: its index, or -1. */
+static int shared_copy_to(VkrContext *c, VkImage src)
+{
+    VkImageCopy ic = {0};
+    VkImageMemoryBarrier2 b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    VkDependencyInfo di = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    int t = c->sh_next;
+    if (!c->sh_n || c->sh_off || c->sh_dead || c->sh_w != c->sw || c->sh_h != c->sh)
+        return -1;
+    if (c->sh_claim) {
+        /* Only a texture the presenter has handed back (it may still hold
+         * queued frames' textures): claimed, or none this time. */
+        int tries;
+        for (tries = 0; tries < c->sh_n && !c->sh_claim(t); tries++)
+            t = (t + 1) % c->sh_n;
+        if (tries == c->sh_n) {
+            static int said;
+            if (said < 5 && ++said)
+                fprintf(stderr, "[VKR] no shared texture free (all %d with the window): this frame read back\n",
+                        c->sh_n);
+            return -1;
+        }
+    }
+    b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    b.subresourceRange.levelCount = 1; b.subresourceRange.layerCount = 1;
+    b.image = c->sh_img[t];
+    /* From the presenter (the external queue family); its contents are not kept. */
+    b.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT; b.srcAccessMask = 0;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT; b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL; b.dstQueueFamilyIndex = c->qfam;
+    di.imageMemoryBarrierCount = 1; di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(c->cmd, &di);
+    ic.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ic.srcSubresource.layerCount = 1;
+    ic.dstSubresource = ic.srcSubresource;
+    ic.extent.width = c->sw; ic.extent.height = c->sh; ic.extent.depth = 1;
+    vkCmdCopyImage(c->cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   c->sh_img[t], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
+    /* To the presenter. */
+    b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT; b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT; b.dstAccessMask = 0;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = c->qfam; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+    vkCmdPipelineBarrier2(c->cmd, &di);
+    c->sh_next = (t + 1) % c->sh_n;
+    return t;
+}
+
 int vkr_flip_submit(VkrContext *c)
 {
     VkBufferImageCopy cp = {0};
@@ -3901,18 +4249,28 @@ int vkr_flip_submit(VkrContext *c)
     int slot = c->cur;
     VkImage frame;                       /* the finished, single-sample image */
     vkr_offscreen_done(c);               /* the frame is the main target's */
-    /* The flip thread reads the slot later, when c->sw/sh may be a render-to-texture
-     * target's (a 512x512 shadow map): keep the frame's own size with it. */
-    c->fr[slot].rbh_w = c->sw;
-    c->fr[slot].rbh_h = c->sh;
     if (!begin_cmd(c)) return -1;
     frame = c->resolved ? c->resolved : c->color;
     if (c->squeeze_all > 0.5f) {
-        /* Pillarboxed frame: the bars are black (nothing draws there). */
+        /* Pillarboxed frame: the bars are black (nothing draws there).
+         * The right bar also takes the menus' overscan strip: SSX 3's menu
+         * backgrounds stop ~9 guest pixels short of x = 640 (hidden by a TV's
+         * overscan), and what the game still draws there -- the end of the
+         * title rule, bits of snowflakes, a stray mark -- showed as broken
+         * lines at the picture's right edge on a monitor (the Windows build
+         * too). RECOMP_MENU_CROP_R=<guest px> (default 9, 0 = off). */
+        static int crop_r = -1;
         VkClearAttachment ca = {VK_IMAGE_ASPECT_COLOR_BIT, 0, {{{0, 0, 0, 1}}}};
-        uint32_t bw = (uint32_t)(((float)c->sw - (float)c->w * c->scale) * 0.5f);
+        uint32_t bw = (uint32_t)(((float)c->sw - (float)c->w * c->scale) * 0.5f), bwr;
+        if (crop_r < 0) {
+            const char *e = getenv("RECOMP_MENU_CROP_R");
+            crop_r = e && *e ? atoi(e) : 9;
+            if (crop_r < 0 || crop_r > 64) crop_r = 9;
+        }
+        bwr = bw + (uint32_t)((float)crop_r * c->scale + 0.5f);
+        if (bwr > c->sw / 2) bwr = bw;
         VkClearRect cr[2] = {{{{0, 0}, {bw, c->sh}}, 0, 1},
-                             {{{(int32_t)(c->sw - bw), 0}, {bw, c->sh}}, 0, 1}};
+                             {{{(int32_t)(c->sw - bwr), 0}, {bwr, c->sh}}, 0, 1}};
         if (bw) {
             begin_pass(c);
             vkCmdClearAttachments(c->cmd, 1, &ca, 2, cr);
@@ -3948,22 +4306,36 @@ int vkr_flip_submit(VkrContext *c)
     cp.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     cp.imageSubresource.layerCount = 1;
     cp.imageExtent.depth = 1;
+    /* The flip thread reads the slot later, when c->sw/sh may be a
+     * render-to-texture target's (a 512x512 shadow map): the frame keeps its
+     * own size, set where it is read back (#14); 0 = not read back (it went
+     * to a shared texture, #26). */
+    c->fr[slot].rbh_w = c->fr[slot].rbh_h = 0;
+    c->fr[slot].sh_tex = -1;
+    c->fr[slot].sh_xn = 0;
     if (c->scale == 1.0f && c->scale_x == 1.0f) {
         cp.imageExtent.width = c->w; cp.imageExtent.height = c->h;
         vkCmdCopyImageToBuffer(c->cmd, frame, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                c->fr[slot].rb, 1, &cp);
     } else {
         /* The full image for the presenter, and a filtered guest-size copy
-         * for guest memory (what the title and the screenshots read). */
+         * for guest memory (what the title and the screenshots read). The
+         * full image goes to a shared texture on the GPU when there is one,
+         * else it is read back for the CPU path. */
         VkImageBlit bl = {0};
+        VkImage out = frame;
         cp.imageExtent.width = c->sw; cp.imageExtent.height = c->sh;
         if (c->crt_in) {
             crt_pass(c, frame);
-            vkCmdCopyImageToBuffer(c->cmd, c->crt_out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            out = c->crt_out;
+        }
+        int sh_ok = shared_copy(c, slot, out);
+        if ((!sh_ok && !c->hf_extra) || c->want_full) {
+            c->fr[slot].rbh_w = c->sw; c->fr[slot].rbh_h = c->sh;
+            vkCmdCopyImageToBuffer(c->cmd, out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    c->fr[slot].rbh, 1, &cp);
-        } else
-            vkCmdCopyImageToBuffer(c->cmd, frame, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                   c->fr[slot].rbh, 1, &cp);
+        }
+        if (!c->hf_extra) {             /* an image between game frames: the window's only */
         barrier(c, c->down, VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
@@ -3981,6 +4353,7 @@ int vkr_flip_submit(VkrContext *c)
         cp.imageExtent.width = c->w; cp.imageExtent.height = c->h;
         vkCmdCopyImageToBuffer(c->cmd, c->down, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                c->fr[slot].rb, 1, &cp);
+        }
     }
     barrier(c, c->color, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -3991,7 +4364,44 @@ int vkr_flip_submit(VkrContext *c)
     CK_FRAME(vkEndCommandBuffer(c->cmd), return -1);
     c->recording = 0;
     si.commandBufferCount = 1; si.pCommandBuffers = &c->cmd;
-    CK_FRAME(vkQueueSubmit(c->queue, 1, &si, c->fence), return -1);
+#ifdef _WIN32
+    /* The shared texture's hand-over: take key 0 (the presenter gave it
+     * back), give key 1 (for the presenter). */
+    VkWin32KeyedMutexAcquireReleaseInfoKHR km = {VK_STRUCTURE_TYPE_WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_KHR};
+    uint64_t key0 = 0, key1 = 1;
+    uint32_t timeout = 100;
+    VkDeviceMemory kmem[VKR_HF_MAX];
+    uint64_t k0s[VKR_HF_MAX] = {0}, k1s[VKR_HF_MAX] = {1, 1, 1, 1};
+    uint32_t tos[VKR_HF_MAX] = {100, 100, 100, 100};
+    if (c->fr[slot].sh_tex >= 0) {
+        uint32_t n = 1, k;
+        kmem[0] = c->sh_mem[c->fr[slot].sh_tex];
+        for (k = 0; k < (uint32_t)c->fr[slot].sh_xn; k++)   /* the extra images (RECOMP_FPS) */
+            kmem[n++] = c->sh_mem[c->fr[slot].sh_x[k]];
+        km.acquireCount = n; km.pAcquireSyncs = kmem;
+        km.pAcquireKeys = k0s; km.pAcquireTimeouts = tos;
+        km.releaseCount = n; km.pReleaseSyncs = kmem;
+        km.pReleaseKeys = k1s;
+        si.pNext = &km;
+    }
+    (void)key0; (void)key1; (void)timeout;
+#endif
+    c->fr[slot].submit_ms = vkr_now_ms();
+    {
+        VkResult r = vkQueueSubmit(c->queue, 1, &si, c->fence);
+        /* VK_TIMEOUT: the shared texture's keyed mutex was not released in
+         * 100 ms. Once now and then at start-up (that frame is dropped);
+         * every time after the presenter lost its device (a driver reset):
+         * then frames go back to the readback path for good. */
+        if (r == VK_TIMEOUT && c->fr[slot].sh_tex >= 0 && ++c->sh_timeouts >= 5 && !c->sh_dead) {
+            c->sh_dead = 1;
+            log_msg(LOG_WARN, "VKR", "shared presentation stopped answering (keyed mutex timeouts); "
+                    "frames go through readback from now on");
+        }
+        if (r == VK_SUCCESS)
+            c->sh_timeouts = 0;
+        CK_FRAME(r, return -1);
+    }
     pthread_mutex_lock(&c->lock);
     c->fr[slot].busy = 1;
     pthread_mutex_unlock(&c->lock);
@@ -4025,6 +4435,25 @@ const uint8_t *vkr_frame_pixels(VkrContext *c, int slot)
                     c->main.w, c->main.h, (unsigned long long)c->fr[slot].rb_bytes);
         return NULL;
     }
+    {
+        /* Submit to done, the second's worst (RECOMP_FRAME_STATS): a frame
+         * copied into a shared texture also waits there for the window to
+         * hand that texture back. */
+        static double worst, since;
+        static int stats = -1;
+        double now = vkr_now_ms(), d = now - c->fr[slot].submit_ms;
+        if (stats < 0)
+            stats = getenv("RECOMP_FRAME_STATS") != NULL;
+        if (stats && c->fr[slot].submit_ms > 0.0) {
+            if (d > worst) worst = d;
+            if (now - since >= 1000.0) {
+                fprintf(stderr, "[VKR] submit->done worst %.1f ms%s\n", worst,
+                        c->sh_n ? " (shared frames)" : "");
+                worst = 0.0;
+                since = now;
+            }
+        }
+    }
     if (c->fr[slot].rb_noncoherent) {
         VkMappedMemoryRange mr = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
         mr.memory = c->fr[slot].rb_mem; mr.offset = 0; mr.size = VK_WHOLE_SIZE;
@@ -4037,7 +4466,7 @@ const uint8_t *vkr_frame_pixels(VkrContext *c, int slot)
  * (*w x *h), or NULL when the internal resolution is the guest's. */
 const uint8_t *vkr_frame_pixels_full(VkrContext *c, int slot, uint32_t *w, uint32_t *h)
 {
-    if ((c->scale == 1.0f && c->scale_x == 1.0f) || !c->fr[slot].rbh_map)
+    if ((c->scale == 1.0f && c->scale_x == 1.0f) || !c->fr[slot].rbh_w || !c->fr[slot].rbh_map)
         return NULL;
     /* c->sw/sh is whatever target is being drawn -- an offscreen one mid-pass --
      * while rbh holds the main target's pixels; asking for the offscreen size
@@ -4069,11 +4498,47 @@ void vkr_frame_release(VkrContext *c, int slot)
 
 int vkr_read_back(VkrContext *c, uint8_t *out)
 {
-    int slot = vkr_flip_submit(c);
+    int slot;
+    c->sh_off = 1;                      /* nothing publishes this frame: no shared texture */
+    slot = vkr_flip_submit(c);
+    c->sh_off = 0;
     const uint8_t *px = slot < 0 ? NULL : vkr_frame_pixels(c, slot);
     if (px)
         memcpy(out, px, (size_t)c->w * c->h * 4);
     if (slot >= 0)
         vkr_frame_release(c, slot);
     return px != NULL;
+}
+
+/* The presenter's claim for a shared texture (1 = free, now the renderer's);
+ * NULL = always copy into the next one. */
+/* 1 while frames go to the window through the shared textures (not at the
+ * native resolution, not after the presenter stopped handing them back). */
+int vkr_shared_active(const VkrContext *c)
+{
+    return c && c->sh_n && !c->sh_dead && c->sh_w == c->sw && c->sh_h == c->sh
+           && !(c->scale == 1.0f && c->scale_x == 1.0f);
+}
+
+void vkr_shared_claim_fn(VkrContext *c, int (*claim)(int))
+{
+    c->sh_claim = claim;
+}
+
+/* High frame rates (docs/HIGH-FPS.md): the next submit is (1) / is not (0)
+ * an image between game frames -- copied into a shared texture only (no
+ * guest copy, no readback); replay = 1 while such images are replayed
+ * frames (the game frame's own submit then makes no repeat copies). */
+void vkr_hf_extra(VkrContext *c, int extra, int replay)
+{
+    c->hf_extra = extra;
+    c->hf_replay = replay;
+}
+
+/* The blend of the next vsh draws with the previous frame (xbox_vsh.vert):
+ * vec4 bases of the previous inputs / constants in the upload buffer, and
+ * t (0 = off). */
+void vkr_hf_blend(VkrContext *c, const float *prev_in, const float (*prev_const)[4], float t)
+{
+    c->hf_prev_in_p = prev_in; c->hf_prev_const_p = prev_const; c->hf_t = t;
 }

@@ -1,0 +1,241 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "SSX 3",
+  "repo": "koenhendriks/SSX3-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your SSX 3 for the original Xbox, PAL (Europe) release: the folder with default.xbe and the data folder.",
+      "help": "The files from your own disc, extracted (title id 4541003C). The NTSC-U (USA) disc isn't played by this download.",
+      "formats": [{ "type": "folder" }],
+      "check": { "file": "default.xbe" }
+    }
+  ],
+  "start": {
+    "program": ["ssx3_recomp.exe"],
+    "env": {
+      "RECOMP_GAME_DIR": "{input:game}",
+      "RECOMP_SAVE_DIR": "{data}/saves",
+      "RECOMP_SYSTEM_DIR": "{data}/system",
+      "RECOMP_KEYBOARD": "1",
+      "RECOMP_KEYS": "{install}/keys.ini",
+      "RECOMP_MODS_DIR": "{install}/mods"
+    }
+  },
+  "system": {
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } }
+  },
+  "saves": ["{data}/saves/UDATA", "{data}/saves/TDATA"],
+  "folders": {
+    "saves": [{ "path": "{data}/saves" }],
+    "logs": [{ "path": "{data}/logs" }],
+    "mods": [{ "path": "{install}/mods" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Saves", "help": "Your SSX 3 saves (UDATA).", "open": "saves" },
+    { "id": "logs", "label": "Logs", "help": "One log per session. Press F12 in game to mark a problem, then send the newest log.", "open": "logs" },
+    { "id": "mods", "label": "Open Mods Folder", "help": "Asset mods: one folder each, turned on by listing it in mods/load-order.txt (docs/MODS.md).", "open": "mods" }
+  ],
+  "groups": [{ "id": "Advanced", "advanced": true }],
+  "settings": [
+    {
+      "id": "resolution", "label": "Resolution", "group": "Display", "in": "args",
+      "help": "What the game draws at. 480p is the console's own.",
+      "choices": [
+        { "label": "Your monitor's height", "args": [] },
+        { "label": "480p (original)", "args": ["RECOMP_RES=480"] },
+        { "label": "720p", "args": ["RECOMP_RES=720"] },
+        { "label": "1080p", "args": ["RECOMP_RES=1080"] },
+        { "label": "1440p", "args": ["RECOMP_RES=1440"] },
+        { "label": "2160p (4K)", "args": ["RECOMP_RES=2160"] }
+      ]
+    },
+    {
+      "id": "aspect", "label": "Aspect ratio", "group": "Display", "in": "args",
+      "help": "Widescreen in races; the menus stay 4:3. Auto follows the window.",
+      "choices": [
+        { "label": "Auto", "args": [] },
+        { "label": "16:9", "args": ["RECOMP_WIDESCREEN=16:9"] },
+        { "label": "21:9", "args": ["RECOMP_WIDESCREEN=21:9"] },
+        { "label": "32:9", "args": ["RECOMP_WIDESCREEN=32:9"] },
+        { "label": "4:3 (original)", "args": ["RECOMP_WIDESCREEN=0"] }
+      ]
+    },
+    {
+      "id": "fullscreen", "label": "Window", "group": "Display", "in": "args",
+      "help": "F11 in game switches too.",
+      "choices": [
+        { "label": "Windowed", "args": [] },
+        { "label": "Fullscreen", "args": ["RECOMP_FULLSCREEN=1"] }
+      ]
+    },
+    {
+      "id": "pacing", "label": "Frame pacing", "group": "Display", "in": "args",
+      "help": "Auto paces each frame to the display. Variable refresh is for a G-Sync or FreeSync display set to 60 Hz.",
+      "choices": [
+        { "label": "Auto", "args": [] },
+        { "label": "Variable refresh display", "args": ["RECOMP_PRESENT_TIMING=timed"] },
+        { "label": "Legacy: show frames when ready", "args": ["RECOMP_PRESENT_TIMING=legacy"] }
+      ]
+    },
+    {
+      "id": "framerate", "label": "Frame rate", "group": "Display", "in": "args",
+      "help": "Above 60, extra frames are drawn between the game's own 60 (the game's speed is unchanged; one frame of extra delay; turns motion blur off; not at 480p). On a 144 or 165 Hz display without variable refresh, pick the display's rate.",
+      "choices": [
+        { "label": "60 (the game's own)", "args": [] },
+        { "label": "120", "args": ["RECOMP_FPS=120"] },
+        { "label": "144", "args": ["RECOMP_FPS=144"] },
+        { "label": "165", "args": ["RECOMP_FPS=165"] },
+        { "label": "240 (needs a fast CPU)", "args": ["RECOMP_FPS=240"] },
+        { "label": "Unlimited", "args": ["RECOMP_FPS=0"] }
+      ]
+    },
+    {
+      "id": "fps", "label": "Show FPS", "group": "Display", "in": "args",
+      "help": "The frame rate in the corner. F3 in game too.",
+      "choices": [
+        { "label": "Off", "args": [] },
+        { "label": "On", "args": ["RECOMP_FPS_OVERLAY=1"] }
+      ]
+    },
+    {
+      "id": "msaa", "label": "Anti-aliasing", "group": "Graphics", "in": "args",
+      "help": "Smooths jagged edges.",
+      "choices": [
+        { "label": "4x MSAA", "args": [] },
+        { "label": "Off", "args": ["RECOMP_MSAA=0"] },
+        { "label": "2x MSAA", "args": ["RECOMP_MSAA=2"] },
+        { "label": "8x MSAA", "args": ["RECOMP_MSAA=8"] }
+      ]
+    },
+    {
+      "id": "aniso", "label": "Texture filtering", "group": "Graphics", "in": "args",
+      "help": "Keeps the snow and the tracks sharp at shallow angles.",
+      "choices": [
+        { "label": "16x anisotropic", "args": [] },
+        { "label": "Trilinear", "args": ["RECOMP_ANISO=0"] },
+        { "label": "4x anisotropic", "args": ["RECOMP_ANISO=4"] },
+        { "label": "8x anisotropic", "args": ["RECOMP_ANISO=8"] }
+      ]
+    },
+    {
+      "id": "draw_distance", "label": "Draw distance", "group": "Graphics", "in": "args",
+      "help": "How far ahead the course is drawn. F5 in game too.",
+      "choices": [
+        { "label": "Far (1.5x)", "args": [] },
+        { "label": "Original", "args": ["RECOMP_DRAW_DIST=1"] },
+        { "label": "Maximum (2x)", "args": ["RECOMP_DRAW_DIST=2"] }
+      ]
+    },
+    {
+      "id": "shadows", "label": "Shadows", "group": "Graphics", "in": "args",
+      "help": "Sharpness of the riders' shadows. F6 in game too.",
+      "choices": [
+        { "label": "High (512x512)", "args": [] },
+        { "label": "Original (128x128)", "args": ["RECOMP_SHADOW_RES=1"] },
+        { "label": "Ultra (1024x1024)", "args": ["RECOMP_SHADOW_RES=8"] }
+      ]
+    },
+    {
+      "id": "hd_textures", "label": "HD textures", "group": "Graphics", "in": "args",
+      "help": "Bl4ckH4nd's HD texture pack, included. F4 in game too.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["RECOMP_HDTEX=0"] }
+      ]
+    },
+    {
+      "id": "hud_edges", "label": "HUD at the screen edges", "group": "Graphics", "in": "args",
+      "help": "In widescreen, the race HUD moves out to the edges instead of staying in the 4:3 middle.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["RECOMP_HUD_EDGES=0"] }
+      ]
+    },
+    {
+      "id": "motion_blur", "label": "Motion blur", "group": "Graphics", "in": "args",
+      "help": "Speed blur in races. Your own rider stays sharp.",
+      "choices": [
+        { "label": "Off", "args": [] },
+        { "label": "On", "args": ["RECOMP_MBLUR=0.5"] }
+      ]
+    },
+    {
+      "id": "crt", "label": "CRT look", "group": "Graphics", "in": "args",
+      "help": "Scanlines and a curved picture, like a TV of the time.",
+      "choices": [
+        { "label": "Off", "args": [] },
+        { "label": "On", "args": ["RECOMP_CRT=1"] }
+      ]
+    },
+    {
+      "id": "camera", "label": "Race camera", "group": "Gameplay", "in": "args",
+      "help": "Modern: a smoother chase camera that leans into turns and widens with speed.",
+      "choices": [
+        { "label": "Original", "args": [] },
+        { "label": "Modern", "args": ["RECOMP_CAM=1"] }
+      ]
+    },
+    {
+      "id": "language", "label": "Language", "group": "Gameplay", "in": "args",
+      "help": "The language the PAL game is told the console uses.",
+      "choices": [
+        { "label": "English", "args": [] },
+        { "label": "Français", "args": ["RECOMP_LANGUAGE=fr"] },
+        { "label": "Deutsch", "args": ["RECOMP_LANGUAGE=de"] },
+        { "label": "Español", "args": ["RECOMP_LANGUAGE=es"] }
+      ]
+    },
+    {
+      "id": "intro", "label": "Intro movies", "group": "Gameplay", "in": "args",
+      "help": "The EA, THX and intro movies at start.",
+      "choices": [
+        { "label": "Skip them", "args": [] },
+        { "label": "Play them", "args": ["RECOMP_SKIP_INTRO=0"] }
+      ]
+    },
+    {
+      "id": "fast_boot", "label": "Fast boot", "group": "Gameplay", "in": "args",
+      "help": "Shorter title and hard-disk check waits.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["RECOMP_FAST_BOOT=0"] }
+      ]
+    },
+    {
+      "id": "audio", "label": "Audio output", "group": "Audio", "in": "args",
+      "choices": [
+        { "label": "Stereo", "args": [] },
+        { "label": "5.1 surround", "args": ["RECOMP_AUDIO_CHANNELS=6"] }
+      ]
+    },
+    {
+      "id": "debug_menu", "label": "Debug mode", "group": "Advanced", "in": "args",
+      "help": "EA's quick-start menu: press Start on the title screen.",
+      "choices": [
+        { "label": "Off", "args": [] },
+        { "label": "On", "args": ["RECOMP_DEBUG_MENU=1"] }
+      ]
+    },
+    {
+      "id": "money_cheat", "label": "Money cheat", "group": "Advanced", "in": "args",
+      "help": "For testing: the Home key gives 200,000 money.",
+      "choices": [
+        { "label": "Off", "args": [] },
+        { "label": "On", "args": ["RECOMP_MONEY_CHEAT=1"] }
+      ]
+    },
+    {
+      "id": "log_level", "label": "Log detail", "group": "Advanced", "in": "args",
+      "help": "Detailed is best for bug reports.",
+      "choices": [
+        { "label": "Normal", "args": [] },
+        { "label": "Errors only", "args": ["RECOMP_LOG_LEVEL=error"] },
+        { "label": "Warnings and errors", "args": ["RECOMP_LOG_LEVEL=warn"] },
+        { "label": "Detailed", "args": ["RECOMP_LOG_LEVEL=debug"] },
+        { "label": "Everything (large logs)", "args": ["RECOMP_LOG_LEVEL=trace"] }
+      ]
+    }
+  ]
+}

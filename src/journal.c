@@ -156,7 +156,7 @@ static void xbe_line(const uint8_t *xbe, size_t size, const char *game_dir)
     log_msg(LOG_INFO, "SYSTEM", "game: \"%s\", title id %08X, version %u, %zu bytes, folder %s",
             name, id, ver, size, game_dir);
     if (id != 0x4541003Cu)
-        log_msg(LOG_WARN, "SYSTEM", "this is not SSX 3 PAL (4541003C): expect trouble");
+        log_msg(LOG_WARN, "SYSTEM", "this is not SSX 3 (4541003C): expect trouble");
 }
 
 /* The launcher's choices, by name, from the RECOMP_* settings in effect. */
@@ -213,9 +213,10 @@ static void settings_lines(void)
         res_words(res, sizeof res), aspect_words(),
         env_or("RECOMP_MSAA", "4"), env_or("RECOMP_ANISO", "16"), env_or("RECOMP_DRAW_DIST", "1.5"),
         env_or("RECOMP_SHADOW_RES", "4"));
-    ADD(" audio %s channels, %s, HD textures %s, HUD at the edges %s",
+    ADD(" audio %s channels, %s, HD textures %s, HUD at the edges %s, frame pacing %s",
         env_or("RECOMP_AUDIO_CHANNELS", "2"), env_on("RECOMP_FULLSCREEN", 0) ? "fullscreen" : "windowed",
-        hd && hd[0] == '0' && !hd[1] ? "off" : "on", env_on("RECOMP_HUD_EDGES", 1) ? "on" : "off");
+        hd && hd[0] == '0' && !hd[1] ? "off" : "on", env_on("RECOMP_HUD_EDGES", 1) ? "on" : "off",
+        env_or("RECOMP_PRESENT_TIMING", "auto"));
     log_msg(LOG_INFO, "SETTINGS", "%s", buf);
     n = 0;
     ADD("CRT %s, FPS counter %s, motion blur %s, modern camera %s, skip intro %s, fast boot %s,",

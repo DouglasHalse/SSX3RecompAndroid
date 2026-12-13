@@ -38,6 +38,7 @@
 #include "settings.h"
 #include "settings_page.h"
 #include "in_game_menu.h"
+#include "xiso.h"          /* the toolkit's disc image reader */
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -169,7 +170,7 @@ extern ptrdiff_t g_xbox_mem_offset;
  * TODO: Set these from your xbe_parser output.
  * Run: py -3 -m tools.xbe_parser game/default.xbe
  */
-#define YOUR_GAME_ENTRY_POINT   0x00181AD2  /* XBE entry point VA */
+#define YOUR_GAME_ENTRY_POINT   VA(0x00181AD2)  /* XBE entry point VA */
 #define YOUR_GAME_XBE_PATH      "game/default.xbe"
 #define YOUR_GAME_DIR            "game"
 
@@ -381,6 +382,39 @@ void print_guest_regs_and_stack(void)
                 e++;
         }
     }
+}
+
+#if defined(__APPLE__) && !defined(_WIN32)
+/* CoreGraphics, declared here: its headers clash with the Win32 vocabulary
+ * (BOOL, ...) this file uses. Safe from any thread, unlike SDL video. */
+typedef uint32_t CGDirectDisplayID;
+typedef struct CGDisplayMode *CGDisplayModeRef;
+extern CGDirectDisplayID CGMainDisplayID(void);
+extern CGDisplayModeRef CGDisplayCopyDisplayMode(CGDirectDisplayID display);
+extern size_t CGDisplayModeGetPixelWidth(CGDisplayModeRef mode);
+extern size_t CGDisplayModeGetPixelHeight(CGDisplayModeRef mode);
+extern void CGDisplayModeRelease(CGDisplayModeRef mode);
+#endif
+
+/* The primary display's size in pixels (0 if unknown), for the RECOMP_RES and
+ * widescreen "auto" defaults. Windows only had this before; on macOS the game
+ * started at 1080 and 4:3 until the window was resized. */
+static void host_display_size(int *cx, int *cy)
+{
+    *cx = *cy = 0;
+#ifdef _WIN32
+    *cx = GetSystemMetrics(SM_CXSCREEN);
+    *cy = GetSystemMetrics(SM_CYSCREEN);
+#elif defined(__APPLE__)
+    {
+        CGDisplayModeRef m = CGDisplayCopyDisplayMode(CGMainDisplayID());
+        if (m) {
+            *cx = (int)CGDisplayModeGetPixelWidth(m);
+            *cy = (int)CGDisplayModeGetPixelHeight(m);
+            CGDisplayModeRelease(m);
+        }
+    }
+#endif
 }
 
 void print_guest_stack(void)
@@ -632,6 +666,7 @@ static void install_crash_handler(void) {}
 
 #include <signal.h>
 #include <ucontext.h>
+#include "uc_regs.h"
 #ifndef __ANDROID__
 #include <execinfo.h>          /* bionic has it only from API 33; the unwinder covers Android */
 #define SSX3_HAVE_BACKTRACE 1
@@ -641,7 +676,9 @@ static void install_crash_handler(void) {}
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#if defined(__linux__)
 #include <sys/prctl.h>
+#endif
 #include <sys/mman.h>
 
 #include "mmio_posix.h"
@@ -1006,10 +1043,12 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
     void *bt[32];
     int n;
 #endif
-#if defined(__aarch64__)
-    uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
+    uintptr_t pc = (uintptr_t)UC_PC(uc);
+#if defined(__APPLE__)
+    /* Darwin reports an access to a protected page as SIGBUS. */
+    int is_fault = (sig == SIGSEGV || sig == SIGBUS);
 #else
-    uintptr_t pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    int is_fault = (sig == SIGSEGV);
 #endif
 
     uint32_t insn = 0;
@@ -1021,11 +1060,11 @@ static void segv_handler(int sig, siginfo_t *si, void *uc_)
      * registers; only an unclaimed fault is a crash. */
     if (xbox_PosixMmioFault(uc, fault))
         return;
-    if (sig == SIGSEGV && ac97_len && g_xbox_mem_offset
+    if (is_fault && ac97_len && g_xbox_mem_offset
             && mmio_va(fault) >= AC97_BASE && mmio_va(fault) < AC97_BASE + ac97_len
             && ac97_write(uc, fault, &insn))
         return;
-    if (sig == SIGSEGV && g_xbox_mem_offset && mmio_owned(mmio_va(fault))
+    if (is_fault && g_xbox_mem_offset && mmio_owned(mmio_va(fault))
             && mmio_posix_step(uc, fault, mmio_read, mmio_write, &insn))
         return;
     /* Last resort inside the guest window: space that nothing backs -- the gaps
@@ -1202,6 +1241,14 @@ static int find_game_dir(char *tried, size_t tried_size)
 #endif
     tried[0] = 0;
     for (i = 0; i < n; i++) {
+        /* A disc image (.iso: XISO or a full redump) instead of a folder:
+         * D:\ is then served from it (toolkit xiso.c) and default.xbe is
+         * read out of it. */
+        if (xbox_XisoMount(cand[i])) {
+            snprintf(s_game_dir, sizeof s_game_dir, "%s", cand[i]);
+            snprintf(s_game_xbe, sizeof s_game_xbe, "%s/default.xbe", cand[i]);
+            return 1;
+        }
         snprintf(s_game_xbe, sizeof s_game_xbe, "%s/default.xbe", cand[i]);
         /* Not "is it on disk": a bundled build carries the disc image inside
          * the APK and the file layer serves default.xbe from there. */
@@ -1225,6 +1272,25 @@ typedef void *HINSTANCE;
 int recomp_dispatch_init(void);
 #endif
 
+/* Settings on the command line: an argument RECOMP_<NAME>=<value> sets that
+ * variable, before anything reads one, for a launcher that passes settings
+ * as arguments (RecompLauncher, recomplauncher.json). Other arguments are
+ * ignored, as before. */
+static void args_to_env(int argc, char **argv)
+{
+    int i;
+    for (i = 1; i < argc && argv; i++) {
+        const char *a = argv[i], *eq = a ? strchr(a, '=') : NULL;
+        char name[64];
+        size_t n;
+        if (!eq || strncmp(a, "RECOMP_", 7) || (n = (size_t)(eq - a)) >= sizeof name)
+            continue;
+        memcpy(name, a, n);
+        name[n] = 0;
+        _putenv_s(name, eq + 1);
+    }
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                    LPSTR lpCmdLine, int nCmdShow)
 {
@@ -1239,6 +1305,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     (void)hPrevInstance;
     (void)lpCmdLine;
     (void)nCmdShow;
+#ifdef _WIN32
+    args_to_env(__argc, __argv);
+#endif
+#ifdef _WIN32
+    /* Keep the display (and the PC) awake while the game runs: Windows does
+     * not count controller input as activity, so a race played on a pad
+     * could have the screen switched off under it -- and a display in
+     * power saving blocks or throttles presents (frames drop to 5-10/s). */
+    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+#endif
 
     /* Unbuffered output for immediate visibility during debugging */
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1285,6 +1361,23 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *     v0.18. */
     if (!getenv("RECOMP_VIDEO_WIDESCREEN")) _putenv_s("RECOMP_VIDEO_WIDESCREEN", "1");
     if (!getenv("RECOMP_VIDEO_480P"))    _putenv_s("RECOMP_VIDEO_480P", "1");
+    /*   RECOMP_VBLANK_SYNC=display: the vblank grid locks to the display's
+     *     refreshes on a 60/120/240 Hz display (free otherwise); "free" =
+     *     the old free-running 60 Hz grid. */
+    if (!getenv("RECOMP_VBLANK_SYNC"))   _putenv_s("RECOMP_VBLANK_SYNC", "display");
+    /*   RECOMP_PRESENT_TIMING=auto: frames are presented paced to the display
+     *     (lock on 60/120/240 Hz, timed under VRR, warned on other rates);
+     *     "legacy" = present each frame as soon as it is ready. */
+    if (!getenv("RECOMP_PRESENT_TIMING")) _putenv_s("RECOMP_PRESENT_TIMING", "auto");
+    {
+        /* RECOMP_FPS above 60 (docs/HIGH-FPS.md): the images between the
+         * game's frames get no motion blur -- with it on they would flicker. */
+        const char *f = getenv("RECOMP_FPS"), *mb = getenv("RECOMP_MBLUR");
+        if (f && *f && atoi(f) != 60 && mb && *mb && atof(mb) > 0.0) {
+            _putenv_s("RECOMP_MBLUR", "0");
+            fprintf(stderr, "[SETTINGS] motion blur off: it does not combine with RECOMP_FPS=%s\n", f);
+        }
+    }
     if (!getenv("RECOMP_AC97_READY"))    _putenv_s("RECOMP_AC97_READY", "1");
     /*   (The DirectSound DSP command word is registered at run time by the
      *     sub_0025BD81 wrapper in ssx3_overrides.c; no RECOMP_DSP_ACK.)
@@ -1321,11 +1414,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     if (!getenv("RECOMP_RES")) {
         /* The primary monitor's height (1080, 1440, 2160...), so fullscreen
          * is sharp; 1080 if unknown. */
-        int cy = 0;
+        int cx = 0, cy = 0;
         char buf[16];
-#ifdef _WIN32
-        cy = GetSystemMetrics(SM_CYSCREEN);
-#endif
+        host_display_size(&cx, &cy);
         snprintf(buf, sizeof buf, "%d", cy >= 480 ? cy : 1080);
         _putenv_s("RECOMP_RES", buf);
     }
@@ -1342,10 +1433,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         const char *ws = getenv("RECOMP_WIDESCREEN");
         double a = 0;
         if (ws && !strcmp(ws, "auto")) {
-#ifdef _WIN32
-            int cx = GetSystemMetrics(SM_CXSCREEN), cy = GetSystemMetrics(SM_CYSCREEN);
+            int cx = 0, cy = 0;
+            host_display_size(&cx, &cy);
             a = cy > 0 ? (double)cx / cy : 0;
-#endif
         } else if (ws && strchr(ws, ':')) {
             double w = atof(ws), h = atof(strchr(ws, ':') + 1);
             a = h > 0 ? w / h : 0;
@@ -1426,8 +1516,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         if (!(skip && skip[0] == '0')) {
             const char *poke = getenv("RECOMP_POKE");
             char buf[256];
-            snprintf(buf, sizeof buf, "%s%s0x3083B8:0", poke && *poke ? poke : "",
-                     poke && *poke ? "," : "");
+            snprintf(buf, sizeof buf, "%s%s0x%X:0", poke && *poke ? poke : "",
+                     poke && *poke ? "," : "", VA(0x003083B8));
             _putenv_s("RECOMP_POKE", buf);
         }
     }
@@ -1447,6 +1537,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         else
             fprintf(stderr, "[BOOT] hardware TSO on\n");
     }
+#elif defined(__APPLE__) && defined(__aarch64__)
+    /* macOS gives native processes no switch for the cores' TSO mode (only
+     * Rosetta uses it), so the guest's x86 ordering is not guaranteed. */
+    fprintf(stderr, "[BOOT] macOS arm64: no hardware TSO; expect ordering bugs\n");
 #endif
 
     printf("=== SSX 3 - Static Recompilation ===\n");
@@ -1497,9 +1591,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         if (!find_game_dir(tried, sizeof tried)) {
             snprintf(msg, sizeof msg,
                      "SSX 3's default.xbe was not found. Looked in:\n%s\n"
+#ifdef _WIN32                    /* disc images: macOS / Linux only so far */
                      "Put your own rip of the disc (default.xbe and the data folder) in a\n"
                      "folder named 'game' next to the program (or its parent folder),\n"
                      "or set RECOMP_GAME_DIR to the folder that holds default.xbe.", tried);
+#else
+                     "Put your own rip of the disc (default.xbe and the data folder, or the\n"
+                     "disc image .iso) in a\n"
+                     "folder named 'game' next to the program (or its parent folder),\n"
+                     "or set RECOMP_GAME_DIR to the folder that holds default.xbe or to the .iso.", tried);
+#endif
             fprintf(stderr, "%s\n", msg);
             MessageBoxA(NULL, msg, "SSX 3", MB_ICONERROR);
             return 1;
@@ -1512,10 +1613,27 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
             if (!h || h == INVALID_HANDLE_VALUE || GetFileType(h) == FILE_TYPE_UNKNOWN) {
                 char base[512], logp[600], *slash;
+                const char *rl = getenv("RECOMPLAUNCHER_DATA");
                 SYSTEMTIME st;
-                GetFullPathNameA(s_game_dir, sizeof base, base, NULL);
-                if ((slash = strrchr(base, '\\')) != NULL)
-                    *slash = 0;
+                if (rl && *rl) {
+                    /* Started by RecompLauncher: logs\ in its data folder
+                     * for this game, not beside the player's copy. */
+                    char *p;
+                    snprintf(base, sizeof base, "%s", rl);
+                    /* it may not exist yet: make it, every level */
+                    for (p = base; *p; p++)
+                        if ((*p == '\\' || *p == '/') && p > base && p[-1] != ':') {
+                            char c = *p;
+                            *p = 0;
+                            CreateDirectoryA(base, NULL);
+                            *p = c;
+                        }
+                    CreateDirectoryA(base, NULL);
+                } else {
+                    GetFullPathNameA(s_game_dir, sizeof base, base, NULL);
+                    if ((slash = strrchr(base, '\\')) != NULL)
+                        *slash = 0;
+                }
                 snprintf(logp, sizeof logp, "%s\\logs", base);
                 CreateDirectoryA(logp, NULL);
                 snprintf(s_logs_dir, sizeof s_logs_dir, "%s", logp);
@@ -1530,6 +1648,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                          st.wDay, st.wHour, st.wMinute, st.wSecond);
                 if (freopen(logp, "w", stderr))
                     setvbuf(stderr, NULL, _IONBF, 0);
+                else    /* a failed freopen leaves stderr closed: a write would abort */
+                    freopen("NUL", "w", stderr);
                 {
                     /* latest.txt: which file is this session's ("send me your log") */
                     char lp[700];
@@ -1556,6 +1676,25 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
     printf("XBE loaded: %zu bytes\n", xbe_size);
     journal_session_header(xbe_data, xbe_size, s_game_dir);
+
+    /* This program was lifted from one disc (tools/xbe_port/port.py). Another
+     * build of SSX 3 has the same title id but runs at other addresses: refuse
+     * it instead of starting mid-function. The header's entry point is XORed
+     * with the retail or the debug key. */
+    {
+        uint32_t ent = 0;
+        if (xbe_size >= 0x12C)
+            memcpy(&ent, (const uint8_t *)xbe_data + 0x128, 4);
+        if ((ent ^ 0xA8FC57ABu) != YOUR_GAME_ENTRY_POINT && (ent ^ 0x94859D4Bu) != YOUR_GAME_ENTRY_POINT) {
+            log_msg(LOG_CRITICAL, "SYSTEM", "default.xbe is another build of SSX 3 than this program (%s): "
+                    "run scripts/regen for it (docs/PORTS.md)", SSX3_BUILD_NAME);
+            MessageBoxA(NULL, "This default.xbe is another build of SSX 3 than this program was made for ("
+                        SSX3_BUILD_NAME ").\nRun scripts/regen for it (docs/PORTS.md).",
+                        "Recomp", MB_ICONERROR);
+            free(xbe_data);
+            return 1;
+        }
+    }
 
     boot_trace("step2: memory layout");
 #if defined(__ANDROID__)
@@ -1671,7 +1810,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      * with the submitted one at device+0x2C. The device pointer lives at
      * 0x0024B0D8. Nothing executes the pushbuffer on the GPU here, so all
      * submitted work is complete; mirror that so the wait terminates. */
-    xbox_Nv2aMirrorFence(0x0024B0D8, 0x2C, 0x30);
+    xbox_Nv2aMirrorFence(VA(0x0024B0D8), 0x2C, 0x30);
 
 #ifdef SSX3_VULKAN
     {
@@ -1774,6 +1913,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 static BOOL load_xbe(const char *path, void **out_data, size_t *out_size)
 {
+    if (xbox_XisoMounted()) {
+        size_t n = 0;
+        void *d = xiso_read_all(xbox_XisoMounted(), "default.xbe", &n);
+        if (!d) {
+            fprintf(stderr, "No default.xbe in the disc image %s\n", xiso_path(xbox_XisoMounted()));
+            return FALSE;
+        }
+        *out_data = d;
+        *out_size = n;
+        return TRUE;
+    }
     FILE *f = fopen(path, "rb");
     if (!f) {
         /* A bundled build has no default.xbe on the filesystem: it lives in
@@ -1844,16 +1994,51 @@ static void web_setup(void)
 }
 #endif
 
+#if defined(__APPLE__) && !defined(_WIN32)
+#include <pthread.h>
+static int s_apple_rc;
+static void *apple_game_thread(void *arg)
+{
+    extern void xbox_FramebufferMainThreadQuit(void);
+    (void)arg;
+    s_apple_rc = WinMain(NULL, NULL, NULL, 0);
+    xbox_FramebufferMainThreadQuit();
+    return NULL;
+}
+#endif
+
 /* Console entry point (for debugging -- lets you see printf output) */
 int main(int argc, char **argv)
 {
+#ifndef _WIN32
+    args_to_env(argc, argv);    /* WinMain does it on Windows */
+#else
     (void)argc;
     (void)argv;
+#endif
 #if defined(__EMSCRIPTEN__)
     web_setup();
 #endif
 #ifdef _WIN32
     return WinMain(GetModuleHandle(NULL), NULL, GetCommandLineA(), SW_SHOW);
+#elif defined(__APPLE__)
+    /* macOS: the window and its events must live on the main thread, so the
+     * game runs on its own thread (with a main-thread-sized stack and more:
+     * guest call chains are native call chains) and the main thread runs the
+     * window loop (fb_present_sdl.c) once the game asks for a window. */
+    {
+        extern void xbox_FramebufferMainThreadRun(void);
+        pthread_attr_t a;
+        pthread_t th;
+
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, 256u << 20);
+        if (pthread_create(&th, &a, apple_game_thread, NULL) != 0)
+            return WinMain(NULL, NULL, NULL, 0);
+        xbox_FramebufferMainThreadRun();
+        pthread_join(th, NULL);
+        return s_apple_rc;
+    }
 #else
     return WinMain(NULL, NULL, NULL, 0);
 #endif

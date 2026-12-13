@@ -1075,6 +1075,18 @@ All env defaults are set in `src/main.c` only when unset, so a run can override 
   tools\package.ps1 -> dist\SSX3-recomp(.zip): both exes, LICENSE, keys
   example, docs/PLAYER-README.txt. Probes: work\probe\launcher_shot.ps1
   (PrintWindow capture, -Play posts the Play button), launcher_play.ps1.
+- RECOMPLAUNCHER (2026-12-12, issue #43): `recomplauncher.json` (repo root,
+  copied to the top of the release zip by tools\package.ps1; schema
+  https://recomplauncher.com/schema/recomplauncher.json, guide
+  https://recomplauncher.com/sdk) lets RecompLauncher set the game up from
+  the player's folder (default.xbe + data\) and start ssx3_recomp.exe
+  directly: RECOMP_GAME_DIR = the player's folder, RECOMP_SAVE_DIR /
+  RECOMP_SYSTEM_DIR under {data} (= <install>\recompdata, also passed as
+  RECOMPLAUNCHER_DATA, where main.c then puts logs\), keys.ini and mods\
+  from the install. Its settings are the launcher's, passed as
+  `RECOMP_<NAME>=<value>` arguments (main.c args_to_env). launcher.exe skips
+  its update check when RECOMPLAUNCHER is set. Keep the file's settings in
+  step with launcher.c when one is added or renamed.
 - CONTROL REMAPPING (2026-12-02): launcher Controls... window (launcher.c
   controls_*: click a box, press a key or a controller button / trigger /
   stick direction; click again = unbound) writes keys.ini next to the game.
@@ -1083,6 +1095,89 @@ All env defaults are set in `src/main.c` only when unset, so a run can override 
   pad_apply() from 0..32767 raw values (shared by the XInput and SDL
   backends); keys may be none. Probes: work\probe\controls_shot.ps1 (drives
   the window), keystest.ps1 (game reads it: Space as A on the main menu).
+- TEST RIDES AND THE END-TO-END TEST (2026-12-11): races for testing are
+  ridden by the autopilot (RECOMP_AUTOPILOT=1) with the race's own Unlimited
+  boost rule (autonav `rules=down+down+down+down+right+up+up+up` on My Rules,
+  screen 20; the cursor skips greyed rows, so count only enabled ones) --
+  Snow Jam in ~186 s. The end-to-end test is Conquer the Mountain's All Peak
+  Race (Peak 3 summit -> bottom of Metro-City, 25:00 rival challenge):
+  `tools\allpeak.ps1` drives it with autonav `keys:` (steps: buttons, w<ms>,
+  `ingame`, `autopilot`) on the save fixture work\saves\allpeak (owner's
+  save; CTM progress is per rider: Elise has it). Route: main menu down 1 ->
+  rider (rights from Zoe) -> free ride -> Start -> MCOMM Transport -> peak
+  list (Peak 3/2/1/All Mountain, cursor on All Mountain, WRAPS: 3 ups) ->
+  Race -> All Peak Race (down 2) -> "Transport now?" Yes -> fly-over (A) ->
+  rival briefing (A) -> race; autopilot on only then (in free ride it holds
+  the pad and Start does not open MCOMM). MCOMM screens drop presses during
+  their slide-in: wait >= 1 s per press.
+  Tried and not workable as is: player 1 on the game's own rider AI. Riders
+  are class "Player" (vtable 0x00282B08, ctor sub_0001CCE0, made by the rider
+  manager's sub_000139C0 for [0x00367F7C] humans, controller slot at +0xE70,
+  manager +0x40 + i*4) or "ComputerRider" (0x00282520, sub_00019E80, made by
+  sub_00013C60 for the rest up to [0x00367F84]); with the human count read
+  as 0 every slot is a computer rider, but the race then calls through null
+  pointers (the player object at manager +0x40) and shows a black loading
+  screen. SOLVED differently (2026-12-12, branch ai-rider): see "AI RIDER"
+  below. (sub_00018C20 is a path-fork scorer, not a decision decoder.) 0x003680DC is the replay
+  viewer's flag (holding it opens the race in the replay viewer).
+- AI RIDER (2026-12-12, branch ai-rider; docs/AI-RIDER.md = work queue +
+  log, docs/ai-rider-notes.md = the static decode): RECOMP_AI_PILOT=1 rides
+  player 1 on the game's own computer-rider AI. Every rider's controls for a
+  frame are an 8-byte record filled by its derived class's GetInput (vtable
+  slot 0 of the derived part: Player sub_0001C430 from the pad,
+  ComputerRider sub_0001A330 from the AI) and applied by the same per-state
+  code. src/ai_rider.c keeps a "shadow" ComputerRider in guest memory (the
+  AI's own fields this+0xE70..0xFB3; vbptr this+0x28 -> a vbtable aimed at
+  player 1's rider base) and, after the Player's GetInput, overwrites the
+  record with the AI's; off after the finish (the replay uses the same
+  path). Snow Jam: 3rd, 3:18.92, tricks + boost + jumps as the AI does
+  them. RECOMP_AI_TRACE=1 logs every rider's record ([AIREC]); [AIPILOT]
+  "event done" sums states, boost, jumps, tricks, resets per event.
+  Path forks: the fork chooser sub_35B30 scores branches only for riders
+  that are not human (base vfunc 0x20 = sub_118D0: byte base+0x844 == 0) and
+  the Player's scorer (sub_11760) is a flat 0.0, so a human always takes the
+  default branch; while the pilot rides, that call answers "not human" for
+  player 1 (return address 0x35CFD) and sub_11760 runs the AI's sub_18C20 on
+  the shadow (ecx = shadow+0xFD0). Results: docs/AI-RIDER.md log.
+  All Peak Race (docs/ai-path-notes.md): AI path sets stream per world
+  section (chunk type 0x0E, sub_12B30, one set active at a time; peak runs
+  = the backcountry sets ABC1/DBC2/EBC3); the race alternates backcountry
+  and race-course sets, and no AI ever rides from a course's finish into
+  the next, so the finish lanes are dead ends inside the fenced funnel (the
+  fences DO collide) and sub_35B30 only weighs the 6 nearest paths. Fixed
+  for the pilot (src/ai_rider.c): dead-end continuation over all paths
+  aimed at the race route (track path base+0xA74, 60 m ahead), no
+  start-grid snap at a new section, and RECOMP_AI_PILOT_CATCHUP=1.3
+  (rubber-band speed scale base+0x36C) in allpeak.ps1 -- it FINISHES in
+  ~22:15 of the 25:00.
+- HIGH FPS (2026-12-12, branch high-fps; docs/HIGH-FPS.md = work queue +
+  log): RECOMP_FPS=120|144|165|240|0 (launcher "Frame rate", F1 menu next
+  start; default 60). The game is fixed-step (frame timer sub_001AE030 = one
+  1/60 s update; RECOMP_HF_TIMER_DIV=2 doubles its speed), so extra images
+  are RENDERED, not simulated: vkr_backend.c records each game frame's
+  main-target draws (HfOp arenas, two frames), pairs them with the previous
+  frame's (key = program hash, primitive, counts, textures; nearest
+  instance; 3D transforms ride in vertex attributes a2..a5) and replays the
+  frame per image with xbox_vsh.vert mixing previous/current inputs and
+  constants by hf_t (push constants 84..96). 2D draws (HUD digits) and
+  unmatched draws (particles, trails) come from frame N unblended;
+  offscreen/shadow-map draws are not replayed. Cuts: per-draw jump > 0.5,
+  or the camera fitted from the terrain program (s_cam) moving > 4 m /
+  turning > 25 deg -> no blend. Images go to the window only through the
+  shared textures (20 with high FPS; presenter claim flags; releases go
+  through the presenter queue -- touching the keyed mutex from the flip
+  thread crashed nvwgf2umx.dll), each stamped on a grid at the target rate
+  (k/K of the tick for multiples of 60, a session grid or the display's own
+  refresh grid xbox_VblankDisplayGrid for 144/165; unlimited = as many as
+  the measured replay cost fits in 8 ms); the game frame is published after
+  its tick's images (one frame of latency). Off at 480p (no shared
+  textures). CPU-bound: ~2.7 ms per replay on the 3900X (240 -> ~220).
+  Test: tools\hifps_test.ps1 -Target N [-Seconds S | -Full] [-Env @{}]
+  (Snow Jam on the AI pilot; game updates/s must stay 60, presented/s,
+  audio samples/s + underruns); RECOMP_HF_CHECK=1 + RECOMP_HF_DUMP=<f>[,f..]
+  write prev/between/next PPMs to work\hifps; RECOMP_HF_MATCH,
+  RECOMP_HF_JUMPLOG, RECOMP_HF_BLEND=0, RECOMP_HF_LEAD. A scripted 60 run
+  at 5.7 FPS with vsync on = the test monitor asleep (RECOMP_VSYNC=0).
 - BOOST CHEAT AND AUTOPILOT (2026-11-09): the game's own boost cheat (code
   detector at rider object +0xDA0, matcher sub_0013FC40, table 0x00329070
   = 5,1,0,4,1,0,3,1,0 boosts before each jump; update sub_0013FD20, wrapped:
