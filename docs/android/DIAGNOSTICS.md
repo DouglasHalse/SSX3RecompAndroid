@@ -11,6 +11,7 @@ Files the port writes beside the game data, in
 | `signals.log` | one line per entry into the crash handler: signal, `si_code`, `si_addr`, `pc`, guest `esp` |
 | `crash.txt` | the report the handler writes: signal, registers, fault address, the maps line of `pc` and of the fault, backtrace |
 | `vkr_pipe_<vendor>_<device>_<driver>_v1.bin` | the driver's pipeline cache for this device and driver. Safe to delete; it rebuilds over the first few minutes |
+| `vkr_pipe_keys_<vendor>_<device>_<driver>_v1.bin` | the pipeline keys seen so far; with a warm driver cache they are built in the background at startup (`[VKR] preload:` lines). Safe to delete with the cache |
 
 `signals.log` exists because the report is written once and the signal is
 re-raised: by then the thread can be anywhere, so the report can describe the

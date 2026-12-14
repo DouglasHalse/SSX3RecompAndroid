@@ -86,6 +86,15 @@ pipeline on a first run, so on phones the pipeline cache is not a nicety: a
 driver without extended dynamic state pays that for each baked variant once,
 then loads them from the cache.
 
+Every pipeline the renderer creates has its state key appended to
+`vkr_pipe_keys_<vendor>_<device>_<driver>_v1.bin` beside the cache. When the
+cache is warm (a later run), the listed keys that still match the current
+configuration (MSAA, rider tags, dynamic-state and specialization switches)
+are built by a background thread at startup, so the first race does not meet
+them cold (`[VKR] preload: N built, M skipped of K listed pipelines`). The
+render thread's first use claims its key through the pipeline table and the
+preload skips or discards it. `RECOMP_VKR_PRELOAD=0` turns the preload off.
+
 ## Driver classes
 
 The two extensions with the widest gap between "Vulkan version" and "what the
