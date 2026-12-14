@@ -47,6 +47,11 @@ environment):
     RECOMP_VK_NOPUSH=1      descriptor sets instead of push descriptors
     RECOMP_VK_NOEDS=1       baked depth/stencil state instead of dynamic state
 
+`RECOMP_VK_LEGACY` also overrides the one vendor rule on this axis: Qualcomm
+Adreno (vendor `0x5143`) picks the cached render passes by default even on a
+Vulkan 1.3 driver, so `RECOMP_VK_LEGACY=0` puts an Adreno device back on
+dynamic rendering for an A/B.
+
 All paths run the same shaders, the same pipeline state and the same image
 management; only how a pass is begun, how descriptors are bound and where the
 depth state lives differ. `vkr_selftest` renders a first triangle with depth,

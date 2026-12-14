@@ -48,6 +48,32 @@ static int compat_selftest(void)
                     (unsigned)ac[i].a1);
             bad++;
         }
+    {
+        /* Render-path choice: Adreno takes the cached render passes on a 1.3
+         * device, other vendors keep dynamic rendering, and RECOMP_VK_LEGACY
+         * overrides the device rules in both directions. */
+        struct { unsigned api; int dyn, sync, vendor; const char *ov; int want; } lp[] = {
+            {VK_API_VERSION_1_3, 1, 1, 0x10DEu, NULL, 0},    /* desktop 1.3 */
+            {VK_API_VERSION_1_3, 1, 1, 0x5143u, NULL, 1},    /* Adreno 1.3: render passes */
+            {VK_API_VERSION_1_3, 1, 1, 0x13B5u, NULL, 0},    /* Mali 1.3: dynamic rendering */
+            {VK_API_VERSION_1_1, 1, 1, 0x5143u, NULL, 1},    /* Vulkan 1.1 */
+            {VK_API_VERSION_1_3, 0, 1, 0x10DEu, NULL, 1},    /* no dynamic rendering */
+            {VK_API_VERSION_1_3, 1, 0, 0x10DEu, NULL, 1},    /* no synchronization2 */
+            {VK_API_VERSION_1_3, 1, 1, 0x5143u, "0", 0},
+            {VK_API_VERSION_1_3, 1, 1, 0x5143u, "1", 1},
+            {VK_API_VERSION_1_3, 1, 1, 0x10DEu, "1", 1},
+        };
+        for (i = 0; i < (int)(sizeof lp / sizeof lp[0]); i++)
+            if (vkr_use_legacy_path(lp[i].api, lp[i].dyn, lp[i].sync, lp[i].vendor, lp[i].ov)
+                    != lp[i].want) {
+                fprintf(stderr, "[SELFTEST] legacy path (api %x dyn %d sync %d vendor %04x ov %s) = %d, want %d\n",
+                        lp[i].api, lp[i].dyn, lp[i].sync, lp[i].vendor,
+                        lp[i].ov ? lp[i].ov : "-",
+                        vkr_use_legacy_path(lp[i].api, lp[i].dyn, lp[i].sync, lp[i].vendor, lp[i].ov),
+                        lp[i].want);
+                bad++;
+            }
+    }
     if (!bad)
         fprintf(stderr, "[SELFTEST] compat ok\n");
     return bad;

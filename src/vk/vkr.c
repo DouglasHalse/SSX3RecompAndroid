@@ -1844,24 +1844,30 @@ VkrContext *vkr_create(void)
         }
         fq.pNext = &have;
         vkGetPhysicalDeviceFeatures2(c->phys, &fq);
-        c->legacy = !(dev_api >= VK_API_VERSION_1_3
-                      && have.dynamicRendering && have.synchronization2);
-        if (e && *e)
-            c->legacy = *e != '0';
-        /* NVIDIA packs the driver version 10.8.8.6 bits, others like Vulkan */
-        if (p.vendorID == 0x10DE)
-            fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u)%s%s\n", p.deviceName,
-                    VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
-                    p.driverVersion >> 22, (p.driverVersion >> 14) & 0xFF,
-                    c->legacy ? ", render pass path" : ", dynamic rendering",
-                    (e && *e) ? " (RECOMP_VK_LEGACY)" : (ea && *ea ? " (RECOMP_VK_API)" : ""));
-        else
-            fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u.%u, vendor %04X)%s%s\n",
-                    p.deviceName, VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
-                    VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
-                    VK_VERSION_PATCH(p.driverVersion), p.vendorID,
-                    c->legacy ? ", render pass path" : ", dynamic rendering",
-                    (e && *e) ? " (RECOMP_VK_LEGACY)" : (ea && *ea ? " (RECOMP_VK_API)" : ""));
+        c->legacy = vkr_use_legacy_path(dev_api, have.dynamicRendering ? 1 : 0,
+                                        have.synchronization2 ? 1 : 0, p.vendorID, e);
+        {
+            const char *why = "";
+            if (e && *e)
+                why = " (RECOMP_VK_LEGACY)";
+            else if (ea && *ea)
+                why = " (RECOMP_VK_API)";
+            else if (p.vendorID == 0x5143u && dev_api >= VK_API_VERSION_1_3
+                     && have.dynamicRendering && have.synchronization2)
+                why = " (Adreno: cached render passes)";
+            /* NVIDIA packs the driver version 10.8.8.6 bits, others like Vulkan */
+            if (p.vendorID == 0x10DE)
+                fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u)%s%s\n", p.deviceName,
+                        VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
+                        p.driverVersion >> 22, (p.driverVersion >> 14) & 0xFF,
+                        c->legacy ? ", render pass path" : ", dynamic rendering", why);
+            else
+                fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u.%u, vendor %04X)%s%s\n",
+                        p.deviceName, VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
+                        VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
+                        VK_VERSION_PATCH(p.driverVersion), p.vendorID,
+                        c->legacy ? ", render pass path" : ", dynamic rendering", why);
+        }
         snprintf(c->apiver, sizeof c->apiver, "%u.%u", VK_VERSION_MAJOR(dev_api),
                  VK_VERSION_MINOR(p.apiVersion));
         snprintf(c->devname, sizeof c->devname, "%s", p.deviceName);
