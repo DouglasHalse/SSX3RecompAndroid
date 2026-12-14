@@ -26,6 +26,7 @@ one-off).
 | Row | Values | Variable |
 | --- | --- | --- |
 | Resolution | Auto / 480p / 720p / 1080p / 1440p / 2160p | `RECOMP_RES` |
+| Dynamic resolution | Off / On | `RECOMP_DYN_RES` |
 | Screen aspect | Auto / 16:9 / 21:9 / 32:9 / 4:3 | `RECOMP_WIDESCREEN` |
 | Antialiasing | Off / 2x / 4x / 8x | `RECOMP_MSAA` |
 | Anisotropic filtering | Off / 4x / 8x / 16x | `RECOMP_ANISO` |

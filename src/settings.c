@@ -61,6 +61,8 @@ static const char *const n_touch[]  = {"AUTO", "ON", "OFF"};
 const Ssx3Setting ssx3_settings[] = {
     {"RECOMP_RES", "RESOLUTION", "Height the game renders at, before scaling to the window.",
      v_res, n_res, N(v_res), 0, 2, 0},
+    {"RECOMP_DYN_RES", "DYNAMIC RESOLUTION", "Lowers the render resolution when the frame rate drops, raises it back when it holds.",
+     v_onoff, n_onoff, N(v_onoff), 0, 0, 0},
     {"RECOMP_WIDESCREEN", "SCREEN ASPECT", "AUTO follows the window.",
      v_aspect, n_aspect, N(v_aspect), 0, 0, 0},
     {"RECOMP_MSAA", "ANTIALIASING", "Multisampling: smooths polygon edges, costs fill rate.",

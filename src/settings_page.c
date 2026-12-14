@@ -76,7 +76,8 @@ static int s_nlines;
 static int cat_of(const char *key)
 {
     if (!strcmp(key, "RECOMP_RES") || !strcmp(key, "RECOMP_WIDESCREEN")
-        || !strcmp(key, "RECOMP_MSAA") || !strcmp(key, "RECOMP_ANISO"))
+        || !strcmp(key, "RECOMP_MSAA") || !strcmp(key, "RECOMP_ANISO")
+        || !strcmp(key, "RECOMP_DYN_RES"))
         return 0;
     if (!strcmp(key, "RECOMP_DRAW_DIST") || !strcmp(key, "RECOMP_SHADOWS")
         || !strcmp(key, "RECOMP_HDTEX"))

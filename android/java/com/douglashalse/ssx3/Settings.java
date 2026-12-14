@@ -86,6 +86,9 @@ public final class Settings {
                 "res", "RECOMP_RES",
                 new String[] {"Panel", "720p", "Original (480)"},
                 new String[] {"auto", "720", "480"}, 0));
+        ALL.add(toggle("Display", "Dynamic resolution",
+                "Lowers the render resolution when the frame rate drops, raises it back when it holds",
+                "dyn_res", "RECOMP_DYN_RES", false));
 
         /* Graphics */
         ALL.add(new Opt("Graphics", "Anti-aliasing", "MSAA smooths edges, costs fill rate",
