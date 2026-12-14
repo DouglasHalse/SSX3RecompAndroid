@@ -124,14 +124,13 @@ with the reason they were left out.
     RECOMP_RES_AUTO=1` logs the 720p cap and renders the same pixels as an
     explicit `RECOMP_RES=720`, `RECOMP_RES_AUTO=0` stays at 1080p, and
     `RECOMP_RES=1440 RECOMP_RES_AUTO=1` caps to 720p too.
-- Not runnable in this worktree (pre-existing): `tests/hdtex` and
-  `tests/hdtex_dump_test` need the toolkit submodule (`kernel_mods.c`,
-  `xbox_mods_*`), which is not checked out; neither path was changed. The full
-  game build (`src/recomp/gen`, disc rip, toolkit) cannot be built here, so
-  `src/vk/vkr_backend.c` was not compiled on this host (it was changed in
-  item 2 and reviewed by eye; `vkr.c`, `vkr_compat.c`, `vkr_pipekeys.c`,
-  `dynamic_res.c` were compiled with MSVC and/or gcc).
-- The host benchmark suite lives on `perf/benchmarks`; none of its four
-  measured sources (`xiso.c`, `vkr_hdtex.c`, `ui_font.c`, `perf.c`) changed on
-  this branch, so the baseline in `PERF_BASELINE.md` does not move. The
-  follow-up verification task re-runs it on this branch.
+- `tests/hdtex` and `tests/hdtex_dump_test` link the toolkit's `kernel_mods.c`
+  and pass on the host with the submodule initialised; `src/vk/vkr_backend.c`
+  (changed in item 2) compiles with gcc and MSVC, and `vkr_selftest` prints the
+  effective render height after the tier cap. Details in
+  `PERF_VERIFICATION.md`. The full game build (`src/recomp/gen`, disc rip,
+  toolkit) cannot be built here.
+- The host benchmark suite (`perf/benchmarks`, merged into this branch) does not
+  measure any source this branch changes (`xiso.c`, `vkr_hdtex.c`, `ui_font.c`,
+  `perf.c` are byte-identical to `main`); the re-run and its comparison with
+  `PERF_BASELINE.md` are in `PERF_VERIFICATION.md`.
