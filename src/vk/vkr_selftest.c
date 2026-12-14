@@ -152,6 +152,7 @@ int main(int argc, char **argv)
     if (compat_selftest())
         return 1;
     if (!c) return 1;
+    printf("[SELFTEST] render height %u\n", vkr_render_height(c));
     if (!vkr_set_target(c, W, H, zm)) return 1;
     vkr_clear(c, clear, 1, 1.0f);
     {

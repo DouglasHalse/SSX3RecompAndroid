@@ -34,9 +34,12 @@ with the reason they were left out.
   Frames over 250 ms, the 500 ms after a change, and every non-racing screen
   (loading, briefing, pause, results, frontend) are excluded.
 - Knobs: `RECOMP_DYN_RES` (0/1, default **0**), `RECOMP_DYN_RES_TARGET`
-  (60), `RECOMP_DYN_RES_MIN` (40 %), `RECOMP_DYN_RES_HOLD` (5 s). The player's
-  `RECOMP_RES` is the ceiling; changing the resolution resets the scaler to
-  100 % at the new height. Log lines are `[DYN] drop:` / `[DYN] raise:`.
+  (60), `RECOMP_DYN_RES_MIN` (40 %), `RECOMP_DYN_RES_HOLD` (5 s). The
+  ceiling is the render height the renderer actually chose in `vkr_create`
+  (`vkr_render_height`): `RECOMP_RES`, after the tier cap when the launcher's
+  automatic "Panel" choice set `RECOMP_RES_AUTO=1`. Changing the resolution
+  resets the scaler to 100 % at the new height. Log lines are `[DYN] drop:` /
+  `[DYN] raise:`.
 - Settings: `RECOMP_DYN_RES` row in `src/settings.c` (VIDEO category) and the
   launcher's Display group in `Settings.java`; `docs/android/SETTINGS.md`.
   The older Windows F1 overlay (`src/settings_menu.c`) was not given a row;

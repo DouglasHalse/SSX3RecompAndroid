@@ -136,6 +136,9 @@ void vkr_set_aspect(VkrContext *c, float aspect);
 /* Settings changed while running (render thread, between frames). Those
  * returning int answer 1 when the target must be rebuilt (vkr_set_target). */
 int  vkr_live_height(VkrContext *c, uint32_t height);
+/* The render height in effect: 480 x the internal scale RECOMP_RES (and the
+ * GPU-tier cap for RECOMP_RES_AUTO=1) chose in vkr_create. */
+uint32_t vkr_render_height(VkrContext *c);
 int  vkr_live_msaa(VkrContext *c, int samples);
 void vkr_live_aniso(VkrContext *c, float aniso);
 int  vkr_live_mblur(VkrContext *c, float strength);

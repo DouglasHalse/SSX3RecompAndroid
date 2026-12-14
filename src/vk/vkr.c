@@ -4084,6 +4084,11 @@ void vkr_set_aspect(VkrContext *c, float aspect)
  * has to be rebuilt (vkr_set_target) before the next draw. */
 
 /* Internal resolution as a frame height (480 = the guest's own). */
+uint32_t vkr_render_height(VkrContext *c)
+{
+    return c ? (uint32_t)(480.0f * c->scale + 0.5f) : 0;
+}
+
 int vkr_live_height(VkrContext *c, uint32_t height)
 {
     float s = height >= 240 ? (float)height / 480.0f : 1.0f, f;

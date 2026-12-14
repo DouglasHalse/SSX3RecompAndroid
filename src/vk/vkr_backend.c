@@ -2189,23 +2189,14 @@ static volatile LONG s_live_val[6] = {-1, -1, -1, -1, -1, -1};   /* height, msaa
                                                                   * dynamic-resolution height */
 
 /* Dynamic resolution (src/dynamic_res.c): while a race runs, the render
- * height follows the presented frame rate, from RECOMP_RES (the ceiling) down
- * to the configured floor (RECOMP_DYN_RES=1 turns it on). */
+ * height follows the presented frame rate, from the height the renderer
+ * actually chose (RECOMP_RES after the RECOMP_RES_AUTO GPU-tier cap) down to
+ * the configured floor (RECOMP_DYN_RES=1 turns it on). */
 static Ssx3DynRes s_dyn;
-
-/* The render height RECOMP_RES asks for, parsed as vkr_create does. */
-static uint32_t dynres_res_height(void)
-{
-    const char *r = getenv("RECOMP_RES");
-    double v = r ? atof(r) : 0;
-    double s = v >= 240 ? v / 480.0 : (v >= 1.0 && v <= 8.0) ? v : 1.0;
-    uint32_t h = (uint32_t)(480.0 * s + 0.5);
-    return h >= 480 ? h : 480;
-}
 
 static void dynres_init(void)
 {
-    ssx3_DynResInitFromEnv(&s_dyn, dynres_res_height());
+    ssx3_DynResInitFromEnv(&s_dyn, vkr_render_height(s_vk));
     if (s_dyn.cfg.enabled)
         fprintf(stderr, "[DYN] dynamic resolution on: max %u lines, target %.0f FPS, "
                 "min %.0f%%, hold %.0f s\n", s_dyn.cfg.max_height, s_dyn.cfg.target_fps,
