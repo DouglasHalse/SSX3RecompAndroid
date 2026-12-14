@@ -34,7 +34,7 @@ and cannot see a driver change.
 | --- | --- | --- | --- |
 | `tests/` host unit tests + CTest (`gpu_profile_test`, `mods_list_test`, `hdtex_dump_test`, `tests/xiso`) | pure modules: the GPU table and `gpu.cfg` record, mod lists, texture-dump filters, the XISO reader | build host (`if(UNIX AND NOT ANDROID)` — so not on the Windows build) | not run by `release.sh` |
 | `vkr_selftest` | the Vulkan device, pipeline creation, frame pixels | Android target, on a phone | does not compile: `gpu_profile.c` includes `build_info.h`, which nobody puts on that target's include path |
-| `third_party/xboxrecomp/tests/` | ~90 standalone CMake projects: kernel, NV2A (combiners, vsh, pushbuffer walk, raster batch), APU, MMIO, guest CPU, present cadence, vblank grid/fifo, XISO, input | anywhere; the toolkit's README reports **988 passed / 1 skipped** on its own CI | not built by the game; `scripts/gate_toolkit_tests.sh` (added here) runs the Windows leg: 56 pass of 87, the rest a known-fail baseline (item 4) |
+| `third_party/xboxrecomp/tests/` | ~90 standalone CMake projects: kernel, NV2A (combiners, vsh, pushbuffer walk, raster batch), APU, MMIO, guest CPU, present cadence, vblank grid/fifo, XISO, input | anywhere; the toolkit's README reports **988 passed / 1 skipped** on its own CI | not built by the game; `scripts/gate_toolkit_tests.sh` (added here) runs the Windows leg: 57 pass of 88, the rest a known-fail baseline (item 4) |
 | `LogReport.java` | the pasteable report: build, device, renderer, audio, settings, last run, system log, traces | in-app | manual (the tester pastes it) |
 | on-device files | `boot.trace`, `layout.log`, `signals.log`, `crash.txt`, `vkr_report.txt`, `stderr.log`, pipeline cache | every run | pulled by hand |
 | `RECOMP_AUTONAV=race` | boot → menus → race, hands-free by game screen id (~27 s) | every platform | used by the tester scripts, not by a gate |
@@ -64,8 +64,8 @@ and cannot see a driver change.
    failing test. Exit code 77 from a test is SKIP, not failure (POSIX-only
    cases on Windows).
 
-   First full run on this PC (87 projects, ~6 min): **56 pass, 6 fail,
-   11 build-fail, 14 configure-fail**. What the non-passes are:
+   Full run on this PC (88 projects with `apu_servo`, ~8 min): **57 pass,
+   6 fail, 11 build-fail, 14 configure-fail**. What the non-passes are:
 
    - 14 configure-fail: the `*_posix` projects and the SDL input ones cannot
      configure on Windows (expected; they are the Linux leg's work);
