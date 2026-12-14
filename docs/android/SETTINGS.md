@@ -71,6 +71,13 @@ The resolution row is offered like on a desktop; *Auto* is the display's short
 side, taken from `WindowManager.getMaximumWindowMetrics()` (the activity's own
 metrics exclude the system bars and render smaller for no reason).
 
+The launcher's **Render resolution** row defaults to *Panel* (that same short
+side), and the renderer caps the automatic choice by GPU tier on first start:
+720p on tier 1 (Adreno 6xx, Mali) and 480p on tier 0. Choosing 720p or 480p
+explicitly, or setting the resolution in the in-game options screen, is used
+as chosen; tier 2 GPUs (Adreno 7xx/8xx, Xclipse) render at the panel height.
+The log line is `[VKR] render height <panel>p capped to <cap>p (GPU tier N; ...)`.
+
 ## Older files
 
 `recomp.cfg`, written by the launcher's old Settings screen, is still read

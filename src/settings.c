@@ -253,6 +253,10 @@ void ssx3_SettingsLoad(void)
                 s_choice[i] = c;
                 s_from_file[i] = 1;
                 env_set(ssx3_settings[i].key, ssx3_settings[i].values[c]);
+                /* An explicit resolution in the port's own file is a choice,
+                 * not the launcher's automatic ("Panel") default. */
+                if (!strcmp(ssx3_settings[i].key, "RECOMP_RES") && end[0])
+                    env_set("RECOMP_RES_AUTO", "0");
             }
             break;
         }
@@ -313,6 +317,8 @@ void ssx3_SettingsSet(int i, int c)
     s_choice[i] = c;
     s_from_file[i] = 1;
     env_set(s->key, s->values[c]);
+    if (!strcmp(s->key, "RECOMP_RES") && s->values[c][0])
+        env_set("RECOMP_RES_AUTO", "0");
     apply_now(i, c);
     s_gen++;
 

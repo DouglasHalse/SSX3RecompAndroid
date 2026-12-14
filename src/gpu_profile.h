@@ -33,4 +33,9 @@ void gpu_profile_set_conf_dir(const char *dir);
  * not hang the same way. */
 void gpu_profile_persist_software(const char *why);
 
+/* The first-run render height for an automatic ("Panel") resolution choice:
+ * the panel's short side, capped by GPU tier (0: 480 lines, 1: 720, 2 and
+ * above: the panel height). 0 when panel_height is not positive. */
+int gpu_profile_default_height(int tier, int panel_height);
+
 #endif

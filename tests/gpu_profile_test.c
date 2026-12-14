@@ -69,6 +69,16 @@ int main(void)
     CHECK(classify("Some New GPU").use_sw == 0);
     CHECK(!strcmp(classify("Some New GPU").family, "unknown"));
 
+    /* First-run render height: the panel's height, capped by GPU tier. */
+    CHECK(gpu_profile_default_height(2, 1440) == 1440);
+    CHECK(gpu_profile_default_height(2, 720) == 720);
+    CHECK(gpu_profile_default_height(1, 1440) == 720);
+    CHECK(gpu_profile_default_height(1, 720) == 720);
+    CHECK(gpu_profile_default_height(1, 480) == 480);
+    CHECK(gpu_profile_default_height(0, 1440) == 480);
+    CHECK(gpu_profile_default_height(0, 480) == 480);
+    CHECK(gpu_profile_default_height(1, 0) == 0);
+
     /* RECOMP_GPU beats both the table and the record. */
     setenv("RECOMP_GPU", "vk", 1);
     CHECK(classify("Adreno (TM) 540").use_sw == 0);

@@ -2069,7 +2069,7 @@ VkrContext *vkr_create(void)
     VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     void *map;
-    int f, push_core;
+    int f, push_core, gpu_tier = 2;
     uint32_t dev_api;
 
     if (!c) return NULL;
@@ -2177,6 +2177,7 @@ VkrContext *vkr_create(void)
             }
             fprintf(stderr, "[VKR] profile: %s, tier %d (%s)\n",
                     gp.family, gp.tier, gp.reason);
+            gpu_tier = gp.tier;
         }
     }
     vkGetPhysicalDeviceMemoryProperties(c->phys, &c->mem);
@@ -2194,6 +2195,22 @@ VkrContext *vkr_create(void)
         const char *r = getenv("RECOMP_RES");
         double v = r ? atof(r) : 0;
         c->scale = v >= 240 ? (float)(v / 480.0) : (v >= 1.0 && v <= 8.0) ? (float)v : 1.0f;
+        /* RECOMP_RES_AUTO=1 marks the Android launcher's "Panel" choice: its
+         * height is capped by the GPU tier (480 lines on tier 0, 720 on tier
+         * 1). An explicit resolution, or no marker, is left alone. */
+        {
+            const char *a = getenv("RECOMP_RES_AUTO");
+            if (a && *a == '1') {
+                int h = (int)(480.0f * c->scale + 0.5f);
+                int cap = gpu_profile_default_height(gpu_tier, h);
+                if (cap > 0 && cap < h) {
+                    fprintf(stderr, "[VKR] render height %dp capped to %dp (GPU tier %d; "
+                            "RECOMP_RES_AUTO=1, pick a resolution to override)\n",
+                            h, cap, gpu_tier);
+                    c->scale = (float)cap / 480.0f;
+                }
+            }
+        }
         /* RECOMP_ASPECT (main.c, from RECOMP_WIDESCREEN): a target that
          * wide (16:9, 32:9, ...); the game renders that view squeezed into
          * 640x480 (ssx3_overrides.c sub_0024EA13). */

@@ -39,6 +39,10 @@ driver: the cached render passes cost less than a `vkCmdBeginRendering` per
 pass on that driver, so `RECOMP_VK_LEGACY=0` is needed to force dynamic
 rendering back on for an A/B.
 
+The Android launcher's automatic *Panel* render resolution is capped by the
+tier the table above gives the device: 720p on tier 1 (Adreno 6xx, Mali) and
+480p on tier 0; an explicit resolution is used as chosen.
+
 ## The stall guard
 
 `vkCreateGraphicsPipelines` cannot be cancelled. When a driver never returns
