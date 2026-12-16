@@ -229,3 +229,50 @@ launcher cannot overwrite the configuration under test; it then samples the race
 and prints FPS, GPU time and temperature. `RECOMP_FPS_LOG=1` and
 `RECOMP_VKR_GPUPROF=<ms>` are what make the numbers appear (`[GPUPROF]` now
 through stderr, the session log, like every other line).
+
+## OnePlus 5 (Adreno 540, Vulkan 1.1)
+
+The Adreno 5xx profile used to fall back to the software rasteriser because the
+combiner shader would not compile there (4 stages: 37.7 s a pipeline; 8: never).
+With the generated combiner modules (`RECOMP_VKR_FRAG_SPV`, `src/vk/frag_spv.c`)
+and generated vertex program modules (`RECOMP_VSH_SPV`, `src/vk/vsh_spv.c`) it
+compiles in 2-4 ms (one cold pipeline 0.4-1.9 s) and runs; the profile rule picks
+Vulkan on Adreno 5xx.
+
+Snow Jam, 480p, 16:9, MSAA off, `RECOMP_AUTONAV=race`, same run every time:
+
+| build | FPS min 1 | FPS min 2 | GPU avg | 1% low |
+|---|---|---|---|---|
+| generated combiner shaders, vertex interpreter | 16.7 | 10.3 | 60-68 ms | 4.8 |
+| + generated vertex shaders | 20.5 | 13.4 | 21-24 ms | 4.7 |
+| + the depth-word fix below (screenshot run) | 28.2 | 19.8 -> 14.9 | 19-22 ms | 5.5-9.3 |
+
+4 passes/frame, 2 offscreen switches (128x128 shadow maps), 88 pipelines, worst
+frame 200-450 ms (a pipeline compile: 411-1855 ms max).
+
+Profile during a race (`RECOMP_PROFILE`, `work/op5/sym_prof.py`): GPU register
+poller thread 15.5% of samples (almost all `sched_yield`), pushbuffer executor
+31% (`sched_yield` 809, `[vdso]` clock 590, `fetch_attr` 164, of 2471),
+guest main thread 26% (`recomp_fp_round24` 170 of 8 s, D3D kickoff spin
+`sub_00234A10` 96), SDL present thread 10.7% -- with `RECOMP_FPS_OVERLAY=1`
+59% of that is `vk_step_overlays` (the overlay canvas redraw; keep the overlay
+off in timing runs), audio 7%.
+
+### The depth word (missing ground, black polygons)
+
+Vulkan 1.1 has no extended dynamic state, so `create_pipeline` bakes depth test,
+compare and the stencil state into the pipeline from the key. It read the key's
+last word (`key[VKR_PIPE_WORDS - 1]`); when the key grew to 10 words that was the
+vertex program hash (`key[9]`), not the depth word (`key[8]`). Every baked
+pipeline took depth test/write/compare and stencil ops from hash bits: draws
+with compare NEVER vanished (terrain chunks missing), others ignored depth or
+wrote it unconditionally (black wedges, giant flat polygons, foliage cards).
+`c9ad3c9` reads `key[8]`. `vkr_selftest` now checks depth (the far triangle
+drawn after the near one must lose), and `RECOMP_VK_NOEDS=1` runs the baked
+path on a desktop driver: before the fix `depth test: FAIL (near tri 255,255,0
+...)`, after it the EDS and NOEDS BMPs are byte-identical.
+
+Ruled out for the missing ground before that: the combiner modules (six states
+match `nv2a_rc_eval`; the race's traced stage programs are only modes 0/1/3,
+one or two texture stages), the texture cache (no per-texture eviction, a
+768 MB purge only), render-pass switching (4 passes, 2 offscreen switches).
