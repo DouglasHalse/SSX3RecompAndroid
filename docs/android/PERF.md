@@ -276,3 +276,54 @@ Ruled out for the missing ground before that: the combiner modules (six states
 match `nv2a_rc_eval`; the race's traced stage programs are only modes 0/1/3,
 one or two texture stages), the texture cache (no per-texture eviction, a
 768 MB purge only), render-pass switching (4 passes, 2 offscreen switches).
+
+### After the depth fix: what limits the frame (2026-12-16)
+
+Measured on the phone, 480p Snow Jam, `RECOMP_AUTONAV=race`, Vulkan + generated
+shaders, MSAA off. `[PERF]`/`[VKRSTAT]` from the app's log; per-thread CPU from
+`/proc/<pid>/task/*/stat` (utime+stime, 100 Hz) sampled over 53 s of racing
+(~1180 frames, 22.7 FPS):
+
+| thread | CPU |
+|---|---|
+| pushbuffer executor (ack thread) | 95.9 % of one core = 43 ms/frame (14 ms recording, 29 ms spinning: sched_yield + QPC) |
+| guest main thread | 77.8 % of one core = 35 ms/frame |
+| register poller | 21.9 % (sched_yield) |
+| next two guest threads | 18.6 %, 13.7 % |
+| SDL present thread | 7.1 % (was 8.7 % before the touch-pad cache) |
+
+Process total 2.6 cores. GPU 17.7-20 ms/frame (`[GPUPROF] 120 frames`, flat over
+6 minutes). The frame timer fires 60.0 times a second (16.68 ms mean, 0 late,
+`RECOMP_FRAMETIMER_STATS=1`), the guest CPU is never held > 0 ms and battery
+temperature goes 32.5 -> 33.2 C over a 4-minute race: no throttling, no lagging
+tick clock. Frame time 44 ms = the guest main thread's 35 ms plus ~9 ms of
+waits; the executor and GPU overlap with it. A frame at 60 FPS needs the guest
+main thread under ~12 ms and the GPU under 16 ms.
+
+Where the guest main thread's samples go (`RECOMP_PROFILE`, minute 2, 3895
+samples): 20.0 % in linker64's TLS resolver (`?+0x1ca7c..0x1cab0`),
+`recomp_fp_round24` 7.9 %, D3D kickoff spin `sub_00234A10` 4.8 %,
+`recomp_parity8` 2.7 %, XMM helpers ~4 %, the rest across ~60 guest functions of
+1-2 % each. The TLS resolver is called for nearly every guest register access:
+the register variables are `__thread` in a dlopened .so, so clang emits a
+TLSDESC call (GOT slot -> linkers64 resolver -> `ldr [tpidr_el0, x0]`) per
+access; 71 TLSDESC slots in libmain.so. `RECOMP_PROFILE_MAPS=1` (src/prof.c)
+writes /proc/self/maps beside the profile to name such code.
+
+Ruled out, each by A/B at 480p:
+
+* anisotropic filtering: `RECOMP_ANISO=0` 18.5-24.1 ms GPU vs 17.8-25.5 base.
+* shadow-map receiver draws: `RECOMP_VKR_NO_SHADOW=1` 19.1-22.6 ms, no change.
+* GPU vertex programs: `RECOMP_GPU_VSH=0` 17.3-19.1 ms, same GPU time (the
+  generated vertex shaders cost little; the interpreter did, 60 ms).
+* fill-bound: 4:3 640x480 vs 16:9 853x480 -> 14.5-17.5 ms vs 17.8-25.5 ms,
+  tracking pixel count (0.75x).
+* GPUPROF per-draw attribution on Adreno (TBDR): the 15-25 ms "draw" is a
+  different draw in each frame (n 3 stages 00000, n 330 stages 00021, n 498
+  stage 00001) -- the pass's cost lands on whichever draw the tiler flushes
+  at; only the frame total is meaningful.
+* pipeline compiles after minute 0: none in the log; the FPS decay 25 -> 13 is
+  the scene's guest work growing, GPU flat.
+* frame timer / guest CPU holds: see above, both clean.
+* touch-pad geometry rebuild (fixed, toolkit 29c8591): SDL thread 8.7 -> 2.5 %
+  of samples, no FPS change (not the bottleneck).
