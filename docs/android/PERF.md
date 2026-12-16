@@ -125,7 +125,9 @@ into that range.
 ## After the swapchain present: the busy-waits
 
 The same sampler on the 0.2.8 swapchain-present build (Snow Jam, 2340x1080,
-MSAA off, 51 s sampled, 28,939 samples, ~0.57 core):
+MSAA off, 51 s sampled, 28,939 samples -- the sample counts compare builds
+measured the same way; they are not CPU seconds, the [PERF] frame budget's
+CPU figures are the absolute ones):
 
 | thread | share | what it was doing |
 |---|---|---|

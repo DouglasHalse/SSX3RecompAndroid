@@ -80,7 +80,7 @@ frame-time change; measure with `RECOMP_PROFILE` before and after.
 Done: the poller spins 50 us after an ack (`RECOMP_ACK_IDLE_US`) and then waits 200 us at a time
 (`RECOMP_ACK_SLEEP_US`) instead of the 2 ms spin window and 1 ms sleeps; the executor's loop sleeps
 200 us chunks after 300 us idle at PUT too (`RECOMP_EXEC_IDLE_US`, `RECOMP_EXEC_SLEEP_US`, POSIX).
-The poller dropped from 12.5% to ~5% of the process (2% of a core) at a 200 us ack latency instead
+The poller dropped from 12.5% to ~5% of the process's CPU samples at a 200 us ack latency instead
 of the microseconds it spun for. A 1 ms sleep was tried and is the wrong shape for either thread:
 it put the title's KickOff spin (`sub_00234A10`) from 1.3% to 15.5% of the process and the
 executor's cost 3 frames per 10 s. Numbers in PERF.md.
