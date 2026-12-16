@@ -639,6 +639,21 @@ static void pres_record(VkrContext *c, int slot, VkImage out, VkImageView out_vi
 
     /* uploads through the frame's staging buffer */
     if (t.lut_new && (off_lut = pres_stage(c, t.lut, sizeof t.lut)) >= 0) {
+        if (p->fmt == VK_FORMAT_R8G8B8A8_SRGB || p->fmt == VK_FORMAT_B8G8R8A8_SRGB) {
+            /* An sRGB swapchain image encodes linear to sRGB on write: keep
+             * the ramp's linear values in the LUT so the image shows the ramp
+             * (a driver that offers no UNORM format). */
+            uint8_t *b = (uint8_t *)c->buf_map + off_lut;
+            int k;
+            for (k = 0; k < 256; k++) {
+                int ch;
+                for (ch = 0; ch < 3; ch++) {
+                    float v = b[k * 4 + ch] * (1.0f / 255.0f);
+                    v = v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+                    b[k * 4 + ch] = (uint8_t)(v * 255.0f + 0.5f);
+                }
+            }
+        }
         pres_upload(c, p->lut, off_lut, 256, 1, p->lut_ok);
         p->lut_ok = 1;
     }

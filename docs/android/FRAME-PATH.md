@@ -19,6 +19,20 @@ Two frames are in flight, so the render thread does not wait for the present. Wh
 bandwidth and CPU: at panel height the full image is 2.5 MPix, 10 MB down and 10 MB up per frame at
 60 FPS, plus a CPU gamma pass over it.
 
+## The swapchain present (Android)
+
+`vkr_flip_submit` now blits the resolved image straight into a window swapchain image
+(`src/vk/vkr_present_inc.h`; the gamma LUT is applied in the blit shader, `present.frag`) and draws
+the touch pad, the FPS counter and the port's own screens as Vulkan geometry over it
+(`overlay.vert/.frag`); `vkQueuePresentKHR` shows it. The 640×480 guest copy stays. The readback
+path above remains for `RECOMP_VK_PRESENT=0`, for a device the renderer declines (software
+rasteriser) and as the fallback when the surface cannot be created.
+
+Measured on the S24 (Snow Jam, 2340×1080, `RECOMP_VKR_PASSLOG` / `RECOMP_VKR_GPUPROF`): GPU
+9.6–10.8 ms a frame, 5 passes (2–3 offscreen switches to 128×128 shadow maps, which cost nothing
+measurable: skipping the shadow draws leaves GPU time unchanged), the same GPU time at 720p as at
+1080p (not fill-bound), the present pass about 2.4 ms.
+
 ## Measured (PERF.md, S24, Snow Jam)
 
 | internal target | mean FPS | p10 | GPU ms |
