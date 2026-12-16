@@ -192,6 +192,33 @@ it waited on the GPU or on the CPU, and on which thread:
   measured the same way; they are not CPU seconds -- use the budget's CPU
   figures for the absolute cost.
 
+## The GPU frame on the S24
+
+`RECOMP_VKR_GPUPROF=<ms>` timestamps every draw and the frame's tail (the
+present pass, the guest copy) on the GPU clock; a frame over the threshold
+prints its 8 costliest marks, and every 120 frames the average (`[GPUPROF]`,
+in `stderr.log` with the other lines). `RECOMP_VKR_GPUPROF_MAX=<n>` raises
+the 60-frame cap, `RECOMP_VKR_PASSLOG=1` counts render passes and offscreen
+switches per frame.
+
+A Snow Jam race frame on the S24 (2340x1080, 60 FPS, 600-1100 draws a frame,
+GPU 9.5-10.5 ms average):
+
+| part of the frame | time |
+|---|---|
+| present blit (gamma LUT + swapchain pass) | 1.25 ms -> 0.69 ms |
+| copy to guest (640x480 blit + readback) | 0.25 ms |
+| >750 draws (scene, HUD, shadow map) | the rest, ~10 us a draw |
+
+The present pass cleared the whole swapchain image and then drew the blit
+over all of it. When the picture fills the swapchain image (no pillarbox
+bars: any full-screen aspect) the pass now uses a `LOAD_OP_DONT_CARE` render
+pass instead: the present blit went from 1.25 to 0.69 ms a frame back to
+back (`RECOMP_VKR_PRES_CLEAR=1` forces the clearing pass, for the A/B). The
+race frame is three render passes: main, the shadow map's offscreen pass
+(six switches in the briefing, one a race frame), and back into main; the
+present pass is a fourth.
+
 ## Reproducing
 
     scripts/perf_bench.sh A 1080 2      # label, RECOMP_RES, RECOMP_MSAA
@@ -200,5 +227,5 @@ it waited on the GPU or on the CPU, and on which thread:
 Each run writes `recomp.cfg` itself and starts the game activity directly, so the
 launcher cannot overwrite the configuration under test; it then samples the race
 and prints FPS, GPU time and temperature. `RECOMP_FPS_LOG=1` and
-`RECOMP_VKR_GPUPROF=<ms>` are what make the numbers appear; both report through
-logcat as the `SSX3PERF` tag.
+`RECOMP_VKR_GPUPROF=<ms>` are what make the numbers appear (`[GPUPROF]` now
+through stderr, the session log, like every other line).
