@@ -86,7 +86,10 @@ if(ANDROID)
     # vkr.c's instrumentation reports through logcat on Android
     target_link_libraries(vkr_selftest PRIVATE log)
 endif()
-target_sources(vkr_selftest PRIVATE ../log.c ../gpu_profile.c)   # vkr.c logs through log_msg, and classifies the device
+target_sources(vkr_selftest PRIVATE ../log.c ../gpu_profile.c
+               ../../third_party/xboxrecomp/src/kernel/nv2a_combiner.c)   # vkr.c logs through log_msg, and classifies the device; the combiner check follows its CPU reference
+target_include_directories(vkr_selftest PRIVATE
+                           ../../third_party/xboxrecomp/src/kernel ../../tests)
 
 if(PROJECT_NAME STREQUAL "vkr")
     # Host unit tests, run from the standalone build: no Vulkan needed.
