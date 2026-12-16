@@ -1529,7 +1529,8 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
         size_t nw = 0;
         uint32_t *spv;
         unsigned fv = (w_buffer ? FRAG_SPV_WDEPTH : 0u)
-                    | ((key[7] & 16u) ? FRAG_SPV_TAGS : 0u);
+                    | ((key[7] & 16u) ? FRAG_SPV_TAGS : 0u)
+                    | ((key[7] >> 8) <= 1u ? FRAG_SPV_ONE_SAMPLE : 0u);
         VkShaderModuleCreateInfo sci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
 
         if (!(spv = frag_spv_compile(key + VKR_PIPE_WORDS, fv, &nw))) {

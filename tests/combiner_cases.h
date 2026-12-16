@@ -14,6 +14,7 @@
 #define COMBINER_CASES_H
 
 #include <stdint.h>
+#include "../src/vk/frag_spv.h"
 
 typedef struct {
     const char *name;
@@ -68,6 +69,18 @@ static const CombinerCase kCombinerCases[] = {
         {0}, {0}, 0xFF336699u, 0xFFCC8844u, {0.10f, 0.20f, 0.30f, 1.0f},
         {{1.0f, 1.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 0.0f, 1.0f},
          {1.0f, 1.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 0.0f, 1.0f}}, 0 },
+    /* The race's most common state (from the phone's pipeline keys): one stage
+     * t0*v0 -> r0, final A = v1.a (alpha instead of colour), B = r0, C = v1,
+     * D = zero: out = v1*(1-v1.a) + r0*v1.a, alpha = r0.a. */
+    {   "race_v1_fog",
+        { [0] = 1, [1] = 0xC8C40000u, [9] = 0xD8D41010u, [17] = 0x000000C0u,
+          [25] = 0x000000C0u, [33] = 0x150C0500u, [34] = 0x00001C80u,
+          [35] = 0x00011101u, [36] = 0x00000001u, [37] = 1u },
+        {0xFF204080u, 0xFF80C020u, 0, 0, 0, 0, 0, 0},
+        {0xFFFFFFFFu, 0xFF102030u, 0, 0, 0, 0, 0, 0}, 0, 0,
+        {0.10f, 0.20f, 0.30f, 1.0f},
+        {{1.0f, 1.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 0.0f, 1.0f},
+         {1.0f, 1.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 0.0f, 1.0f}}, FRAG_SPV_ONE_SAMPLE },
     /* modulate with the two build variants a W-buffered, tagged draw asks for. */
     {   "modulate_wdepth_tags",
         { [0] = 1, [1] = (8u << 24) | (4u << 16), [9] = (0x18u << 24) | (0x14u << 16),

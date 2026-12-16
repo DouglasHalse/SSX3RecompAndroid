@@ -190,6 +190,7 @@ typedef struct {
     uint32_t glsl;
     const uint32_t *w;
     unsigned variants;
+    int one_sample;                     /* FRAG_SPV_ONE_SAMPLE: no gl_SampleMask */
     /* baked words */
     uint32_t control, flags, nstages, stage_program, rc_seen, alpha_func, final0, final1;
     /* types */
@@ -656,7 +657,20 @@ static uint32_t fetch_stage(Gen *g, uint32_t st, uint32_t mode, const uint32_t v
     return out;
 }
 
-/* xbox.frag's rc_stage(s, flags), every word of the stage baked. */
+/* True when a combiner's source bytes name register r. */
+static int stage_refs(uint32_t icw, uint32_t aicw, uint32_t r)
+{
+    int k;
+
+    for (k = 0; k < 4; k++)
+        if (((icw >> (8 * k)) & 15u) == r || ((aicw >> (8 * k)) & 15u) == r)
+            return 1;
+    return 0;
+}
+
+/* xbox.frag's rc_stage(s, flags), every word of the stage baked. Emits only
+ * the outputs that are stored and the inputs they read: the rest would be
+ * dead code, and the phone's shader compiler has to be spared it. */
 static void emit_stage(Gen *g, uint32_t R[16], uint32_t s)
 {
     uint32_t icw = g->w[1 + s], aicw = g->w[9 + s];
@@ -664,86 +678,113 @@ static void emit_stage(Gen *g, uint32_t R[16], uint32_t s)
     uint32_t fl = ocw >> 12, afl = aocw >> 12;
     uint32_t i0 = (g->flags & 0x010u) ? s : 0u;
     uint32_t i1 = (g->flags & 0x100u) ? s : 0u;
-    uint32_t r0a, mux, A, B, C, D, aA, aB, aC, aD;
+    uint32_t r0a, mux = 0, A, B, C, D, aA, aB, aC, aD;
     uint32_t pab, pcd, sum, ab, cd, ms, apab, apcd, asum, aab, acd, ams;
-    uint32_t d1, d2, d3, a1, a2, a3, iv, m1;
+    uint32_t d1 = (ocw >> 4) & 15u, d2 = ocw & 15u, d3 = (ocw >> 8) & 15u;
+    uint32_t a1 = (aocw >> 4) & 15u, a2 = aocw & 15u, a3 = (aocw >> 8) & 15u;
 
-    R[1] = unpack_argb(g, rc_u32_word(g, RC_FACTOR0, i0));
-    R[2] = unpack_argb(g, rc_u32_word(g, RC_FACTOR1, i1));
+    if (stage_refs(icw, aicw, 1u))
+        R[1] = unpack_argb(g, rc_u32_word(g, RC_FACTOR0, i0));
+    if (stage_refs(icw, aicw, 2u))
+        R[2] = unpack_argb(g, rc_u32_word(g, RC_FACTOR1, i1));
 
-    r0a = ex(g, g->t_f32, R[12], 3);
-    if (g->flags & 1u) {
-        mux = op2(g, SpvOpFOrdGreaterThanEqual, g->t_bool, r0a, kf(g, 0.5f));
-    } else {
-        iv = op1(g, SpvOpConvertFToS, g->t_i32,
-                 op2(g, SpvOpFMul, g->t_f32, r0a, kf(g, 255.0f)));
-        m1 = op2(g, SpvOpBitwiseAnd, g->t_i32, iv, i32c(g, 1));
-        mux = op2(g, SpvOpINotEqual, g->t_bool, m1, i32c(g, 0));
+    if ((d3 && (fl & 4u)) || (a3 && (afl & 4u))) {
+        r0a = ex(g, g->t_f32, R[12], 3);
+        if (g->flags & 1u) {
+            mux = op2(g, SpvOpFOrdGreaterThanEqual, g->t_bool, r0a, kf(g, 0.5f));
+        } else {
+            uint32_t iv = op1(g, SpvOpConvertFToS, g->t_i32,
+                              op2(g, SpvOpFMul, g->t_f32, r0a, kf(g, 255.0f)));
+            uint32_t m1 = op2(g, SpvOpBitwiseAnd, g->t_i32, iv, i32c(g, 1));
+            mux = op2(g, SpvOpINotEqual, g->t_bool, m1, i32c(g, 0));
+        }
     }
 
-    A = read_rgb(g, R, icw >> 24); B = read_rgb(g, R, icw >> 16);
-    C = read_rgb(g, R, icw >> 8);  D = read_rgb(g, R, icw);
-    aA = read_alpha(g, R, aicw >> 24); aB = read_alpha(g, R, aicw >> 16);
-    aC = read_alpha(g, R, aicw >> 8);  aD = read_alpha(g, R, aicw);
-
-    if (fl & 2u) {
-        uint32_t d = op2(g, SpvOpDot, g->t_f32, A, B);
-        pab = mk3(g, d, d, d);
-    } else {
-        pab = op2(g, SpvOpFMul, g->t_v3f, A, B);
+    if (d1 || d2 || d3) {
+        A = read_rgb(g, R, icw >> 24); B = read_rgb(g, R, icw >> 16);
+        C = read_rgb(g, R, icw >> 8);  D = read_rgb(g, R, icw);
+        if (fl & 2u) {
+            uint32_t d = op2(g, SpvOpDot, g->t_f32, A, B);
+            pab = mk3(g, d, d, d);
+        } else {
+            pab = op2(g, SpvOpFMul, g->t_v3f, A, B);
+        }
+        if (fl & 1u) {
+            uint32_t d = op2(g, SpvOpDot, g->t_f32, C, D);
+            pcd = mk3(g, d, d, d);
+        } else {
+            pcd = op2(g, SpvOpFMul, g->t_v3f, C, D);
+        }
+        if (d3) {
+            sum = (fl & 4u) ? sel_vec(g, g->t_v3f, mux, pcd, pab)
+                            : op2(g, SpvOpFAdd, g->t_v3f, pab, pcd);
+            ms = map_out3(g, sum, fl & 0x38u);
+        }
+        if (d1) ab = map_out3(g, pab, fl & 0x38u);
+        if (d2) cd = map_out3(g, pcd, fl & 0x38u);
     }
-    if (fl & 1u) {
-        uint32_t d = op2(g, SpvOpDot, g->t_f32, C, D);
-        pcd = mk3(g, d, d, d);
-    } else {
-        pcd = op2(g, SpvOpFMul, g->t_v3f, C, D);
+    if (a1 || a2 || a3) {
+        aA = read_alpha(g, R, aicw >> 24); aB = read_alpha(g, R, aicw >> 16);
+        aC = read_alpha(g, R, aicw >> 8);  aD = read_alpha(g, R, aicw);
+        apab = op2(g, SpvOpFMul, g->t_f32, aA, aB);
+        apcd = op2(g, SpvOpFMul, g->t_f32, aC, aD);
+        if (a3) {
+            asum = (afl & 4u) ? sel(g, g->t_f32, mux, apcd, apab)
+                              : op2(g, SpvOpFAdd, g->t_f32, apab, apcd);
+            ams = map_out1(g, asum, afl & 0x38u);
+        }
+        if (a1) aab = map_out1(g, apab, afl & 0x38u);
+        if (a2) acd = map_out1(g, apcd, afl & 0x38u);
     }
-    sum = (fl & 4u) ? sel_vec(g, g->t_v3f, mux, pcd, pab)
-                    : op2(g, SpvOpFAdd, g->t_v3f, pab, pcd);
-    ab = map_out3(g, pab, fl & 0x38u);
-    cd = map_out3(g, pcd, fl & 0x38u);
-    ms = map_out3(g, sum, fl & 0x38u);
-
-    apab = op2(g, SpvOpFMul, g->t_f32, aA, aB);
-    apcd = op2(g, SpvOpFMul, g->t_f32, aC, aD);
-    asum = (afl & 4u) ? sel(g, g->t_f32, mux, apcd, apab)
-                      : op2(g, SpvOpFAdd, g->t_f32, apab, apcd);
-    aab = map_out1(g, apab, afl & 0x38u);
-    acd = map_out1(g, apcd, afl & 0x38u);
-    ams = map_out1(g, asum, afl & 0x38u);
-
-    d1 = (ocw >> 4) & 15u; d2 = ocw & 15u; d3 = (ocw >> 8) & 15u;
     if (d1) R[d1] = with_rgb(g, R[d1], ab, (fl & 0x80u) != 0);
     if (d2) R[d2] = with_rgb(g, R[d2], cd, (fl & 0x40u) != 0);
     if (d3) R[d3] = with_rgb(g, R[d3], ms, 0);
-    a1 = (aocw >> 4) & 15u; a2 = aocw & 15u; a3 = (aocw >> 8) & 15u;
     if (a1) R[a1] = with_alpha(g, R[a1], aab);
     if (a2) R[a2] = with_alpha(g, R[a2], acd);
     if (a3) R[a3] = with_alpha(g, R[a3], ams);
     R[0] = g->c_v4_0;
 }
 
-/* xbox.frag's final combiner; col = D + C*(1-A) + B*A, alpha = G. */
+/* True when one of the final combiner's six source bytes names register r. */
+static int final_refs(uint32_t f0, uint32_t f1, uint32_t r)
+{
+    uint32_t b[6];
+
+    b[0] = f0 >> 24; b[1] = f0 >> 16; b[2] = f0 >> 8; b[3] = f0;
+    b[4] = f1 >> 24; b[5] = f1 >> 16;
+    return (b[0] & 15u) == r || (b[1] & 15u) == r || (b[2] & 15u) == r
+        || (b[3] & 15u) == r || (b[4] & 15u) == r || (b[5] & 15u) == r;
+}
+
+/* xbox.frag's final combiner; col = D + C*(1-A) + B*A, alpha = G. R[14] and
+ * R[15] (and final_c0/final_c1 in R[1]/R[2]) are emitted only when an operand
+ * reads them -- the formula usually reads none of them. */
 static uint32_t final_colour(Gen *g, uint32_t R[16])
 {
     uint32_t f0 = g->final0, f1 = g->final1, ff = f1 & 255u;
     uint32_t a, b, sum, E, F, A, B, C, D, rgb, ef;
 
-    R[1] = unpack_argb(g, rc_uvec_word(g, RC_FINAL_W, 2));   /* final_c0 */
-    R[2] = unpack_argb(g, rc_uvec_word(g, RC_FINAL_W, 3));   /* final_c1 */
-    a = rgb3(g, R[5]);
-    b = rgb3(g, R[12]);
-    if (ff & 0x40u) a = op2(g, SpvOpFSub, g->t_v3f, g->c_v3_1, a);
-    if (ff & 0x20u) b = op2(g, SpvOpFSub, g->t_v3f, g->c_v3_1, b);
-    sum = op2(g, SpvOpFAdd, g->t_v3f, a, b);
-    if (ff & 0x80u)
-        sum = ext3(g, GLSL_FClamp, g->t_v3f, sum, g->c_v3_0, g->c_v3_1);
-    R[14] = mk4(g, ex(g, g->t_f32, sum, 0), ex(g, g->t_f32, sum, 1),
-                ex(g, g->t_f32, sum, 2), kf(g, 0.0f));
-    E = read_rgb(g, R, f1 >> 24); F = read_rgb(g, R, f1 >> 16);
-    ef = op2(g, SpvOpFMul, g->t_v3f, E, F);
-    R[15] = mk4(g, ex(g, g->t_f32, ef, 0), ex(g, g->t_f32, ef, 1),
-                ex(g, g->t_f32, ef, 2), kf(g, 0.0f));
+    if (final_refs(f0, f1, 1u))
+        R[1] = unpack_argb(g, rc_uvec_word(g, RC_FINAL_W, 2));   /* final_c0 */
+    if (final_refs(f0, f1, 2u))
+        R[2] = unpack_argb(g, rc_uvec_word(g, RC_FINAL_W, 3));   /* final_c1 */
+    if (final_refs(f0, f1, 14u)) {
+        a = rgb3(g, R[5]);
+        b = rgb3(g, R[12]);
+        if (ff & 0x40u) a = op2(g, SpvOpFSub, g->t_v3f, g->c_v3_1, a);
+        if (ff & 0x20u) b = op2(g, SpvOpFSub, g->t_v3f, g->c_v3_1, b);
+        sum = op2(g, SpvOpFAdd, g->t_v3f, a, b);
+        if (ff & 0x80u)
+            sum = ext3(g, GLSL_FClamp, g->t_v3f, sum, g->c_v3_0, g->c_v3_1);
+        R[14] = mk4(g, ex(g, g->t_f32, sum, 0), ex(g, g->t_f32, sum, 1),
+                    ex(g, g->t_f32, sum, 2), kf(g, 0.0f));
+    }
+    if (final_refs(f0, f1, 15u)) {
+        E = read_rgb(g, R, f1 >> 24); F = read_rgb(g, R, f1 >> 16);
+        ef = op2(g, SpvOpFMul, g->t_v3f, E, F);
+        R[15] = mk4(g, ex(g, g->t_f32, ef, 0), ex(g, g->t_f32, ef, 1),
+                    ex(g, g->t_f32, ef, 2), kf(g, 0.0f));
+    }
     A = read_rgb(g, R, f0 >> 24); B = read_rgb(g, R, f0 >> 16);
     C = read_rgb(g, R, f0 >> 8);  D = read_rgb(g, R, f0);
     rgb = op2(g, SpvOpFAdd, g->t_v3f, D,
@@ -862,7 +903,7 @@ static void alpha_test(Gen *g, uint32_t col)
         return;
     r = op1(g, SpvOpConvertUToF, g->t_f32, pc_u32(g, 1));
     c255 = op2(g, SpvOpFMul, g->t_f32, ex(g, g->t_f32, col, 3), kf(g, 255.0f));
-    if (af == 0x204u || af == 0x206u) {
+    if ((af == 0x204u || af == 0x206u) && !g->one_sample) {
         uint32_t ns = op2(g, SpvOpShiftRightLogical, g->t_u32, pc_u32(g, 3), u32c(g, 8));
         uint32_t nsf = op1(g, SpvOpConvertUToF, g->t_f32, ns);
         uint32_t has = op2(g, SpvOpFOrdGreaterThan, g->t_bool, nsf, kf(g, 1.0f));
@@ -976,6 +1017,7 @@ static uint32_t *compile_module(const uint32_t *w, unsigned variants, size_t *wo
     g->b.next_id = 1;
     g->w = w;
     g->variants = variants;
+    g->one_sample = (variants & FRAG_SPV_ONE_SAMPLE) != 0;
     if (w[0] != 1u)
         return NULL;
     g->rc_seen = w[37];
@@ -1047,7 +1089,7 @@ static uint32_t *compile_module(const uint32_t *w, unsigned variants, size_t *wo
     iface[ni++] = g->v_out_color;
     if (g->v_out_src1) iface[ni++] = g->v_out_src1;
     if (g->v_fragdepth) iface[ni++] = g->v_fragdepth;
-    iface[ni++] = g->v_mask;
+    if (!g->one_sample) iface[ni++] = g->v_mask;
     emit_op(&g->b, SpvOpEntryPoint, (uint16_t)(5 + ni));
     emit(&g->b, 4 /* Fragment */); emit(&g->b, g->main_id);
     emit_str(&g->b, "main");
@@ -1082,7 +1124,7 @@ static uint32_t *compile_module(const uint32_t *w, unsigned variants, size_t *wo
             emit_op(&g->b, SpvOpDecorate, 4); emit(&g->b, g->v_out_src1); emit(&g->b, Dec_Location); emit(&g->b, 0);
             emit_op(&g->b, SpvOpDecorate, 4); emit(&g->b, g->v_out_src1); emit(&g->b, Dec_Index); emit(&g->b, 1);
         }
-        emit_op(&g->b, SpvOpDecorate, 4); emit(&g->b, g->v_mask); emit(&g->b, Dec_BuiltIn); emit(&g->b, BI_SampleMask);
+        if (!g->one_sample) { emit_op(&g->b, SpvOpDecorate, 4); emit(&g->b, g->v_mask); emit(&g->b, Dec_BuiltIn); emit(&g->b, BI_SampleMask); }
         emit_op(&g->b, SpvOpDecorate, 4); emit(&g->b, g->v_samp); emit(&g->b, Dec_DescriptorSet); emit(&g->b, 0);
         emit_op(&g->b, SpvOpDecorate, 4); emit(&g->b, g->v_samp); emit(&g->b, Dec_Binding); emit(&g->b, 0);
         emit_op(&g->b, SpvOpDecorate, 4); emit(&g->b, g->v_rc); emit(&g->b, Dec_DescriptorSet); emit(&g->b, 0);
@@ -1170,7 +1212,7 @@ static uint32_t *compile_module(const uint32_t *w, unsigned variants, size_t *wo
     emit(&g->b, g->t_pc);
     emit(&g->b, g->t_u32); emit(&g->b, g->t_u32); emit(&g->b, g->t_f32);
     emit(&g->b, g->t_u32); emit(&g->b, g->t_u32);
-    emit_op(&g->b, SpvOpTypeArray, 4); emit(&g->b, g->t_mask); emit(&g->b, g->t_i32); emit(&g->b, g->c_u[1]);
+    if (!g->one_sample) { emit_op(&g->b, SpvOpTypeArray, 4); emit(&g->b, g->t_mask); emit(&g->b, g->t_i32); emit(&g->b, g->c_u[1]); }
 
     /* pointer types */
     emit_op(&g->b, SpvOpTypePointer, 4); emit(&g->b, g->p_in_v4f); emit(&g->b, SC_Input); emit(&g->b, g->t_v4f);
@@ -1188,8 +1230,10 @@ static uint32_t *compile_module(const uint32_t *w, unsigned variants, size_t *wo
     emit_op(&g->b, SpvOpTypePointer, 4); emit(&g->b, g->p_pc); emit(&g->b, SC_PushConstant); emit(&g->b, g->t_pc);
     emit_op(&g->b, SpvOpTypePointer, 4); emit(&g->b, g->p_pc_u32); emit(&g->b, SC_PushConstant); emit(&g->b, g->t_u32);
     emit_op(&g->b, SpvOpTypePointer, 4); emit(&g->b, g->p_pc_f32); emit(&g->b, SC_PushConstant); emit(&g->b, g->t_f32);
-    emit_op(&g->b, SpvOpTypePointer, 4); emit(&g->b, g->p_mask); emit(&g->b, SC_Output); emit(&g->b, g->t_mask);
-    emit_op(&g->b, SpvOpTypePointer, 4); emit(&g->b, g->p_mask_el); emit(&g->b, SC_Output); emit(&g->b, g->t_i32);
+    if (!g->one_sample) {
+        emit_op(&g->b, SpvOpTypePointer, 4); emit(&g->b, g->p_mask); emit(&g->b, SC_Output); emit(&g->b, g->t_mask);
+        emit_op(&g->b, SpvOpTypePointer, 4); emit(&g->b, g->p_mask_el); emit(&g->b, SC_Output); emit(&g->b, g->t_i32);
+    }
     emit_op(&g->b, SpvOpTypeFunction, 3); emit(&g->b, g->t_fn); emit(&g->b, g->t_void);
 
     /* global variables */
@@ -1204,7 +1248,7 @@ static uint32_t *compile_module(const uint32_t *w, unsigned variants, size_t *wo
     emit_var(g, g->p_out_v4f, g->v_out_color, SC_Output);
     if (g->v_out_src1) emit_var(g, g->p_out_v4f, g->v_out_src1, SC_Output);
     if (g->v_fragdepth) emit_var(g, g->p_out_f32, g->v_fragdepth, SC_Output);
-    emit_var(g, g->p_mask, g->v_mask, SC_Output);
+    if (!g->one_sample) emit_var(g, g->p_mask, g->v_mask, SC_Output);
     emit_var(g, g->p_samparr, g->v_samp, SC_UniformConstant);
     emit_var(g, g->p_rc, g->v_rc, SC_Uniform);
     emit_var(g, g->p_pc, g->v_pc, SC_PushConstant);
@@ -1218,7 +1262,8 @@ static uint32_t *compile_module(const uint32_t *w, unsigned variants, size_t *wo
     {
         uint32_t col;
 
-        st(g, chain1(g, g->p_mask_el, g->v_mask, i32c(g, 0)), i32c(g, -1));
+        if (!g->one_sample)
+            st(g, chain1(g, g->p_mask_el, g->v_mask, i32c(g, 0)), i32c(g, -1));
         kill_if(g, clip2d_cond(g));
         col = rc ? combiner_col(g) : plain_col(g);
         alpha_test(g, col);
