@@ -203,9 +203,14 @@ GpuProfile gpu_profile_classify(const char *device_name, unsigned vendor_id,
         g.tier = 2;
         g.reason = "RDNA-based Xclipse, full feature set";
     } else if (name_has(device_name, "PowerVR")) {
+        /* A GE8320 (Galaxy Tab A7 Lite, driver 1.386.1368) never returned from
+         * the interpreter's pipeline while the generated modules compile in
+         * 50-300 ms there, as on Adreno 5xx. */
         g.family = "powervr";
         g.tier = 0;
-        g.reason = "PowerVR Vulkan drivers are uneven; the stall guard covers a refuse";
+        g.frag_spv = 1;
+        g.vsh_spv = 1;
+        g.reason = "generated combiner and vertex shaders; its compiler cannot build the interpreter";
     } else if (name_has(device_name, "SwiftShader") || name_has(device_name, "llvmpipe")
                || name_has(device_name, "lavapipe")) {
         g.family = "software-vulkan";

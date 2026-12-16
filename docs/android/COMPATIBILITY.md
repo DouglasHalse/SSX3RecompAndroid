@@ -29,7 +29,7 @@ Everything here is decided in `src/gpu_profile.c` from the values
 | Adreno 7xx / 8xx | Vulkan | Current generation, full feature set. Render pass path on Vulkan 1.3 drivers, like every Adreno. |
 | Mali-G / Immortalis | Vulkan | Compiles the shader set. Vulkan 1.1 parts take the render pass path (`VK_KHR_dynamic_rendering` is absent), which is the same path Adreno 6xx uses. |
 | Xclipse (RDNA-based) | Vulkan | Verified on an S24: dynamic rendering path, 60 fps. |
-| PowerVR | Vulkan, with the stall guard | Driver quality varies by device; the guard below turns a refusal into a fallback instead of a hang. |
+| PowerVR | Vulkan, generated shaders (`frag_spv` + `vsh_spv`) | A GE8320 (Galaxy Tab A7 Lite, driver 1.386.1368) never returned from the interpreter's pipeline and the stall guard fell back to software (0.5 FPS in a race); the generated modules compile in 50-300 ms on the same driver and the render pass path draws the race correctly at about 2 FPS (CPU-bound: ~1.1 s of CPU per race frame on Cortex-A53 cores). |
 | `SwiftShader`, `llvmpipe`, `lavapipe` | **software** | A software Vulkan device is slower than the port's own rasteriser on the same CPU. |
 
 Anything not matched is tried as a normal GPU.
