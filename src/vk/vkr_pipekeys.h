@@ -9,20 +9,21 @@
 
 #include <stdint.h>
 
-/* VKR_PIPE_WORDS (9) + VKR_SPEC_WORDS (39) from vkr.c; the on-disk record
+/* VKR_PIPE_WORDS (10) + VKR_SPEC_WORDS (39) from vkr.c; the on-disk record
  * width is fixed so a list outlives a change to the state encoding only if
  * the version below moves with it. */
-#define VKR_PIPEKEY_WORDS      48
-#define VKR_PIPEKEY_VERSION    1u
-#define VKR_PIPEKEY_SPEC_WORD  9    /* key[9] = 1: combiner-specialized key */
+#define VKR_PIPEKEY_WORDS      49
+#define VKR_PIPEKEY_VERSION    2u
+#define VKR_PIPEKEY_SPEC_WORD  10   /* key[10] = 1: combiner-specialized key */
 #define VKR_PIPEKEY_DS_WORD    8    /* key[8]: baked depth/stencil state */
+#define VKR_PIPEKEY_VS_WORD    9    /* key[9]: vertex program hash (0 = interpreter) */
 #define VKR_PIPEKEY_MAX        4096 /* at most the pipeline table's half */
 
 typedef struct {
     unsigned samples;   /* current MSAA sample count (key[7] bits 8..15) */
     int      tags;      /* rider tags on (key[7] bits 16/32) */
     int      eds;       /* extended dynamic state on (key[8] is 0) */
-    int      spec;      /* combiner specialization on (key[9] may be 1) */
+    int      spec;      /* combiner specialization on (key[10] may be 1) */
 } VkrPipeKeyConfig;
 
 /* Reads the list at path. Returns the number of complete records (a malloc'd

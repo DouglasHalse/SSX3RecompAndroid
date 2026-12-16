@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#include "test_tmp.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -31,7 +31,7 @@ static uint32_t *key_make(unsigned samples, int tags, uint32_t ds_word, int spec
     k[VKR_PIPEKEY_DS_WORD] = ds_word;
     if (spec) {
         k[VKR_PIPEKEY_SPEC_WORD] = 1;
-        k[10] = 7;
+        k[VKR_PIPEKEY_SPEC_WORD + 1] = 7;
         k[VKR_PIPEKEY_WORDS - 1] = 9;
     }
     return k;
@@ -52,7 +52,7 @@ static long file_size(const char *path)
 
 int main(void)
 {
-    char root[] = "/tmp/vkr_pipekeys_test.XXXXXX";
+    char root[512];
     char path[256], bad[256];
     uint32_t *k;
     uint32_t *got;
@@ -60,7 +60,7 @@ int main(void)
     FILE *f;
     int n;
 
-    if (!mkdtemp(root)) { perror("mkdtemp"); return 2; }
+    if (!test_tmpdir(root, sizeof root, "vkr_pipekeys_test")) { perror("tmpdir"); return 2; }
     snprintf(path, sizeof path, "%s/keys.bin", root);
     snprintf(bad, sizeof bad, "%s/bad.bin", root);
 
@@ -104,33 +104,33 @@ int main(void)
 
     k = key_make(4, 0, 0, 0);
     CHECK(vkr_pipekey_append(path, k) == 1);
-    CHECK(file_size(path) == 16 + 48 * 4);
+    CHECK(file_size(path) == 16 + VKR_PIPEKEY_WORDS * 4);
     n = vkr_pipekey_load(path, &got);
     CHECK(n == 1);
-    CHECK(n == 1 && memcmp(got, k, 48 * 4) == 0);
+    CHECK(n == 1 && memcmp(got, k, VKR_PIPEKEY_WORDS * 4) == 0);
     free(got);
 
     k = key_make(4, 0, 0, 1);
     CHECK(vkr_pipekey_append(path, k) == 1);
     n = vkr_pipekey_load(path, &got);
     CHECK(n == 2);
-    CHECK(n == 2 && memcmp(got + 48, k, 48 * 4) == 0);
+    CHECK(n == 2 && memcmp(got + VKR_PIPEKEY_WORDS, k, VKR_PIPEKEY_WORDS * 4) == 0);
     free(got);
 
     /* A torn trailing record is ignored by load and dropped by the next
      * append, so the record after it still reads back. */
     size = file_size(path);
-    CHECK(truncate(path, size - 5) == 0);
+    CHECK(test_truncate(path, size - 5) == 0);
     n = vkr_pipekey_load(path, &got);
     CHECK(n == 1);
     free(got);
     k = key_make(4, 0, 0, 1);
-    k[10] = 11;
+    k[VKR_PIPEKEY_SPEC_WORD + 1] = 11;
     CHECK(vkr_pipekey_append(path, k) == 1);
-    CHECK(file_size(path) == 16 + 2 * 48 * 4);
+    CHECK(file_size(path) == 16 + 2 * VKR_PIPEKEY_WORDS * 4);
     n = vkr_pipekey_load(path, &got);
     CHECK(n == 2);
-    CHECK(n == 2 && memcmp(got + 48, k, 48 * 4) == 0);
+    CHECK(n == 2 && memcmp(got + VKR_PIPEKEY_WORDS, k, VKR_PIPEKEY_WORDS * 4) == 0);
     free(got);
 
     /* Foreign and short files read as empty. */
@@ -149,13 +149,13 @@ int main(void)
     /* A wrong version is refused. */
     f = fopen(path, "r+b");
     fseek(f, 8, SEEK_SET);
-    fputc(2, f);
+    fputc((int)VKR_PIPEKEY_VERSION + 1, f);
     fclose(f);
     CHECK(vkr_pipekey_load(path, &got) == 0);
 
-    unlink(path);
-    unlink(bad);
-    rmdir(root);
+    test_unlink(path);
+    test_unlink(bad);
+    test_rmdir(root);
     if (fails) {
         fprintf(stderr, "%d check(s) failed\n", fails);
         return 1;
