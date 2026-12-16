@@ -327,3 +327,13 @@ Ruled out, each by A/B at 480p:
 * frame timer / guest CPU holds: see above, both clean.
 * touch-pad geometry rebuild (fixed, toolkit 29c8591): SDL thread 8.7 -> 2.5 %
   of samples, no FPS change (not the bottleneck).
+
+Gate G5, cold run: env.cfg with only RECOMP_AUTONAV/RECOMP_SKIP_INTRO/FAST_BOOT/
+LOG_LEVEL (no GPU or shader knobs). The phone logs `[VKR] profile: adreno-5xx,
+tier 0 (generated combiner and vertex shaders; its compiler cannot build the
+interpreter)`, `[VKR] path: render pass path, push descriptors, baked state`,
+and the race runs: `[PERF] last minute: 24.1 FPS average`. recomp.cfg on the
+phone holds RECOMP_RES=1080, so this cold run renders at 1440x1080 (x2.25) --
+same 24 FPS as at 480p, i.e. the guest main thread (35 ms/frame), not the GPU,
+is the limit at this resolution too (GPU ~45 ms at 1440x1080 by the 480p
+scaling).
