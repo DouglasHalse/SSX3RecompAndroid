@@ -337,3 +337,23 @@ phone holds RECOMP_RES=1080, so this cold run renders at 1440x1080 (x2.25) --
 same 24 FPS as at 480p, i.e. the guest main thread (35 ms/frame), not the GPU,
 is the limit at this resolution too (GPU ~45 ms at 1440x1080 by the 480p
 scaling).
+
+### S24 (Xclipse 940): the generated shaders vs the interpreter (2026-12-16)
+
+Xclipse 940, Vulkan 1.3 dynamic rendering, driver 25.3.3, vendor 0x144D, build
+0.2.8-s24ab-dev-f5f12c7, Snow Jam, MSAA off, `RECOMP_AUTONAV=race`,
+`RECOMP_VKR_GPUPROF=18`; interpreter (the profile default for xclipse) vs
+`RECOMP_VKR_FRAG_SPV=1 RECOMP_VSH_SPV=1`:
+
+| resolution | mode | GPU avg (`[GPUPROF] 120 frames`) | GPU max | `[PERF] last minute` | 1% low |
+| --- | --- | --- | --- | --- | --- |
+| 1040x480 | interpreter | 9.4–9.9 ms | 11–13 ms | 59.5 FPS | 47.1 |
+| 1040x480 | generated | 4.6–4.9 ms | 4.8–5.2 ms | 59.2 FPS | 36.7 |
+| 1080p (recomp.cfg) | interpreter | 12.0–14.5 ms | 14–16.5 ms | 59.5 FPS | 39.6 |
+| 1080p | generated | 6.8–7.4 ms | 7–7.6 ms | 59.5 FPS | 43.0 |
+
+GPU time halves at both resolutions; FPS is at the vsync cap either way. One
+module per combiner state: 84 pipeline lines against 48, first compiles 17–88 ms
+(interpreter 9–23 ms), cached afterwards; the 49-word key list
+(`vkr_pipe_keys_144d_2600200_104869891_v2.bin`, 48 keys) works on this driver.
+No errors; the race image matches the interpreter's.
