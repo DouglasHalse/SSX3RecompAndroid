@@ -108,8 +108,10 @@ static int vk_present_attach_cb(void *win, int w, int h)
 
 static void vk_present_window_cb(void *win, int w, int h)
 {
-    if (s_vk)
-        vkr_present_window(s_vk, win, (uint32_t)w, (uint32_t)h);
+    /* Called on the SDL thread: only noted; be_flip polls the same values on
+     * the render thread and calls vkr_present_window there (it must not race
+     * the renderer's command buffers). */
+    (void)win; (void)w; (void)h;
 }
 
 static void vk_present_frame_size_cb(int *w, int *h)
