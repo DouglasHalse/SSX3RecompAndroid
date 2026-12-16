@@ -16,11 +16,13 @@ static void pres_destroy_sc(VkrContext *c, VkrPres *p)
     p->pipe_blit = p->pipe_ovl = VK_NULL_HANDLE;
     for (i = 0; i < (uint32_t)VKR_PRES_MAXIMG; i++) {
         if (p->fb[i]) vkDestroyFramebuffer(c->dev, p->fb[i], NULL);
+        if (p->fb_dc[i]) vkDestroyFramebuffer(c->dev, p->fb_dc[i], NULL);
         if (p->view[i]) vkDestroyImageView(c->dev, p->view[i], NULL);
-        p->fb[i] = VK_NULL_HANDLE; p->view[i] = VK_NULL_HANDLE;
+        p->fb[i] = p->fb_dc[i] = VK_NULL_HANDLE; p->view[i] = VK_NULL_HANDLE;
     }
     if (p->rp) vkDestroyRenderPass(c->dev, p->rp, NULL);
-    p->rp = VK_NULL_HANDLE;
+    if (p->rp_dc) vkDestroyRenderPass(c->dev, p->rp_dc, NULL);
+    p->rp = p->rp_dc = VK_NULL_HANDLE;
     for (s = 0; s < VKR_FRAMES; s++) {
         if (p->acq[s]) vkDestroySemaphore(c->dev, p->acq[s], NULL);
         if (p->done[s]) vkDestroySemaphore(c->dev, p->done[s], NULL);
@@ -150,6 +152,16 @@ static int pres_make_pipes(VkrContext *c, VkrPres *p)
         fi.renderPass = p->rp; fi.attachmentCount = 1; fi.pAttachments = &p->view[i];
         fi.width = p->ext.width; fi.height = p->ext.height; fi.layers = 1;
         CK(vkCreateFramebuffer(c->dev, &fi, NULL, &p->fb[i]));
+    }
+    /* The frame fills the swapchain image (no bars): the blit covers every
+     * pixel, so the pass does not clear it first. */
+    at.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    CK(vkCreateRenderPass(c->dev, &ri, NULL, &p->rp_dc));
+    for (i = 0; i < p->nimg; i++) {
+        VkFramebufferCreateInfo fi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fi.renderPass = p->rp_dc; fi.attachmentCount = 1; fi.pAttachments = &p->view[i];
+        fi.width = p->ext.width; fi.height = p->ext.height; fi.layers = 1;
+        CK(vkCreateFramebuffer(c->dev, &fi, NULL, &p->fb_dc[i]));
     }
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     vp.viewportCount = 1; vp.scissorCount = 1;
@@ -724,8 +736,17 @@ static void pres_record(VkrContext *c, int slot, VkImage out, VkImageView out_vi
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     memset(&cv, 0, sizeof cv);
     cv.color.float32[3] = 1.0f;
-    bi.renderPass = p->rp;
-    bi.framebuffer = p->fb[idx];
+    {
+        /* RECOMP_VKR_PRES_CLEAR=1: the clearing pass always (A/B). */
+        static int force_clear = -1;
+        int full = dx == 0 && dy == 0 && dw == ow && dh == oh;
+        if (force_clear < 0)
+            force_clear = getenv("RECOMP_VKR_PRES_CLEAR") != NULL;
+        if (force_clear)
+            full = 0;
+        bi.renderPass = full ? p->rp_dc : p->rp;
+        bi.framebuffer = (full ? p->fb_dc : p->fb)[idx];
+    }
     bi.renderArea.offset.x = 0; bi.renderArea.offset.y = 0;
     bi.renderArea.extent = p->ext;
     bi.clearValueCount = 1; bi.pClearValues = &cv;
@@ -760,6 +781,7 @@ static void pres_record(VkrContext *c, int slot, VkImage out, VkImageView out_vi
     pc[0] = use_lut ? 1.0f : 0.0f; pc[1] = pc[2] = pc[3] = 0.0f;
     vkCmdPushConstants(c->cmd, p->blit_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
     vkCmdDraw(c->cmd, 3, 1, 0, 0);
+    prof_mark_at(c, 4);
 
     /* the overlays: full swapchain extent */
     vp.x = 0.0f; vp.y = 0.0f; vp.width = (float)ow; vp.height = (float)oh;
@@ -807,6 +829,7 @@ static void pres_record(VkrContext *c, int slot, VkImage out, VkImageView out_vi
             vkCmdDraw(c->cmd, 6, 1, 0, 0);
         }
     }
+    prof_mark_at(c, 5);
     vkCmdEndRenderPass(c->cmd);
     barrier(c, out, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,

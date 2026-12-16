@@ -2,12 +2,9 @@
 #include "vkr_compat.h"
 #include "vkr_pipekeys.h"
 
-#if defined(__ANDROID__)
-# include <android/log.h>
-# define VKRLOG(...) __android_log_print(ANDROID_LOG_INFO, "SSX3PERF", __VA_ARGS__)
-#else
-# define VKRLOG(...) fprintf(stderr, __VA_ARGS__)
-#endif
+/* [GPUPROF] lines go to stderr like other log lines (the session log file on
+ * Android), not a separate logcat tag. */
+#define VKRLOG(...) fprintf(stderr, __VA_ARGS__)
 #include "../log.h"
 #include "../gpu_profile.h"
 
@@ -172,6 +169,7 @@ typedef struct {
     uint32_t nq;
     int qreset;
     uint32_t npass;                 /* render passes begun in the frame */
+    uint32_t sw_mark;               /* profiler mark of the offscreen switch */
     struct VkrProfDraw *meta;
     /* Ordinary descriptor sets, where push descriptors are not available: one
      * pool, one cache per frame in flight, so a set is only rewritten after
@@ -193,6 +191,7 @@ typedef struct VkrProfDraw {
     uint32_t nidx, topo, vsh, blend, src, dst, eq, mask, stages, final0, alpha;
     uint32_t tw[2], th[2], scw, sch;
     float psize;
+    uint32_t tag;                   /* >0: a named mark (prof_mark_at) */
 } VkrProfDraw;
 #define VKR_PROF_MAX 8192
 
@@ -219,6 +218,8 @@ typedef struct VkrPres {
     VkImageView view[VKR_PRES_MAXIMG];
     VkFramebuffer fb[VKR_PRES_MAXIMG];
     VkRenderPass rp;
+    VkRenderPass rp_dc;             /* the same with loadOp DONT_CARE (no clear) */
+    VkFramebuffer fb_dc[VKR_PRES_MAXIMG];
     VkSemaphore acq[VKR_FRAMES], done[VKR_FRAMES];
     int cur_img;                    /* the image acquired for the frame being recorded; -1 none */
     int acq_wait;                   /* acq[slot] was signalled: the submit waits it */
@@ -470,6 +471,7 @@ struct VkrContext {
     uint32_t vsh_serial, vsh_const_off, vsh_prog_off, vsh_prog_hash, vsh_prog_n;
     /* RECOMP_VKR_GPUPROF=<ms> */
     double prof_thr, ts_period;
+    int prof_max;                   /* frames logged with their top draws (60) */
     unsigned prof_said;
     int prof_frame;                 /* RECOMP_VKR_GPUPROF_FRAME=1: frame start/end only */
     float vsh_consts[192][4];
@@ -2562,6 +2564,10 @@ VkrContext *vkr_create(void)
             VkQueryPoolCreateInfo qpi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             qpi.queryType = VK_QUERY_TYPE_TIMESTAMP; qpi.queryCount = VKR_PROF_MAX;
             c->prof_thr = atof(e);
+            c->prof_max = 60;
+            e = getenv("RECOMP_VKR_GPUPROF_MAX");
+            if (e && atoi(e) > 0)
+                c->prof_max = atoi(e);
             c->prof_frame = getenv("RECOMP_VKR_GPUPROF_FRAME") != NULL;
             c->ts_period = pp.limits.timestampPeriod;
             for (f = 0; f < VKR_FRAMES; f++) {
@@ -3042,6 +3048,23 @@ static void prof_mark(VkrContext *c, const VkrDrawState *st, uint32_t nidx, int 
     fr->nq++;
 }
 
+/* Named marks for what has no draw to name it (the frame's tail): printed by
+ * prof_report instead of a draw description. */
+static const char *const s_prof_tags[] = { "", "copy to guest", "present pass", "frame end",
+                                           "present: picture", "present: overlays" };
+static void prof_mark_at(VkrContext *c, uint32_t tag)
+{
+    VkrFrame *fr = &c->fr[c->cur];
+    uint32_t nq = fr->nq;
+    if (c->prof_thr <= 0 || !fr->qreset || !fr->nq)
+        return;
+    if (c->prof_frame && tag != 3)      /* frame start/end only */
+        return;
+    prof_mark(c, NULL, 0, -1);
+    if (fr->nq > nq)
+        fr->meta[nq].tag = tag;
+}
+
 static void prof_report(VkrContext *c, int slot)
 {
     VkrFrame *fr = &c->fr[slot];
@@ -3068,7 +3091,7 @@ static void prof_report(VkrContext *c, int slot)
             sum = mx = 0; nf = passes = 0;
         }
     }
-    if (total < c->prof_thr || c->prof_said >= 60)
+    if (total < c->prof_thr || c->prof_said >= c->prof_max)
         return;
     c->prof_said++;
     for (k = 0; k < 8; k++) top[k] = -1;
@@ -3083,10 +3106,19 @@ static void prof_report(VkrContext *c, int slot)
             }
         }
     }
-    VKRLOG("[GPUPROF] frame GPU %.1f ms, %u draws, target %ux%u; top draws:\n",
-            total, n - 2, c->sw, c->sh);
+    if (fr->sw_mark)
+        VKRLOG("[GPUPROF] frame GPU %.1f ms, %u draws, target %ux%u, offscreen switch at mark %u; top draws:\n",
+                total, n - 2, c->sw, c->sh, fr->sw_mark);
+    else
+        VKRLOG("[GPUPROF] frame GPU %.1f ms, %u draws, target %ux%u; top draws:\n",
+                total, n - 2, c->sw, c->sh);
     for (k = 0; k < 8 && top[k] > 0; k++) {
         const VkrProfDraw *m = &fr->meta[top[k]];
+        if (m->tag && m->tag < sizeof s_prof_tags / sizeof s_prof_tags[0]) {
+            VKRLOG("[GPUPROF]   #%d %.2f ms %s\n", top[k],
+                    (double)(ts[top[k]] - ts[top[k] - 1]) * c->ts_period / 1e6, s_prof_tags[m->tag]);
+            continue;
+        }
         VKRLOG("[GPUPROF]   #%d %.2f ms %s n %u %s blend %u %X/%X eq %X mask %X"
                 " stages %05X final0 %08X alpha %X tex %ux%u %ux%u clip %ux%u psize %.1f\n",
                 top[k], (double)(ts[top[k]] - ts[top[k] - 1]) * c->ts_period / 1e6,
@@ -3123,6 +3155,7 @@ static int begin_cmd(VkrContext *c)
         c->fr[c->cur].qreset = 1;
         c->fr[c->cur].nq = 0;
         c->fr[c->cur].npass = 0;
+        c->fr[c->cur].sw_mark = 0;
         prof_mark(c, NULL, 0, -1);
     }
     barrier(c, c->color, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -3496,6 +3529,7 @@ int vkr_offscreen_use(VkrContext *c, uint32_t key, uint32_t w, uint32_t h, float
     if (c->cur_off >= 0 && o == &c->off[c->cur_off])
         return 1;
     c->pass_sw++;
+    c->fr[c->cur].sw_mark = c->fr[c->cur].nq;
     {
         /* RECOMP_VKR_PASSLOG: which offscreen targets the switches went to */
         int k;
@@ -4840,18 +4874,20 @@ int vkr_flip_submit(VkrContext *c)
                                c->fr[slot].rb, 1, &cp);
         }
     }
+    prof_mark_at(c, 1);
     if (pres_on) {
         VkImage pimg = c->crt_in ? c->crt_out : frame;
         VkImageView pview = c->crt_in ? c->crt_out_view
                           : c->resolved ? c->resolved_view : c->color_view;
         pres_record(c, slot, pimg, pview);
+        prof_mark_at(c, 2);
     }
     barrier(c, c->color, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    prof_mark(c, NULL, 0, -1);
+    prof_mark_at(c, 3);
     CK_FRAME(vkEndCommandBuffer(c->cmd), return -1);
     c->recording = 0;
     si.commandBufferCount = 1; si.pCommandBuffers = &c->cmd;
