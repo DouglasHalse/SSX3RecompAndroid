@@ -279,6 +279,21 @@ int main(int argc, char **argv)
         if (!ok) return 2;
     }
     if (!vkr_read_back(c, px)) return 1;
+    {
+        /* Depth state: the far triangle drawn after the near one has to lose
+         * where they overlap. The baked-state path (no extended dynamic
+         * state: Vulkan 1.1) takes depth test and compare from the key's
+         * depth word; run with RECOMP_VK_NOEDS=1 to exercise it. */
+        const uint32_t *p1 = (const uint32_t *)px;
+        uint32_t a = p1[200 * W + 300], b = p1[290 * W + 520];
+        unsigned r1 = (a >> 16) & 0xFFu, g1 = (a >> 8) & 0xFFu, b1 = a & 0xFFu;
+        unsigned r2 = (b >> 16) & 0xFFu, g2 = (b >> 8) & 0xFFu, b2 = b & 0xFFu;
+        int ok = r1 < 200 && g1 < 200 && b1 < 200 && r2 > 200 && g2 > 200 && b2 < 80;
+
+        printf("depth test: %s (near tri %u,%u,%u, far tri only %u,%u,%u)\n", ok ? "ok" : "FAIL",
+               r1, g1, b1, r2, g2, b2);
+        if (!ok) return 3;
+    }
     /* Frames of draws that switch the texture tuple, the depth state and the
      * stencil state: the descriptor-set and baked-state fallbacks only diverge
      * from the fast path over a run, not over one draw. The second run reuses

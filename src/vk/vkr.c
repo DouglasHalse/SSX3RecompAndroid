@@ -122,6 +122,7 @@ unsigned g_vkr_tex_made;
 #define VKR_FRAMES 2                    /* frames in flight */
 #define VKR_SPEC_WORDS 39               /* xbox.frag SPEC + S0..S37 */
 #define VKR_PIPE_WORDS 10               /* 0..7 draw state, 8 baked depth/stencil, 9 vertex program */
+#define VKR_PIPE_DS_WORD 8              /* key[8]: the baked depth/stencil state */
 #define VKR_PIPE_INDEX 8192
 #define VKR_DSET_MAX 8192               /* texture tuples cached per frame */
 
@@ -1575,7 +1576,7 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     if (!c->eds) {
         /* the state the draw would set per command, from the key */
-        uint32_t s = key[VKR_PIPE_WORDS - 1];
+        uint32_t s = key[VKR_PIPE_DS_WORD];
 
         ds.depthTestEnable = (s & 1u) ? VK_TRUE : VK_FALSE;
         ds.depthWriteEnable = (s & 2u) ? VK_TRUE : VK_FALSE;
