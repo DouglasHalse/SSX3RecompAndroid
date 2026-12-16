@@ -136,6 +136,18 @@ void gpu_profile_persist_software(const char *why)
     fclose(f);
 }
 
+int gpu_profile_default_height(int tier, int panel_height)
+{
+    int cap;
+
+    if (panel_height <= 0)
+        return 0;
+    cap = tier <= 0 ? 480 : tier == 1 ? 720 : 0;
+    if (cap && panel_height > cap)
+        panel_height = cap;
+    return panel_height;
+}
+
 GpuProfile gpu_profile_classify(const char *device_name, unsigned vendor_id,
                                 unsigned api_major, unsigned api_minor,
                                 unsigned drv_major, unsigned drv_minor)

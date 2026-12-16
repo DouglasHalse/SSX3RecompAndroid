@@ -47,6 +47,11 @@ environment):
     RECOMP_VK_NOPUSH=1      descriptor sets instead of push descriptors
     RECOMP_VK_NOEDS=1       baked depth/stencil state instead of dynamic state
 
+`RECOMP_VK_LEGACY` also overrides the one vendor rule on this axis: Qualcomm
+Adreno (vendor `0x5143`) picks the cached render passes by default even on a
+Vulkan 1.3 driver, so `RECOMP_VK_LEGACY=0` puts an Adreno device back on
+dynamic rendering for an A/B.
+
 All paths run the same shaders, the same pipeline state and the same image
 management; only how a pass is begun, how descriptors are bound and where the
 depth state lives differ. `vkr_selftest` renders a first triangle with depth,
@@ -80,6 +85,15 @@ Verified so far:
 pipeline on a first run, so on phones the pipeline cache is not a nicety: a
 driver without extended dynamic state pays that for each baked variant once,
 then loads them from the cache.
+
+Every pipeline the renderer creates has its state key appended to
+`vkr_pipe_keys_<vendor>_<device>_<driver>_v1.bin` beside the cache. When the
+cache is warm (a later run), the listed keys that still match the current
+configuration (MSAA, rider tags, dynamic-state and specialization switches)
+are built by a background thread at startup, so the first race does not meet
+them cold (`[VKR] preload: N built, M skipped of K listed pipelines`). The
+render thread's first use claims its key through the pipeline table and the
+preload skips or discards it. `RECOMP_VKR_PRELOAD=0` turns the preload off.
 
 ## Driver classes
 

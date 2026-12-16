@@ -1,5 +1,16 @@
 #include "vkr_compat.h"
 
+int vkr_use_legacy_path(unsigned dev_api, int has_dynamic_rendering,
+                        int has_synchronization2, unsigned vendor_id,
+                        const char *override_env)
+{
+    if (override_env && *override_env)
+        return override_env[0] != '0';
+    if (dev_api < VK_API_VERSION_1_3 || !has_dynamic_rendering || !has_synchronization2)
+        return 1;
+    return vendor_id == 0x5143u;        /* Qualcomm Adreno */
+}
+
 VkPipelineStageFlags vkr_stage1(VkPipelineStageFlags2 s)
 {
     VkPipelineStageFlags o = 0;

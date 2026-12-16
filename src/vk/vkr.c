@@ -1,5 +1,6 @@
 #include "vkr.h"
 #include "vkr_compat.h"
+#include "vkr_pipekeys.h"
 
 #if defined(__ANDROID__)
 # include <android/log.h>
@@ -116,6 +117,9 @@ unsigned g_vkr_tex_made;
 #define VKR_PIPE_INDEX 8192
 #define VKR_DSET_MAX 8192               /* texture tuples cached per frame */
 
+/* The preload list's records are whole pipeline keys (vkr_pipekeys.h). */
+typedef char vkr_pipe_key_words_match[(VKR_PIPE_WORDS + VKR_SPEC_WORDS) == VKR_PIPEKEY_WORDS ? 1 : -1];
+
 struct VkrTex {
     uint64_t key;
     uint32_t w, h;
@@ -222,6 +226,7 @@ struct VkrContext {
     int cur;                        /* the frame being recorded */
     pthread_mutex_t lock;           /* fr[].busy */
     pthread_cond_t freed;
+    pthread_mutex_t pipe_lock;      /* pipes[] and pipe_index[] */
     uint32_t tex_gen;               /* bumped when every texture is freed */
     volatile int purge_req;         /* vkr_tex_purge: free them all at the next flip */
     uint32_t up_tex, up_hd, up_draw;  /* this frame's staging bytes by kind (overflow report) */
@@ -237,6 +242,17 @@ struct VkrContext {
     pthread_mutex_t pc_lock;        /* pcache is externally synchronised */
     int pcache_dirty;               /* pipelines since the last save */
     double pcache_saved_at;
+    /* Pipeline-key preload list (vkr_pipekeys.c): every created pipeline's
+     * key is appended to plist_path; with a warm driver cache the listed
+     * keys are built in the background at startup (preload_start). */
+    char plist_path[112];
+    uint32_t *pl_keys;              /* keys listed so far (loaded + recorded) */
+    int npl_keys, cappl_keys;
+    int plist_bad;                  /* plist_path could not be written */
+    int pcache_warm;                /* the loaded driver cache had data */
+    int pl_started, pl_quit, pl_done;
+    pthread_mutex_t pl_lock;
+    pthread_cond_t pl_cond;
 
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
@@ -353,6 +369,7 @@ struct VkrContext {
      * eight entries overflowed and left vkr_draw recording outside any pass. */
     } rps[32];
     int nrps;
+    pthread_mutex_t rp_lock;        /* rps[]: the preload worker names passes too */
     struct FbCache {
         VkRenderPass rp;
         VkImageView v[2];
@@ -461,6 +478,14 @@ static void pcache_name(const VkPhysicalDeviceProperties *p, char *out, size_t n
              p->driverVersion, VKR_PCACHE_VERSION);
 }
 
+/* The pipeline-key list beside the driver cache: same device and driver key,
+ * so a driver update starts both from scratch. */
+static void plist_name(const VkPhysicalDeviceProperties *p, char *out, size_t n)
+{
+    snprintf(out, n, "vkr_pipe_keys_%04x_%04x_%u_v%d.bin", p->vendorID, p->deviceID,
+             p->driverVersion, (int)VKR_PIPEKEY_VERSION);
+}
+
 /* Load the blob for this device and driver, if one was saved. A corrupt or
  * foreign blob is ignored: the driver validates it and starts empty. */
 static void pcache_open(VkrContext *c, const VkPhysicalDeviceProperties *p)
@@ -496,9 +521,15 @@ static void pcache_open(VkrContext *c, const VkPhysicalDeviceProperties *p)
         if (vkCreatePipelineCache(c->dev, &ci, NULL, &c->pcache) != VK_SUCCESS)
             c->pcache = VK_NULL_HANDLE;
     }
+    c->pcache_warm = c->pcache != VK_NULL_HANDLE && ci.initialDataSize > 0;
     free(blob);
     c->pcache_saved_at = vkr_now_ms();
     fprintf(stderr, "[VKR] pipeline cache %s: %ld bytes\n", name, len);
+    plist_name(p, c->plist_path, sizeof c->plist_path);
+    c->npl_keys = c->cappl_keys = vkr_pipekey_load(c->plist_path, &c->pl_keys);
+    if (c->npl_keys > 0)
+        fprintf(stderr, "[VKR] pipeline key list: %d keys (%s)\n", c->npl_keys,
+                c->plist_path);
 }
 
 /* Write it back through a temporary file, so a kill mid-write cannot leave a
@@ -544,6 +575,49 @@ static void pcache_save_locked(VkrContext *c)
         c->pcache_dirty = 0;
         c->pcache_saved_at = vkr_now_ms();
     }
+}
+
+/* Record a created pipeline's key in the preload list, once per key. Called
+ * after creation from the render thread and from pipe_worker; pc_lock guards
+ * the in-memory list and the file append. */
+static void preload_record(VkrContext *c, const uint32_t *key)
+{
+    uint32_t *nk;
+    int i;
+
+    if (!c->plist_path[0])
+        return;
+    pthread_mutex_lock(&c->pc_lock);
+    for (i = 0; i < c->npl_keys; i++)
+        if (!memcmp(c->pl_keys + (size_t)i * VKR_PIPEKEY_WORDS, key,
+                    VKR_PIPEKEY_WORDS * sizeof *key)) {
+            pthread_mutex_unlock(&c->pc_lock);
+            return;
+        }
+    if (c->npl_keys >= VKR_PIPEKEY_MAX) {
+        pthread_mutex_unlock(&c->pc_lock);
+        return;
+    }
+    if (c->npl_keys == c->cappl_keys) {
+        int cap = c->cappl_keys ? c->cappl_keys * 2 : 64;
+        if (cap > VKR_PIPEKEY_MAX)
+            cap = VKR_PIPEKEY_MAX;
+        nk = (uint32_t *)realloc(c->pl_keys, (size_t)cap * VKR_PIPEKEY_WORDS * sizeof *nk);
+        if (!nk) {
+            pthread_mutex_unlock(&c->pc_lock);
+            return;
+        }
+        c->pl_keys = nk;
+        c->cappl_keys = cap;
+    }
+    memcpy(c->pl_keys + (size_t)c->npl_keys * VKR_PIPEKEY_WORDS, key,
+           VKR_PIPEKEY_WORDS * sizeof *key);
+    c->npl_keys++;
+    if (!vkr_pipekey_append(c->plist_path, key) && !c->plist_bad) {
+        c->plist_bad = 1;
+        fprintf(stderr, "[VKR] preload list: cannot write %s\n", c->plist_path);
+    }
+    pthread_mutex_unlock(&c->pc_lock);
 }
 
 #ifdef __ANDROID__
@@ -597,11 +671,15 @@ static void *pipe_stall_watch(void *arg)
 static void pipe_stall_arm(void)
 {
     static int armed;
+    static pthread_mutex_t arm_lock = PTHREAD_MUTEX_INITIALIZER;
     pthread_t th;
     const char *e;
 
-    if (armed)
+    pthread_mutex_lock(&arm_lock);
+    if (armed) {
+        pthread_mutex_unlock(&arm_lock);
         return;
+    }
     armed = 1;
     e = getenv("RECOMP_GPU_STALL_S");
     if (e && atoi(e) > 0)
@@ -610,6 +688,7 @@ static void pipe_stall_arm(void)
     s_frame_ms = vkr_now_ms();          /* the boot's first frame is not a stall */
     if (pthread_create(&th, NULL, pipe_stall_watch, NULL) == 0)
         pthread_detach(th);
+    pthread_mutex_unlock(&arm_lock);
 }
 #else
 static void pipe_stall_arm(void) {}
@@ -1484,6 +1563,8 @@ static void *pipe_worker(void *arg)
             c->pj_tail = NULL;
         pthread_mutex_unlock(&c->pj_lock);
         p = create_pipeline(c, e->key);
+        if (p)
+            preload_record(c, e->key);
         pthread_mutex_lock(&c->pj_lock);
         e->built = p;
         e->next_job = e;                /* done, even if it failed */
@@ -1494,57 +1575,107 @@ static void *pipe_worker(void *arg)
     return NULL;
 }
 
-/* The entry for a key, made (and its pipeline created or queued) on a miss. */
-static struct PipeEntry *pipe_entry(VkrContext *c, const uint32_t *key)
+/* Look a key up in the pipeline table; *slot is where a new entry goes.
+ * The caller holds pipe_lock. */
+static struct PipeEntry *pipe_lookup_locked(VkrContext *c, const uint32_t *key,
+                                            uint32_t *slot)
 {
-    struct PipeEntry *e;
-    uint32_t slot;
-    for (slot = pipe_hash(key) % VKR_PIPE_INDEX; c->pipe_index[slot]; slot = (slot + 1) % VKR_PIPE_INDEX)
-        if (!memcmp(c->pipes[c->pipe_index[slot] - 1]->key, key, sizeof e->key))
-            return c->pipes[c->pipe_index[slot] - 1];
+    uint32_t s;
+
+    for (s = pipe_hash(key) % VKR_PIPE_INDEX; c->pipe_index[s];
+         s = (s + 1) % VKR_PIPE_INDEX)
+        if (!memcmp(c->pipes[c->pipe_index[s] - 1]->key, key,
+                    (VKR_PIPE_WORDS + VKR_SPEC_WORDS) * sizeof key[0])) {
+            if (slot)
+                *slot = s;
+            return c->pipes[c->pipe_index[s] - 1];
+        }
+    if (slot)
+        *slot = s;
+    return NULL;
+}
+
+/* Make room for one more entry. The caller holds pipe_lock. */
+static int pipe_room_locked(VkrContext *c)
+{
     if (c->npipes >= VKR_PIPE_INDEX / 2) {
         fprintf(stderr, "[VKR] pipeline cache full\n");
-        return NULL;
+        return 0;
     }
     if (c->npipes == c->cappipes) {
         struct PipeEntry **np;
         int cap = c->cappipes ? c->cappipes * 2 : 256;
         if (!(np = (struct PipeEntry **)realloc(c->pipes, (size_t)cap * sizeof *np)))
-            return NULL;
+            return 0;
         c->pipes = np;
         c->cappipes = cap;
     }
-    if (!(e = (struct PipeEntry *)calloc(1, sizeof *e)))
+    return 1;
+}
+
+/* Insert `e` at `slot`. The caller holds pipe_lock. */
+static void pipe_insert_locked(VkrContext *c, struct PipeEntry *e, uint32_t slot)
+{
+    c->pipes[c->npipes] = e;
+    c->pipe_index[slot] = ++c->npipes;
+}
+
+/* The entry for a key, made (and its pipeline created or queued) on a miss.
+ * The entry goes into the table before anything is built, so the preload
+ * thread (which only inserts finished pipelines) cannot take the key behind
+ * the render thread's back. */
+static struct PipeEntry *pipe_entry(VkrContext *c, const uint32_t *key)
+{
+    struct PipeEntry *e;
+    uint32_t slot;
+
+    pthread_mutex_lock(&c->pipe_lock);
+    e = pipe_lookup_locked(c, key, &slot);
+    if (e) {
+        pthread_mutex_unlock(&c->pipe_lock);
+        return e;
+    }
+    if (!pipe_room_locked(c) || !(e = (struct PipeEntry *)calloc(1, sizeof *e))) {
+        pthread_mutex_unlock(&c->pipe_lock);
         return NULL;
+    }
     memcpy(e->key, key, sizeof e->key);
+    pipe_insert_locked(c, e, slot);
+    pthread_mutex_unlock(&c->pipe_lock);
     if (!key[VKR_PIPE_WORDS] || c->spec_sync) {
         e->pipe = create_pipeline(c, key);
+        if (e->pipe)
+            preload_record(c, key);
     } else {
+        int no_worker = 0;
         if (!c->pj_started) {
             pthread_t th;
             pthread_mutex_init(&c->pj_lock, NULL);
             pthread_cond_init(&c->pj_cond, NULL);
             if (pthread_create(&th, NULL, pipe_worker, c) != 0) {
                 c->spec_sync = 1;
-                e->pipe = create_pipeline(c, key);
-                goto add;
+                no_worker = 1;
+            } else {
+                pthread_detach(th);
+                c->pj_started = 1;
             }
-            pthread_detach(th);
-            c->pj_started = 1;
         }
-        pthread_mutex_lock(&c->pj_lock);
-        if (c->pj_tail)
-            c->pj_tail->next_job = e;
-        else
-            c->pj_head = e;
-        c->pj_tail = e;
-        e->pending = 1;
-        pthread_cond_signal(&c->pj_cond);
-        pthread_mutex_unlock(&c->pj_lock);
+        if (no_worker) {
+            e->pipe = create_pipeline(c, key);
+            if (e->pipe)
+                preload_record(c, key);
+        } else {
+            pthread_mutex_lock(&c->pj_lock);
+            if (c->pj_tail)
+                c->pj_tail->next_job = e;
+            else
+                c->pj_head = e;
+            c->pj_tail = e;
+            e->pending = 1;
+            pthread_cond_signal(&c->pj_cond);
+            pthread_mutex_unlock(&c->pj_lock);
+        }
     }
-add:
-    c->pipes[c->npipes] = e;
-    c->pipe_index[slot] = ++c->npipes;
     return e;
 }
 
@@ -1588,6 +1719,161 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
     memset(key + VKR_PIPE_WORDS, 0, VKR_SPEC_WORDS * sizeof key[0]);
     e = pipe_entry(c, key);
     return e ? e->pipe : VK_NULL_HANDLE;
+}
+
+/* ---- pipeline-key preload list ----------------------------------------
+ * Every created pipeline's key is appended to the list beside the driver
+ * cache (preload_record). When the driver cache is warm (a later run: on a
+ * first run the compile has to happen wherever it happens anyway), the
+ * listed keys that still match this configuration are built here in the
+ * background, so a race finds finished pipelines instead of compiling them
+ * mid-descent. The render thread's entry in the table wins if both reach
+ * the same key. */
+
+typedef struct {
+    VkrContext *c;
+    uint32_t   *keys;
+    int         n;
+} PreloadJob;
+
+static void *pipe_preload_worker(void *arg)
+{
+    PreloadJob *job = (PreloadJob *)arg;
+    VkrContext *c = job->c;
+    int i, built = 0, skipped = 0, stopped = 0;
+    double t0 = vkr_now_ms();
+
+    for (i = 0; i < job->n; i++) {
+        const uint32_t *key = job->keys + (size_t)i * VKR_PIPEKEY_WORDS;
+        struct PipeEntry *e;
+        VkPipeline p;
+        uint32_t slot;
+
+        pthread_mutex_lock(&c->pl_lock);
+        stopped = c->pl_quit;
+        pthread_mutex_unlock(&c->pl_lock);
+        if (stopped)
+            break;
+        pthread_mutex_lock(&c->pipe_lock);
+        if (pipe_lookup_locked(c, key, &slot) || c->npipes >= VKR_PIPE_INDEX / 2) {
+            pthread_mutex_unlock(&c->pipe_lock);
+            skipped++;
+            continue;
+        }
+        pthread_mutex_unlock(&c->pipe_lock);
+        p = create_pipeline(c, key);
+        if (!p) {
+            skipped++;
+            continue;
+        }
+        if (!(e = (struct PipeEntry *)calloc(1, sizeof *e))) {
+            vkDestroyPipeline(c->dev, p, NULL);
+            skipped++;
+            continue;
+        }
+        memcpy(e->key, key, sizeof e->key);
+        e->pipe = p;
+        pthread_mutex_lock(&c->pipe_lock);
+        if (!pipe_lookup_locked(c, key, &slot) && pipe_room_locked(c)) {
+            pipe_insert_locked(c, e, slot);
+            pthread_mutex_unlock(&c->pipe_lock);
+            built++;
+            continue;
+        }
+        pthread_mutex_unlock(&c->pipe_lock);
+        vkDestroyPipeline(c->dev, p, NULL);
+        free(e);
+        skipped++;
+    }
+    pthread_mutex_lock(&c->pl_lock);
+    c->pl_done = 1;
+    pthread_cond_broadcast(&c->pl_cond);
+    pthread_mutex_unlock(&c->pl_lock);
+    if (!stopped)
+        fprintf(stderr, "[VKR] preload: %d built, %d skipped of %d listed pipelines in %.0f ms\n",
+                built, skipped, job->n, vkr_now_ms() - t0);
+    free(job->keys);
+    free(job);
+    return NULL;
+}
+
+/* Called once at the end of vkr_create, on the render thread. */
+static void preload_start(VkrContext *c)
+{
+    const char *e = getenv("RECOMP_VKR_PRELOAD");
+    VkrPipeKeyConfig cfg;
+    PreloadJob *job;
+    pthread_t th;
+    uint32_t *keys;
+    int n = 0, i;
+
+    if (e && *e == '0')
+        return;
+    if (!c->pcache_warm) {
+        if (c->npl_keys > 0)
+            fprintf(stderr, "[VKR] preload: skipped, the pipeline cache is cold (%d listed keys)\n",
+                    c->npl_keys);
+        return;
+    }
+    if (c->npl_keys <= 0)
+        return;
+    if (!(keys = (uint32_t *)malloc((size_t)c->npl_keys * VKR_PIPEKEY_WORDS * sizeof *keys)))
+        return;
+    cfg.samples = (unsigned)c->samples;
+    cfg.tags = c->tags;
+    cfg.eds = c->eds;
+    cfg.spec = c->spec;
+    for (i = 0; i < c->npl_keys; i++) {
+        const uint32_t *key = c->pl_keys + (size_t)i * VKR_PIPEKEY_WORDS;
+        int w, dup = 0;
+
+        if (!vkr_pipekey_usable(key, &cfg))
+            continue;
+        for (w = 0; w < n && !dup; w++)
+            dup = !memcmp(keys + (size_t)w * VKR_PIPEKEY_WORDS, key,
+                          VKR_PIPEKEY_WORDS * sizeof *key);
+        if (!dup)
+            memcpy(keys + (size_t)n++ * VKR_PIPEKEY_WORDS, key,
+                   VKR_PIPEKEY_WORDS * sizeof *key);
+    }
+    if (!n) {
+        fprintf(stderr, "[VKR] preload: no listed pipeline matches this configuration (%d listed)\n",
+                c->npl_keys);
+        free(keys);
+        return;
+    }
+    if (c->legacy) {
+        /* pipeline_pass() names a render pass: build the ones these keys
+         * need on this thread before the worker reads the pass cache. */
+        for (i = 0; i < n; i++) {
+            const uint32_t *key = keys + (size_t)i * VKR_PIPEKEY_WORDS;
+            VkSampleCountFlagBits s = (VkSampleCountFlagBits)(key[7] >> 8 ? key[7] >> 8 : 1);
+            if (!pipeline_pass(c, VK_FORMAT_B8G8R8A8_UNORM, c->depth_fmt, s)) {
+                free(keys);
+                return;
+            }
+        }
+    }
+    if (!(job = (PreloadJob *)calloc(1, sizeof *job))) {
+        free(keys);
+        return;
+    }
+    job->c = c;
+    job->keys = keys;
+    job->n = n;
+    pthread_mutex_init(&c->pl_lock, NULL);
+    pthread_cond_init(&c->pl_cond, NULL);
+    if (pthread_create(&th, NULL, pipe_preload_worker, job) != 0) {
+        pthread_mutex_destroy(&c->pl_lock);
+        pthread_cond_destroy(&c->pl_cond);
+        free(keys);
+        free(job);
+        return;
+    }
+    pthread_detach(th);
+    c->pl_started = 1;
+    fprintf(stderr, "[VKR] preload: %d of %d listed pipelines building in the background\n",
+            n, c->npl_keys);
 }
 
 static VkSampler get_sampler(VkrContext *c, uint32_t au, uint32_t av, int linear)
@@ -1783,7 +2069,7 @@ VkrContext *vkr_create(void)
     VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     void *map;
-    int f, push_core;
+    int f, push_core, gpu_tier = 2;
     uint32_t dev_api;
 
     if (!c) return NULL;
@@ -1844,24 +2130,30 @@ VkrContext *vkr_create(void)
         }
         fq.pNext = &have;
         vkGetPhysicalDeviceFeatures2(c->phys, &fq);
-        c->legacy = !(dev_api >= VK_API_VERSION_1_3
-                      && have.dynamicRendering && have.synchronization2);
-        if (e && *e)
-            c->legacy = *e != '0';
-        /* NVIDIA packs the driver version 10.8.8.6 bits, others like Vulkan */
-        if (p.vendorID == 0x10DE)
-            fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u)%s%s\n", p.deviceName,
-                    VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
-                    p.driverVersion >> 22, (p.driverVersion >> 14) & 0xFF,
-                    c->legacy ? ", render pass path" : ", dynamic rendering",
-                    (e && *e) ? " (RECOMP_VK_LEGACY)" : (ea && *ea ? " (RECOMP_VK_API)" : ""));
-        else
-            fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u.%u, vendor %04X)%s%s\n",
-                    p.deviceName, VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
-                    VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
-                    VK_VERSION_PATCH(p.driverVersion), p.vendorID,
-                    c->legacy ? ", render pass path" : ", dynamic rendering",
-                    (e && *e) ? " (RECOMP_VK_LEGACY)" : (ea && *ea ? " (RECOMP_VK_API)" : ""));
+        c->legacy = vkr_use_legacy_path(dev_api, have.dynamicRendering ? 1 : 0,
+                                        have.synchronization2 ? 1 : 0, p.vendorID, e);
+        {
+            const char *why = "";
+            if (e && *e)
+                why = " (RECOMP_VK_LEGACY)";
+            else if (ea && *ea)
+                why = " (RECOMP_VK_API)";
+            else if (p.vendorID == 0x5143u && dev_api >= VK_API_VERSION_1_3
+                     && have.dynamicRendering && have.synchronization2)
+                why = " (Adreno: cached render passes)";
+            /* NVIDIA packs the driver version 10.8.8.6 bits, others like Vulkan */
+            if (p.vendorID == 0x10DE)
+                fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u)%s%s\n", p.deviceName,
+                        VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
+                        p.driverVersion >> 22, (p.driverVersion >> 14) & 0xFF,
+                        c->legacy ? ", render pass path" : ", dynamic rendering", why);
+            else
+                fprintf(stderr, "[VKR] device: %s (Vulkan %u.%u, driver %u.%u.%u, vendor %04X)%s%s\n",
+                        p.deviceName, VK_VERSION_MAJOR(dev_api), VK_VERSION_MINOR(dev_api),
+                        VK_VERSION_MAJOR(p.driverVersion), VK_VERSION_MINOR(p.driverVersion),
+                        VK_VERSION_PATCH(p.driverVersion), p.vendorID,
+                        c->legacy ? ", render pass path" : ", dynamic rendering", why);
+        }
         snprintf(c->apiver, sizeof c->apiver, "%u.%u", VK_VERSION_MAJOR(dev_api),
                  VK_VERSION_MINOR(p.apiVersion));
         snprintf(c->devname, sizeof c->devname, "%s", p.deviceName);
@@ -1885,6 +2177,7 @@ VkrContext *vkr_create(void)
             }
             fprintf(stderr, "[VKR] profile: %s, tier %d (%s)\n",
                     gp.family, gp.tier, gp.reason);
+            gpu_tier = gp.tier;
         }
     }
     vkGetPhysicalDeviceMemoryProperties(c->phys, &c->mem);
@@ -1902,6 +2195,22 @@ VkrContext *vkr_create(void)
         const char *r = getenv("RECOMP_RES");
         double v = r ? atof(r) : 0;
         c->scale = v >= 240 ? (float)(v / 480.0) : (v >= 1.0 && v <= 8.0) ? (float)v : 1.0f;
+        /* RECOMP_RES_AUTO=1 marks the Android launcher's "Panel" choice: its
+         * height is capped by the GPU tier (480 lines on tier 0, 720 on tier
+         * 1). An explicit resolution, or no marker, is left alone. */
+        {
+            const char *a = getenv("RECOMP_RES_AUTO");
+            if (a && *a == '1') {
+                int h = (int)(480.0f * c->scale + 0.5f);
+                int cap = gpu_profile_default_height(gpu_tier, h);
+                if (cap > 0 && cap < h) {
+                    fprintf(stderr, "[VKR] render height %dp capped to %dp (GPU tier %d; "
+                            "RECOMP_RES_AUTO=1, pick a resolution to override)\n",
+                            h, cap, gpu_tier);
+                    c->scale = (float)cap / 480.0f;
+                }
+            }
+        }
         /* RECOMP_ASPECT (main.c, from RECOMP_WIDESCREEN): a target that
          * wide (16:9, 32:9, ...); the game renders that view squeezed into
          * 640x480 (ssx3_overrides.c sub_0024EA13). */
@@ -2207,6 +2516,8 @@ VkrContext *vkr_create(void)
     }
     pthread_mutex_init(&c->lock, NULL);
     pthread_mutex_init(&c->pc_lock, NULL);
+    pthread_mutex_init(&c->pipe_lock, NULL);
+    pthread_mutex_init(&c->rp_lock, NULL);
     pthread_cond_init(&c->freed, NULL);
     use_frame(c, 0);
     if (!make_layout(c)) goto fail;
@@ -2226,9 +2537,11 @@ VkrContext *vkr_create(void)
         if (c->scene)
             fprintf(stderr, "[VKR] rider tags %s\n", c->tags ? "on" : c->dual_src ? "off" : "off (no dualSrcBlend)");
     }
+    preload_start(c);
     return c;
 fail:
     fprintf(stderr, "[VKR] init failed\n");
+    free(c->pl_keys);
     free(c);
     return NULL;
 }
@@ -2401,6 +2714,17 @@ void vkr_destroy(VkrContext *c)
             pthread_cond_wait(&c->pj_cond, &c->pj_lock);
         pthread_mutex_unlock(&c->pj_lock);
     }
+    if (c->pl_started) {
+        pthread_mutex_lock(&c->pl_lock);
+        c->pl_quit = 1;
+        pthread_cond_broadcast(&c->pl_cond);
+        while (!c->pl_done)
+            pthread_cond_wait(&c->pl_cond, &c->pl_lock);
+        pthread_mutex_unlock(&c->pl_lock);
+        pthread_mutex_destroy(&c->pl_lock);
+        pthread_cond_destroy(&c->pl_cond);
+    }
+    free(c->pl_keys);
     for (int i = 0; i < c->npipes; i++) {
         if (c->pipes[i]->pipe)
             vkDestroyPipeline(c->dev, c->pipes[i]->pipe, NULL);
@@ -2445,6 +2769,8 @@ void vkr_destroy(VkrContext *c)
         vkDestroyPipelineCache(c->dev, c->pcache, NULL);
     pthread_mutex_unlock(&c->pc_lock);
     pthread_mutex_destroy(&c->pc_lock);
+    pthread_mutex_destroy(&c->pipe_lock);
+    pthread_mutex_destroy(&c->rp_lock);
     vkDestroyCommandPool(c->dev, c->pool, NULL);
     vkDestroyDevice(c->dev, NULL);
     vkDestroyInstance(c->inst, NULL);
@@ -2712,9 +3038,12 @@ static int begin_cmd(VkrContext *c)
 }
 
 /* The render pass for one attachment set, built on first use. A target
- * re-created at another size reuses it: formats and samples are the key. */
-static VkRenderPass renderpass_for(VkrContext *c, VkFormat cf, VkFormat df,
-                                   VkSampleCountFlagBits samples, int color_only, int load)
+ * re-created at another size reuses it: formats and samples are the key.
+ * Caller holds rp_lock (the preload worker names passes through
+ * pipeline_pass too). */
+static VkRenderPass renderpass_for_locked(VkrContext *c, VkFormat cf, VkFormat df,
+                                          VkSampleCountFlagBits samples, int color_only,
+                                          int load)
 {
     struct RpCache *e;
     VkAttachmentDescription at[2];
@@ -2780,6 +3109,17 @@ static VkRenderPass renderpass_for(VkrContext *c, VkFormat cf, VkFormat df,
     e->color_only = color_only; e->load = load;
     c->nrps++;
     return e->rp;
+}
+
+static VkRenderPass renderpass_for(VkrContext *c, VkFormat cf, VkFormat df,
+                                   VkSampleCountFlagBits samples, int color_only, int load)
+{
+    VkRenderPass rp;
+
+    pthread_mutex_lock(&c->rp_lock);
+    rp = renderpass_for_locked(c, cf, df, samples, color_only, load);
+    pthread_mutex_unlock(&c->rp_lock);
+    return rp;
 }
 
 /* The framebuffer for a pass and its views, on first use. A target change
@@ -3744,6 +4084,11 @@ void vkr_set_aspect(VkrContext *c, float aspect)
  * has to be rebuilt (vkr_set_target) before the next draw. */
 
 /* Internal resolution as a frame height (480 = the guest's own). */
+uint32_t vkr_render_height(VkrContext *c)
+{
+    return c ? (uint32_t)(480.0f * c->scale + 0.5f) : 0;
+}
+
 int vkr_live_height(VkrContext *c, uint32_t height)
 {
     float s = height >= 240 ? (float)height / 480.0f : 1.0f, f;

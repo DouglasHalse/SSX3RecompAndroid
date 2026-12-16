@@ -5,6 +5,7 @@
  * so the software rasteriser still handles them in guest memory. */
 #include "vkr_thread.h"
 #include "settings.h"
+#include "dynamic_res.h"
 #include "../android/thread_tune.h"
 #include <stddef.h>
 #include <stdio.h>
@@ -83,6 +84,8 @@ volatile unsigned long ssx3_JobsSubmitted, ssx3_FramesPresented;
 extern int ssx3_WidescreenNow(void);
 extern int ssx3_InGame(void);
 extern int ssx3_InGameMenuUp(void);
+extern int ssx3_InGameNow(void);                      /* game_state.c */
+extern const char *ssx3_ScreenNow(void);              /* ssx3_overrides.c */
 extern float ssx3_Aspect(void);
 extern void ssx3_SetAspect(float a);
 extern int xbox_FramebufferClientSize(int *w, int *h);
@@ -2181,11 +2184,41 @@ int ssx3_LiveShadowsOn(void)
  * over here from its thread and applied on the render thread at the next
  * flip (live_apply), where the target may be rebuilt. -1 = no change. */
 static volatile LONG s_live_pending;
-static volatile LONG s_live_val[5] = {-1, -1, -1, -1, -1};   /* height, msaa, aniso, mblur x100, crt */
+static volatile LONG s_live_val[6] = {-1, -1, -1, -1, -1, -1};   /* height, msaa, aniso,
+                                                                  * mblur x100, crt,
+                                                                  * dynamic-resolution height */
+
+/* Dynamic resolution (src/dynamic_res.c): while a race runs, the render
+ * height follows the presented frame rate, from the height the renderer
+ * actually chose (RECOMP_RES after the RECOMP_RES_AUTO GPU-tier cap) down to
+ * the configured floor (RECOMP_DYN_RES=1 turns it on). */
+static Ssx3DynRes s_dyn;
+
+static void dynres_init(void)
+{
+    ssx3_DynResInitFromEnv(&s_dyn, vkr_render_height(s_vk));
+    if (s_dyn.cfg.enabled)
+        fprintf(stderr, "[DYN] dynamic resolution on: max %u lines, target %.0f FPS, "
+                "min %.0f%%, hold %.0f s\n", s_dyn.cfg.max_height, s_dyn.cfg.target_fps,
+                s_dyn.cfg.min_percent, s_dyn.cfg.hold_ms / 1000.0);
+}
+
+/* Only a running race is measured: loading, the briefing, the pause menu,
+ * results and every frontend screen are excluded (ssx3_ScreenNow says "in
+ * game" only while ingame with no in-game screen up). */
+static int dynres_measurable(void)
+{
+    const char *scr;
+
+    if (!ssx3_InGameNow() || ssx3_InGameMenuUp())
+        return 0;
+    scr = ssx3_ScreenNow();
+    return scr && !strcmp(scr, "in game");
+}
 
 void ssx3_LiveRender(int what, int value)
 {
-    if (what < 0 || what >= 5)
+    if (what < 0 || what >= 6)
         return;
     InterlockedExchange(&s_live_val[what], value);
     InterlockedExchange(&s_live_pending, 1);
@@ -2197,7 +2230,11 @@ static void live_apply(void)
     int rebuild = 0;
     if (!s_vk || !InterlockedExchange(&s_live_pending, 0))
         return;
-    if ((v = InterlockedExchange(&s_live_val[0], -1)) >= 0) rebuild |= vkr_live_height(s_vk, (uint32_t)v);
+    if ((v = InterlockedExchange(&s_live_val[5], -1)) >= 0) rebuild |= vkr_live_height(s_vk, (uint32_t)v);
+    if ((v = InterlockedExchange(&s_live_val[0], -1)) >= 0) {
+        ssx3_DynResSetMaxHeight(&s_dyn, (uint32_t)v);   /* a new ceiling */
+        rebuild |= vkr_live_height(s_vk, (uint32_t)v);
+    }
     if ((v = InterlockedExchange(&s_live_val[1], -1)) >= 0) rebuild |= vkr_live_msaa(s_vk, (int)v);
     if ((v = InterlockedExchange(&s_live_val[2], -1)) >= 0) vkr_live_aniso(s_vk, (float)v);
     if ((v = InterlockedExchange(&s_live_val[3], -1)) >= 0) rebuild |= vkr_live_mblur(s_vk, (float)v / 100.0f);
@@ -3104,6 +3141,11 @@ static void be_flip(const Nv2aTarget *t)
         extern void ssx3_PerfFlip(void);
         ssx3_PerfFlip();                /* [PERF] frame times (src/perf.c) */
     }
+    if (s_dyn.cfg.enabled) {
+        uint32_t h = ssx3_DynResFlip(&s_dyn, now_ms(), dynres_measurable());
+        if (h)
+            ssx3_LiveRender(5, (int)h); /* the new height: applied by live_apply below */
+    }
     tf = s_stats ? now_ms() : 0;
     progs_flip();
     scene_flip();
@@ -3321,6 +3363,7 @@ int vkr_backend_install(void)
     s_vk = vkr_create();
     if (!s_vk)
         return 0;
+    dynres_init();
     if (pthread_create(&th, NULL, flip_thread, NULL) != 0)
         return 0;
     pthread_detach(th);

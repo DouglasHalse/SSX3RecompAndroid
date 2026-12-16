@@ -86,6 +86,9 @@ public final class Settings {
                 "res", "RECOMP_RES",
                 new String[] {"Panel", "720p", "Original (480)"},
                 new String[] {"auto", "720", "480"}, 0));
+        ALL.add(toggle("Display", "Dynamic resolution",
+                "Lowers the render resolution when the frame rate drops, raises it back when it holds",
+                "dyn_res", "RECOMP_DYN_RES", false));
 
         /* Graphics */
         ALL.add(new Opt("Graphics", "Anti-aliasing", "MSAA smooths edges, costs fill rate",
@@ -223,15 +226,21 @@ public final class Settings {
                     + "# this before it starts; edits made here survive until the\n"
                     + "# next time a setting changes.\n");
             int res = renderHeight(ctx);
+            boolean autoRes = true;
             for (Opt o : ALL)
                 if (o.env != null && o.env.equals("RECOMP_RES")) {
                     String v = value(ctx, o);
-                    if (!v.equals("auto"))
+                    autoRes = v.equals("auto");
+                    if (!autoRes)
                         try {
                             res = Integer.parseInt(v);
                         } catch (NumberFormatException ignored) { }
                 }
             out.write("RECOMP_RES=" + res + "\n");
+            /* "Panel" is the automatic choice: the renderer caps it by GPU
+             * tier (720p tier 1, 480p tier 0); an explicit value is used as
+             * chosen. */
+            out.write("RECOMP_RES_AUTO=" + (autoRes ? "1" : "0") + "\n");
             for (Opt o : ALL)
                 if (o.env != null && !o.env.equals("RECOMP_RES"))
                     out.write(o.env + "=" + value(ctx, o) + "\n");

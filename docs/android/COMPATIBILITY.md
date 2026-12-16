@@ -25,14 +25,23 @@ Everything here is decided in `src/gpu_profile.c` from the values
 | Device reports | Renderer | Why |
 | --- | --- | --- |
 | Adreno 1xx–5xx (`Adreno (TM) 540`, `505`, `530`, …) | **software** | Its shader compiler's cost is superlinear in unrolled code. The combiner fragment shader is an unrolled 8-stage interpreter; on an Adreno 540 four stages take **37.7 s per pipeline** and eight stages **never finish**. The same device compiles a trivial shader in 2–120 ms and draws at **48 fps**, so the GPU is not the problem — the shader is. Until the combiner is generated per program instead of interpreted, this generation cannot run the port's pipeline. |
-| Adreno 6xx (`610`–`690`) | Vulkan | Compiles the combiner in milliseconds; this is the generation the Vulkan path was tuned on. |
-| Adreno 7xx / 8xx | Vulkan | Current generation, full feature set. |
+| Adreno 6xx (`610`–`690`) | Vulkan | Compiles the combiner in milliseconds; this is the generation the Vulkan path was tuned on. On Vulkan 1.3 drivers it takes the render pass path (see below). |
+| Adreno 7xx / 8xx | Vulkan | Current generation, full feature set. Render pass path on Vulkan 1.3 drivers, like every Adreno. |
 | Mali-G / Immortalis | Vulkan | Compiles the shader set. Vulkan 1.1 parts take the render pass path (`VK_KHR_dynamic_rendering` is absent), which is the same path Adreno 6xx uses. |
 | Xclipse (RDNA-based) | Vulkan | Verified on an S24: dynamic rendering path, 60 fps. |
 | PowerVR | Vulkan, with the stall guard | Driver quality varies by device; the guard below turns a refusal into a fallback instead of a hang. |
 | `SwiftShader`, `llvmpipe`, `lavapipe` | **software** | A software Vulkan device is slower than the port's own rasteriser on the same CPU. |
 
 Anything not matched is tried as a normal GPU.
+
+Adreno devices (vendor `0x5143`) take the render pass path even on a Vulkan 1.3
+driver: the cached render passes cost less than a `vkCmdBeginRendering` per
+pass on that driver, so `RECOMP_VK_LEGACY=0` is needed to force dynamic
+rendering back on for an A/B.
+
+The Android launcher's automatic *Panel* render resolution is capped by the
+tier the table above gives the device: 720p on tier 1 (Adreno 6xx, Mali) and
+480p on tier 0; an explicit resolution is used as chosen.
 
 ## The stall guard
 

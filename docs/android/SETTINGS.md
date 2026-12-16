@@ -26,6 +26,7 @@ one-off).
 | Row | Values | Variable |
 | --- | --- | --- |
 | Resolution | Auto / 480p / 720p / 1080p / 1440p / 2160p | `RECOMP_RES` |
+| Dynamic resolution | Off / On | `RECOMP_DYN_RES` |
 | Screen aspect | Auto / 16:9 / 21:9 / 32:9 / 4:3 | `RECOMP_WIDESCREEN` |
 | Antialiasing | Off / 2x / 4x / 8x | `RECOMP_MSAA` |
 | Anisotropic filtering | Off / 4x / 8x / 16x | `RECOMP_ANISO` |
@@ -69,6 +70,13 @@ effect the next time the game starts.
 The resolution row is offered like on a desktop; *Auto* is the display's short
 side, taken from `WindowManager.getMaximumWindowMetrics()` (the activity's own
 metrics exclude the system bars and render smaller for no reason).
+
+The launcher's **Render resolution** row defaults to *Panel* (that same short
+side), and the renderer caps the automatic choice by GPU tier on first start:
+720p on tier 1 (Adreno 6xx, Mali) and 480p on tier 0. Choosing 720p or 480p
+explicitly, or setting the resolution in the in-game options screen, is used
+as chosen; tier 2 GPUs (Adreno 7xx/8xx, Xclipse) render at the panel height.
+The log line is `[VKR] render height <panel>p capped to <cap>p (GPU tier N; ...)`.
 
 ## Older files
 

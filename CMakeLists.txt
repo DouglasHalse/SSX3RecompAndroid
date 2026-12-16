@@ -83,6 +83,7 @@ set(GAME_SOURCES
     src/ai_rider.c
     src/hifps.c
     src/perf.c
+    src/dynamic_res.c
     src/recomp_manual.c
     src/ssx3_overrides.c
     src/ssx3_music_capture.c
@@ -342,6 +343,10 @@ if(UNIX AND NOT ANDROID)
     enable_testing()
     add_executable(gpu_profile_test tests/gpu_profile_test.c src/gpu_profile.c)
     add_test(NAME gpu_profile_test COMMAND gpu_profile_test)
+    add_executable(dynamic_res_test tests/dynamic_res_test.c src/dynamic_res.c)
+    add_test(NAME dynamic_res_test COMMAND dynamic_res_test)
+    add_executable(vkr_pipekeys_test tests/vkr_pipekeys_test.c src/vk/vkr_pipekeys.c)
+    add_test(NAME vkr_pipekeys_test COMMAND vkr_pipekeys_test)
 endif()
 
 # ctest: the texture dump skips surfaces redrawn every frame (tests/hdtex_dump_test.c).

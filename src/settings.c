@@ -61,6 +61,8 @@ static const char *const n_touch[]  = {"AUTO", "ON", "OFF"};
 const Ssx3Setting ssx3_settings[] = {
     {"RECOMP_RES", "RESOLUTION", "Height the game renders at, before scaling to the window.",
      v_res, n_res, N(v_res), 0, 2, 0},
+    {"RECOMP_DYN_RES", "DYNAMIC RESOLUTION", "Lowers the render resolution when the frame rate drops, raises it back when it holds.",
+     v_onoff, n_onoff, N(v_onoff), 0, 0, 0},
     {"RECOMP_WIDESCREEN", "SCREEN ASPECT", "AUTO follows the window.",
      v_aspect, n_aspect, N(v_aspect), 0, 0, 0},
     {"RECOMP_MSAA", "ANTIALIASING", "Multisampling: smooths polygon edges, costs fill rate.",
@@ -251,6 +253,10 @@ void ssx3_SettingsLoad(void)
                 s_choice[i] = c;
                 s_from_file[i] = 1;
                 env_set(ssx3_settings[i].key, ssx3_settings[i].values[c]);
+                /* An explicit resolution in the port's own file is a choice,
+                 * not the launcher's automatic ("Panel") default. */
+                if (!strcmp(ssx3_settings[i].key, "RECOMP_RES") && end[0])
+                    env_set("RECOMP_RES_AUTO", "0");
             }
             break;
         }
@@ -311,6 +317,8 @@ void ssx3_SettingsSet(int i, int c)
     s_choice[i] = c;
     s_from_file[i] = 1;
     env_set(s->key, s->values[c]);
+    if (!strcmp(s->key, "RECOMP_RES") && s->values[c][0])
+        env_set("RECOMP_RES_AUTO", "0");
     apply_now(i, c);
     s_gen++;
 
