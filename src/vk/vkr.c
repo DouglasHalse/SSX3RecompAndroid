@@ -383,6 +383,13 @@ struct VkrContext {
     VkImageView depth_sview;        /* depth only, for sampling (the scene pass) */
     int recording, in_pass;
     int color_valid;
+    /* A flip has ended the previous frame and nothing has touched the main
+     * target since: a full-target colour clear may begin its pass with a
+     * clear instead of loading the last frame's colour and depth. */
+    int frame_fresh;
+    /* RECOMP_VKR_PASSLOG=1: render passes and offscreen target switches per frame */
+    unsigned pass_n, pass_sw, plog_frames, plog_passes, plog_sw;
+    double plog_t0;
 
     /* per-frame upload buffer (alias of fr[cur]) */
     VkBuffer buf;
@@ -2495,11 +2502,12 @@ VkrContext *vkr_create(void)
             fprintf(stderr, "[VKR] no depth-stencil format: stencil ignored\n");
     }
     {
-        /* RECOMP_MSAA=0/2/4/8 (default 4): multisampled edges, at most what
-         * the GPU offers for colour, depth and stencil together. */
+        /* RECOMP_MSAA=0/2/4/8 (default off, as the launcher writes it):
+        * multisampled edges, at most what the GPU offers for colour, depth
+        * and stencil together. */
         VkPhysicalDeviceProperties pp;
         const char *e = getenv("RECOMP_MSAA");
-        int want = e && *e ? atoi(e) : 4;
+        int want = e && *e ? atoi(e) : 0;
         VkSampleCountFlags ok;
         vkGetPhysicalDeviceProperties(c->phys, &pp);
         ok = pp.limits.framebufferColorSampleCounts & pp.limits.framebufferDepthSampleCounts
@@ -3248,6 +3256,7 @@ static void begin_pass(VkrContext *c)
     VkViewport vp = {0, 0, (float)c->sw, (float)c->sh, 0.0f, 1.0f};
     if (c->in_pass) return;
     c->fr[c->cur].npass++;
+    c->pass_n++;
     if (!pass_begin(c, c->color_view, c->depth_view, 0, c->color_valid,
                     c->samples, c->depth_fmt))
         return;
@@ -3303,6 +3312,14 @@ void vkr_clear(VkrContext *c, const float rgba[4], int clear_depth, float depth)
     VkClearAttachment ca[2];
     VkClearRect cr = {c->sc, 0, 1};
     uint32_t n = 1;
+    if (c->frame_fresh && !c->in_pass && c->cur_off < 0 && c->color_valid
+            && c->gsc[0] == 0 && c->gsc[1] == 0 && c->gsc[2] >= c->w && c->gsc[3] >= c->h) {
+        /* The frame's first op is a full-target colour clear: begin its pass
+         * with a clear (begin_pass load=0) instead of loading the last frame's
+         * colour and depth only to overwrite them. */
+        c->color_valid = 0;
+    }
+    c->frame_fresh = 0;
     if (!begin_cmd(c)) return;
     begin_pass(c);
     if (!c->in_pass) return;
@@ -3383,6 +3400,7 @@ int vkr_offscreen_use(VkrContext *c, uint32_t key, uint32_t w, uint32_t h, float
             o = &c->off[i];
     if (c->cur_off >= 0 && o == &c->off[c->cur_off])
         return 1;
+    c->pass_sw++;
     vkr_offscreen_done(c);
     if (!o) {
         if (c->noff == 8)
@@ -3802,6 +3820,7 @@ int vkr_draw(VkrContext *c, const VkrVertex *v, uint32_t nverts,
         if (!c->white) return 0;
     }
     buf_room(c, (size_t)nverts * sizeof *v + (size_t)nidx * 4 + sizeof st->u + 512);
+    c->frame_fresh = 0;
     if (!begin_cmd(c)) return 0;
     begin_pass(c);
     if (!c->in_pass) return 0;
@@ -3915,6 +3934,7 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
         buf_room(c, (size_t)in_bytes * (blend ? 2 : 1) + (size_t)nidx * 4 + prog_bytes
                     + sizeof c->vsh_consts * (blend ? 2 : 1) + sizeof st->u + 544);
     }
+    c->frame_fresh = 0;
     if (!begin_cmd(c)) return 0;
     begin_pass(c);
     if (!c->in_pass) return 0;
@@ -4604,6 +4624,7 @@ int vkr_flip_submit(VkrContext *c)
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     int slot = c->cur;
     VkImage frame;                       /* the finished, single-sample image */
+    c->frame_fresh = 0;
     vkr_offscreen_done(c);               /* the frame is the main target's */
     if (!begin_cmd(c)) return -1;
     frame = c->resolved ? c->resolved : c->color;
@@ -4773,6 +4794,27 @@ int vkr_flip_submit(VkrContext *c)
         c->purge_req = 0;
         vkDeviceWaitIdle(c->dev);
         tex_free_all(c);
+    }
+    c->frame_fresh = 1;
+    {
+        /* RECOMP_VKR_PASSLOG=1: how many render passes and offscreen target
+         * switches a frame costs (a tile-based GPU pays for each one). */
+        static int pl = -1;
+        if (pl < 0)
+            pl = getenv("RECOMP_VKR_PASSLOG") != NULL;
+        if (pl) {
+            double now = vkr_now_ms();
+            if (!c->plog_t0) c->plog_t0 = now;
+            c->plog_frames++; c->plog_passes += c->pass_n; c->plog_sw += c->pass_sw;
+            if (now - c->plog_t0 >= 1000.0) {
+                fprintf(stderr, "[VKR] passes/frame %.1f, offscreen switches/frame %.1f (%u frames)\n",
+                        (double)c->plog_passes / c->plog_frames,
+                        (double)c->plog_sw / c->plog_frames, c->plog_frames);
+                c->plog_frames = c->plog_passes = c->plog_sw = 0;
+                c->plog_t0 = now;
+            }
+        }
+        c->pass_n = c->pass_sw = 0;
     }
     return slot;
 }

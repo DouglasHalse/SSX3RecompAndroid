@@ -66,7 +66,7 @@ const Ssx3Setting ssx3_settings[] = {
     {"RECOMP_WIDESCREEN", "SCREEN ASPECT", "AUTO follows the window.",
      v_aspect, n_aspect, N(v_aspect), 0, 0, 0},
     {"RECOMP_MSAA", "ANTIALIASING", "Multisampling: smooths polygon edges, costs fill rate.",
-     v_msaa, n_msaa, N(v_msaa), 2, 0, 0},
+     v_msaa, n_msaa, N(v_msaa), 0, 0, 0},
     {"RECOMP_ANISO", "ANISOTROPIC FILTERING", "Sharpens ground textures seen at a shallow angle.",
      v_aniso, n_aniso, N(v_aniso), 3, 3, 0},
     {"RECOMP_DRAW_DIST", "DRAW DISTANCE", "How far the end of the view is pushed out.",
