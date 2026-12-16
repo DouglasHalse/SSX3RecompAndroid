@@ -122,6 +122,52 @@ is not decoding attributes per vertex at all: build the converted vertex buffer
 once per (buffer, layout, count) and reuse it across draws until the guest writes
 into that range.
 
+## After the swapchain present: the busy-waits
+
+The same sampler on the 0.2.8 swapchain-present build (Snow Jam, 2340x1080,
+MSAA off, 51 s sampled, 28,939 samples -- the sample counts compare builds
+measured the same way; they are not CPU seconds, the [PERF] frame budget's
+CPU figures are the absolute ones):
+
+| thread | share | what it was doing |
+|---|---|---|
+| GPU executor (`nv2a_ack_thread`) | 41% | 23% `sched_yield` + 19% clock reads: idle spin at PUT; `fetch_attr` 7%, `nv2a_exec_tex_info` 5%, `fetch_inputs` 3% |
+| guest (recompiled) | 26% | `recomp_fp_round24` 6%, `sub_00234A10` (KickOff spin) 1.3%, linker64 5% |
+| register poller (`nv2a_reg_ack_thread`) | 12.5% | 93% `sched_yield` (the 2 ms spin window after every ack) |
+| present (SDL thread) | 5.4% | 61% `vk_step_overlays`: rebuilding the ~9300-vertex pad every ~2 ms |
+| audio | 7% | `apu_servo_run`, the music thread |
+
+The gamma pass and the SDL upload went with the readback. What was left was
+three busy-waits and one per-call vertex decode:
+
+- `nv2a_reg_ack_thread` spins 50 us after an ack (`RECOMP_ACK_IDLE_US`) and
+  then waits 200 us at a time (`RECOMP_ACK_SLEEP_US`, `xbox_HostSleepNs`);
+  Windows keeps `Sleep(1)`.
+- `nv2a_ack_thread` yields for 300 us when idle at PUT (`RECOMP_EXEC_IDLE_US`)
+  and then waits 200 us at a time (`RECOMP_EXEC_SLEEP_US`); Windows keeps the
+  yield loop.
+- `touch_pad_collect` rebuilds the pad geometry only when the window or the
+  pad state changed; `vk_step_overlays` posts on that signal.
+- `fetch_inputs_all` fetches a batch's vertex inputs one attribute at a time
+  (format and bounds arithmetic once per attribute, not once per vertex);
+  INLINE_ARRAY data and unknown formats still take the per-vertex `fetch_attr`.
+
+A 1 ms sleep is the wrong shape for the first two: the poller answers the
+title's KickOff spin, which went from 1.3% to 15.5% of the process when the
+poller slept a millisecond, and a 1 ms executor sleep lost frames (597 per
+10 s against 600). With 200 us chunks:
+
+| build | samples | frames / 10 s |
+|---|---|---|
+| before | 28,939 | 600 |
+| after | 21,208 | 601, 601, 601 |
+
+27% fewer CPU samples at the same frame rate. Left at the top of the executor
+thread: `nv2a_exec_tex_info` 4.5% (the per-flip texture hash),
+`fetch_inputs_all` 2.4%, `nv2a_pb_exec_method` 2%; the guest's KickOff spin
+is 4.8% (the remainder of the 200 us ack latency) and the loader's TLS stubs
+in the guest thread ~5%.
+
 ## Reproducing
 
     scripts/perf_bench.sh A 1080 2      # label, RECOMP_RES, RECOMP_MSAA
