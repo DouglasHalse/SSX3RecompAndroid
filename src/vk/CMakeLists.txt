@@ -95,4 +95,6 @@ if(PROJECT_NAME STREQUAL "vkr")
     # Host unit tests, run from the standalone build: no Vulkan needed.
     add_executable(frag_spv_test ../../tests/frag_spv_test.c frag_spv.c)
     target_include_directories(frag_spv_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_executable(vkr_pipekeys_test ../../tests/vkr_pipekeys_test.c vkr_pipekeys.c)
+    target_include_directories(vkr_pipekeys_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()

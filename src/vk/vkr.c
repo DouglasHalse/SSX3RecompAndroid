@@ -2,6 +2,7 @@
 #include "vkr_compat.h"
 #include "vkr_pipekeys.h"
 #include "frag_spv.h"
+#include "vsh_spv.h"
 
 /* [GPUPROF] lines go to stderr like other log lines (the session log file on
  * Android), not a separate logcat tag. */
@@ -120,7 +121,7 @@ unsigned g_vkr_tex_made;
 
 #define VKR_FRAMES 2                    /* frames in flight */
 #define VKR_SPEC_WORDS 39               /* xbox.frag SPEC + S0..S37 */
-#define VKR_PIPE_WORDS 9                /* key words before the specialization */
+#define VKR_PIPE_WORDS 10               /* 0..7 draw state, 8 baked depth/stencil, 9 vertex program */
 #define VKR_PIPE_INDEX 8192
 #define VKR_DSET_MAX 8192               /* texture tuples cached per frame */
 
@@ -345,6 +346,11 @@ struct VkrContext {
     int pipe_index[VKR_PIPE_INDEX];     /* open addressing: pipes[] index + 1, 0 = empty */
     int spec, spec_sync;                /* RECOMP_VKR_SPEC (default 1), RECOMP_VKR_SPEC_SYNC */
     int frag_spv;                       /* RECOMP_VKR_FRAG_SPV: generated combiner shaders */
+    /* A guest vertex program becomes its own SPIR-V module (vsh_spv.c); the
+     * key's program word selects it, 0 keeps xbox_vsh.vert's interpreter. */
+    struct { uint32_t hash; VkShaderModule m; } vsjit[64];
+    volatile int nvsjit;
+    int vsh_spv;                        /* RECOMP_VSH_SPV */
     pthread_mutex_t pj_lock;
     pthread_cond_t pj_cond;
     struct PipeEntry *pj_head, *pj_tail;
@@ -1132,6 +1138,9 @@ static int make_layout(VkrContext *c)
             c->frag_spv = *e != '0';
         if (c->frag_spv)
             c->spec = 1;
+        e = getenv("RECOMP_VSH_SPV");
+        if (e)
+            c->vsh_spv = *e != '0';
     }
     c->fs = shader(c, xbox_frag_spv, xbox_frag_spv_len);
     c->fs_wdepth = shader(c, xbox_frag_wdepth_spv, xbox_frag_wdepth_spv_len);
@@ -1433,6 +1442,41 @@ static uint32_t ds_key_word(const VkrDrawState *st, int has_stencil)
          | (son ? (uint32_t)stencil_op(st->stencil_zfail) : 0u) << 15;
 }
 
+/* A guest vertex program as a SPIR-V module of its own (vsh_spv.c): the
+ * interpreter in xbox_vsh.vert loops over the program in an SSBO for every
+ * vertex, which mobile TBDR parts spill. Returns the key's program word (the
+ * hash) or 0 (the interpreter) when it cannot build. Render thread only. */
+static uint32_t vsh_jit_module(VkrContext *c, const uint32_t *prog, uint32_t nins,
+                               uint32_t hash)
+{
+    VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    VkShaderModule m = VK_NULL_HANDLE;
+    size_t words = 0;
+    uint32_t *spv;
+    int i;
+
+    if (!c->vsh_spv || c->hf_k > 1)       /* the blend in xbox_vsh.vert is not in the module */
+        return 0;
+    for (i = 0; i < c->nvsjit; i++)
+        if (c->vsjit[i].hash == hash)
+            return hash;
+    if (!prog || !nins || c->nvsjit >= (int)(sizeof c->vsjit / sizeof c->vsjit[0]))
+        return 0;
+    if (!(spv = vsh_spv_compile(prog, nins, &words)))
+        return 0;
+    ci.codeSize = words * 4;
+    ci.pCode = spv;
+    if (vkCreateShaderModule(c->dev, &ci, NULL, &m) != VK_SUCCESS)
+        m = VK_NULL_HANDLE;
+    free(spv);
+    if (!m)
+        return 0;
+    c->vsjit[c->nvsjit].m = m;            /* module first, then hash, then publish the count */
+    c->vsjit[c->nvsjit].hash = hash;
+    c->nvsjit++;
+    return hash;
+}
+
 /* The pipeline for a key (get_pipeline). */
 static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
 {
@@ -1466,7 +1510,16 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     int blend = (int)key[0], gpu_vsh = (int)key[5], w_buffer = (int)(key[7] & 1u), i;
     uint32_t topology = key[6], write_mask = key[4];
 
-    stg[0].module = gpu_vsh ? c->vs_vsh : c->vs; stg[1].module = w_buffer ? c->fs_wdepth : c->fs;
+    stg[0].module = gpu_vsh ? c->vs_vsh : c->vs;
+    if (gpu_vsh && key[9]) {
+        VkShaderModule vm = VK_NULL_HANDLE;
+        for (i = 0; i < c->nvsjit; i++)
+            if (c->vsjit[i].hash == key[9]) { vm = c->vsjit[i].m; break; }
+        if (!vm)
+            return VK_NULL_HANDLE;
+        stg[0].module = vm;
+    }
+    stg[1].module = w_buffer ? c->fs_wdepth : c->fs;
     if (key[7] & 16u)
         stg[1].module = c->fs_tags[w_buffer];
     if (c->frag_spv && key[VKR_PIPE_WORDS]) {
@@ -1801,7 +1854,8 @@ static struct PipeEntry *pipe_entry(VkrContext *c, const uint32_t *key)
 /* Pipeline for one blend/write-mask/combiner combination (depth state is
  * dynamic): the specialized one once it is compiled, until then (or if it
  * failed) the interpreting one. */
-static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vsh)
+static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vsh,
+                               uint32_t prog_word)
 {
     uint32_t key[VKR_PIPE_WORDS + VKR_SPEC_WORDS];
     struct PipeEntry *e;
@@ -1821,7 +1875,8 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
             key[7] |= 32u;
     }
     /* depth/stencil is a key word only where it has to be baked */
-    key[VKR_PIPE_WORDS - 1] = c->eds ? 0 : ds_key_word(st, c->has_stencil);
+    key[8] = c->eds ? 0 : ds_key_word(st, c->has_stencil);
+    key[9] = prog_word;
     spec_words(c, st, key + VKR_PIPE_WORDS);
     if (!(e = pipe_entry(c, key)))
         return VK_NULL_HANDLE;
@@ -3992,7 +4047,7 @@ int vkr_draw(VkrContext *c, const VkrVertex *v, uint32_t nverts,
     VkDescriptorBufferInfo bi;
     VkWriteDescriptorSet w[2];
 
-    pipe = get_pipeline(c, st, 0);
+    pipe = get_pipeline(c, st, 0, 0);
     if (!pipe) return 0;
     if (!c->white) {
         static const uint32_t white = 0xFFFFFFFFu;
@@ -4093,7 +4148,7 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
                  const float (*consts)[4], const uint32_t *idx, uint32_t nidx,
                  const VkrDrawState *st)
 {
-    uint32_t vb, ib, ub, end, k, po, co;
+    uint32_t vb, ib, ub, end, k, po, co, pword;
     uint32_t in_bytes = nverts * (nin ? nin : 1) * 16, prog_bytes = nins * 32;
     VkPipeline pipe;
     float pcv[8];
@@ -4102,7 +4157,8 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     VkDescriptorBufferInfo bi, sb;
     VkWriteDescriptorSet w[3];
 
-    pipe = get_pipeline(c, st, 1);
+    pword = vsh_jit_module(c, prog, nins, prog_hash);
+    pipe = get_pipeline(c, st, 1, pword);
     if (!pipe) return 0;
     if (!c->white) {
         static const uint32_t white = 0xFFFFFFFFu;
