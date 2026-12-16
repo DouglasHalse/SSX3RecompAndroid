@@ -75,7 +75,7 @@ vkr_shader(frag present)
 vkr_shader(vert overlay)
 vkr_shader(frag overlay)
 
-add_library(vkr STATIC vkr.c vkr_compat.c vkr_pipekeys.c frag_spv.c ${VKR_HEADERS})
+add_library(vkr STATIC vkr.c vkr_compat.c vkr_pipekeys.c frag_spv.c vsh_spv.c ${VKR_HEADERS})
 # vkr_backend.c is added by the game build (needs the toolkit headers).
 target_include_directories(vkr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${VKR_GEN}")
 target_link_libraries(vkr PUBLIC Vulkan::Vulkan)
