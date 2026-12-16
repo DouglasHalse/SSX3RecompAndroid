@@ -97,4 +97,8 @@ if(PROJECT_NAME STREQUAL "vkr")
     target_include_directories(frag_spv_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_executable(vkr_pipekeys_test ../../tests/vkr_pipekeys_test.c vkr_pipekeys.c)
     target_include_directories(vkr_pipekeys_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/build_info.h" "#define SSX3_BUILD_COMMIT \"test\"\n")
+    add_executable(gpu_profile_test ../../tests/gpu_profile_test.c ../gpu_profile.c)
+    target_include_directories(gpu_profile_test PRIVATE
+                               ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
 endif()

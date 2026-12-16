@@ -2368,6 +2368,10 @@ VkrContext *vkr_create(void)
             fprintf(stderr, "[VKR] profile: %s, tier %d (%s)\n",
                     gp.family, gp.tier, gp.reason);
             gpu_tier = gp.tier;
+            /* The generated shaders a GPU generation needs (env overrides in
+             * make_layout, which runs after this). */
+            c->frag_spv = gp.frag_spv;
+            c->vsh_spv = gp.vsh_spv;
         }
     }
     vkGetPhysicalDeviceMemoryProperties(c->phys, &c->mem);

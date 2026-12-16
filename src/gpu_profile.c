@@ -166,17 +166,22 @@ GpuProfile gpu_profile_classify(const char *device_name, unsigned vendor_id,
     g.reason = "no rule matches this device, so it is tried as a normal GPU";
     g.use_sw = 0;
     g.tier = 1;
+    g.frag_spv = 0;
+    g.vsh_spv = 0;
 
     model = name_has(device_name, "Adreno") ? model_number(device_name) : 0;
     gen = model / 100;
 
     if (model && gen >= 1 && gen <= 5) {
-        /* The whole 5xx generation shares the old GL compiler; the combiner
-         * shader is the same one that fails on every a5xx part tested. */
+        /* The whole 5xx generation shares the old compiler that cannot build
+         * the combiner interpreter; the generated shaders (frag_spv.c and
+         * vsh_spv.c) are straight-line code it compiles in milliseconds. */
         g.family = "adreno-5xx";
         g.tier = 0;
-        g.use_sw = 1;
-        g.reason = "its shader compiler cannot finish the combiner fragment shader";
+        g.use_sw = 0;
+        g.frag_spv = 1;
+        g.vsh_spv = 1;
+        g.reason = "generated combiner and vertex shaders; its compiler cannot build the interpreter";
     } else if (model && gen == 6) {
         g.family = "adreno-6xx";
         g.tier = 1;

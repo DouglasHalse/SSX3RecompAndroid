@@ -49,4 +49,23 @@ static int test_truncate(const char *path, long size)
 #endif
 }
 
+/* setenv/unsetenv, portably (MSVC: _putenv_s). */
+static int test_setenv(const char *k, const char *v)
+{
+#ifdef _WIN32
+    return _putenv_s(k, v);
+#else
+    return setenv(k, v, 1);
+#endif
+}
+
+static int test_unsetenv(const char *k)
+{
+#ifdef _WIN32
+    return _putenv_s(k, "");
+#else
+    return unsetenv(k);
+#endif
+}
+
 #endif /* TEST_TMP_H */
