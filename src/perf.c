@@ -53,6 +53,7 @@ typedef struct {
     unsigned long tid;
     char name[16];
     double ms;
+    char state;                         /* R S D ... at the read */
 } ThrCpu;
 
 #define BUDGET_THREADS 48
@@ -117,6 +118,7 @@ static int thr_cpu_list(ThrCpu *out, int max)
             continue;
         out[n].tid = tid;
         out[n].ms = (double)(ut + st) * 1000.0 / (double)hz;
+        out[n].state = rp[2];
         out[n].name[0] = 0;
         if ((long)tid == (long)getpid())
             strcpy(out[n].name, "main");
@@ -136,6 +138,222 @@ static int thr_cpu_list(ThrCpu *out, int max)
     closedir(d);
     return n;
 }
+
+/* RECOMP_HITCH_PROBE=1: every flip snapshots the threads' CPU times, and a
+ * hitch line adds what the CPU did during that frame: each thread's CPU time
+ * since the previous flip, the largest first, with its /proc state letter.
+ * GPU wait alone cannot tell a frame that was busy (and in which thread)
+ * from one that was blocked.
+ * =2 also runs a sampler thread: while a frame is open past 60 ms it reads
+ * every thread's wait channel (/proc/self/task/<tid>/wchan) every 5 ms, and
+ * the hitch line lists where the threads spent the wait. */
+#include <pthread.h>
+#include <sys/syscall.h>
+
+static double now_ms(void);
+
+static ThrCpu s_hp_prev[BUDGET_THREADS], s_hp_cur[BUDGET_THREADS];
+static double s_hp_d[BUDGET_THREADS];   /* each thread's CPU in the frame that ended */
+static int s_hp_nprev, s_hp_ncur, s_hp_on = -1;
+static double s_hp_framecpu;            /* the same, summed */
+static unsigned s_hp_upd, s_hp_upd_prev; /* game updates (60 Hz steps) per frame */
+static double s_hp_lastflip;            /* now_ms() of the last flip */
+static unsigned long s_hp_flip_tid;     /* the thread that flips (the frame's own) */
+
+static int hitch_probe_on(void)
+{
+    if (s_hp_on < 0) {
+        const char *e = getenv("RECOMP_HITCH_PROBE");
+        s_hp_on = e && *e && *e != '0' ? atoi(e) : 0;
+        if (e && *e && *e != '0' && s_hp_on < 1)
+            s_hp_on = 1;
+    }
+    return s_hp_on;
+}
+
+typedef struct {
+    unsigned long tid;
+    char name[12];
+    char wchan[28];
+    unsigned n;
+} HpWait;
+
+static pthread_mutex_t s_hp_lock = PTHREAD_MUTEX_INITIALIZER;
+static HpWait s_hp_wait[48], s_hp_done[48];   /* collecting / the last frame's */
+static int s_hp_nwait, s_hp_ndone;
+
+static void hp_read_wchan(unsigned long tid, char *out, size_t n)
+{
+    char path[64];
+    FILE *f;
+    size_t l;
+
+    snprintf(path, sizeof path, "/proc/self/task/%lu/wchan", tid);
+    if (!(f = fopen(path, "r"))) {
+        snprintf(out, n, "?");
+        return;
+    }
+    if (!fgets(out, (int)n, f))
+        out[0] = 0;
+    fclose(f);
+    for (l = strlen(out); l && (out[l - 1] == '\n' || out[l - 1] == '\r'); l--)
+        out[l - 1] = 0;
+    if (!out[0])
+        snprintf(out, n, "0");
+}
+
+static void *hp_sampler(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        struct timespec ts = { 0, 5 * 1000 * 1000 };
+        ThrCpu cur[BUDGET_THREADS];
+        double lf;
+        int nn, i, k;
+
+        nanosleep(&ts, NULL);
+        lf = s_hp_lastflip;
+        if (!lf || now_ms() - lf < 60.0)
+            continue;
+        nn = thr_cpu_list(cur, BUDGET_THREADS);
+        pthread_mutex_lock(&s_hp_lock);
+        for (i = 0; i < nn; i++) {
+            char wc[28];
+            hp_read_wchan(cur[i].tid, wc, sizeof wc);
+            for (k = 0; k < s_hp_nwait; k++)
+                if (s_hp_wait[k].tid == cur[i].tid && !strcmp(s_hp_wait[k].wchan, wc)) {
+                    s_hp_wait[k].n++;
+                    break;
+                }
+            if (k == s_hp_nwait && s_hp_nwait < (int)(sizeof s_hp_wait / sizeof s_hp_wait[0])) {
+                s_hp_wait[k].tid = cur[i].tid;
+                snprintf(s_hp_wait[k].name, sizeof s_hp_wait[k].name, "%s",
+                         cur[i].name[0] ? cur[i].name : "?");
+                snprintf(s_hp_wait[k].wchan, sizeof s_hp_wait[k].wchan, "%s", wc);
+                s_hp_wait[k].n = 1;
+                s_hp_nwait++;
+            }
+        }
+        pthread_mutex_unlock(&s_hp_lock);
+    }
+    return NULL;
+}
+
+static void hitch_probe_snap(void)
+{
+    static int started;
+    s_hp_lastflip = now_ms();
+    if (hitch_probe_on() >= 2) {
+        /* the samples of the frame that just ended, for say() */
+        pthread_mutex_lock(&s_hp_lock);
+        memcpy(s_hp_done, s_hp_wait, sizeof s_hp_done);
+        s_hp_ndone = s_hp_nwait;
+        s_hp_nwait = 0;
+        memset(s_hp_wait, 0, sizeof s_hp_wait);
+        pthread_mutex_unlock(&s_hp_lock);
+    }
+#ifdef SYS_gettid
+    s_hp_flip_tid = (unsigned long)syscall(SYS_gettid);
+#endif
+    if (!hitch_probe_on())
+        return;
+    if (hitch_probe_on() >= 2 && !started) {
+        pthread_t th;
+        started = 1;
+        if (pthread_create(&th, NULL, hp_sampler, NULL) == 0)
+            pthread_detach(th);
+    }
+    /* the frame that just ended: each thread's CPU since the previous flip */
+    {
+        ThrCpu now[BUDGET_THREADS];
+        extern unsigned ssx3_UpdateCount(void);
+        unsigned u = ssx3_UpdateCount();
+        s_hp_upd = u - s_hp_upd_prev;
+        s_hp_upd_prev = u;
+        int nn = thr_cpu_list(now, BUDGET_THREADS), i, k;
+        double tot = 0.0;
+        for (i = 0; i < nn; i++) {
+            double d = 0.0;
+            for (k = 0; k < s_hp_nprev; k++)
+                if (s_hp_prev[k].tid == now[i].tid) {
+                    d = now[i].ms - s_hp_prev[k].ms;
+                    break;
+                }
+            if (d < 0.0 || !s_hp_nprev)
+                d = 0.0;
+            s_hp_cur[i] = now[i];
+            s_hp_d[i] = d;
+            tot += d;
+        }
+        s_hp_ncur = nn;
+        s_hp_framecpu = tot;
+        memcpy(s_hp_prev, now, sizeof now);
+        s_hp_nprev = nn;
+    }
+}
+
+/* "; CPU 41 ms, Thread-2(25136) 10S; wait: exec(25140) 30xhrtimer_nanosleep; Thread-2(25136) 26xfutex_wait_queue_me" */
+static void hitch_probe_say(char *out, size_t n)
+{
+    double d[BUDGET_THREADS];
+    int nn, i, k, c, l;
+    unsigned long top[2] = { 0, 0 };
+    int ntop = 0;
+
+    if (n)
+        out[0] = 0;
+    if (!hitch_probe_on() || !s_hp_ncur || !n)
+        return;
+    nn = s_hp_ncur;
+    memcpy(d, s_hp_d, sizeof(double) * (size_t)nn);
+    l = snprintf(out, n, "; %u upd, CPU %.0f ms", s_hp_upd, s_hp_framecpu);
+    for (c = 0; c < 5; c++) {
+        int best = -1;
+        for (i = 0; i < nn; i++)
+            if (d[i] > 0.0 && (best < 0 || d[i] > d[best]))
+                best = i;
+        if (best < 0 || l >= (int)n)
+            break;
+        if (ntop < 2 && s_hp_cur[best].tid != s_hp_flip_tid)
+            top[ntop++] = s_hp_cur[best].tid;
+        l += snprintf(out + l, n - l, ", %s(%lu) %.0f%c",
+                      s_hp_cur[best].name[0] ? s_hp_cur[best].name : "?", s_hp_cur[best].tid,
+                      d[best], s_hp_cur[best].state);
+        d[best] = 0.0;
+    }
+    if (hitch_probe_on() >= 2) {
+        unsigned long wtids[3];
+        int nw = 0;
+        wtids[nw++] = s_hp_flip_tid;
+        for (i = 0; i < ntop; i++)
+            if (top[i] && top[i] != s_hp_flip_tid)
+                wtids[nw++] = top[i];
+        pthread_mutex_lock(&s_hp_lock);
+        for (i = 0; i < nw && l < (int)n; i++) {
+            int shown = 0;
+            for (c = 0; c < 4 && l < (int)n; c++) {
+                int best = -1;
+                for (k = 0; k < s_hp_ndone; k++)
+                    if (s_hp_done[k].tid == wtids[i] && s_hp_done[k].n &&
+                        (best < 0 || s_hp_done[k].n > s_hp_done[best].n))
+                        best = k;
+                if (best < 0)
+                    break;
+                l += snprintf(out + l, n - l, "%s %s(%lu) %ux%s",
+                              shown ? "," : (i ? ";" : "; wait:"),
+                              s_hp_done[best].name, s_hp_done[best].tid, s_hp_done[best].n,
+                              s_hp_done[best].wchan);
+                s_hp_done[best].n = 0;
+                shown = 1;
+            }
+        }
+        pthread_mutex_unlock(&s_hp_lock);
+    }
+}
+#else
+static int hitch_probe_on(void) { return 0; }
+static void hitch_probe_snap(void) { }
+static void hitch_probe_say(char *out, size_t n) { if (n) out[0] = 0; }
 #endif
 
 static void budget_begin(Budget *b)
@@ -389,6 +607,7 @@ void ssx3_PerfFlip(void)
     static unsigned hitches_unsaid;
     double t = now_ms(), dt = last ? t - last : 0;
     last = t;
+    hitch_probe_snap();
     if (s_req_report || s_req_start) {
         slow_end();
         sec_frames = 0;
@@ -471,19 +690,21 @@ void ssx3_PerfFlip(void)
                 extern double g_vkr_wait_ms;
                 extern unsigned g_vkr_tex_made;
                 static unsigned tex_seen;
+                char hp[480];
 
+                hitch_probe_say(hp, sizeof hp);
                 /* GPU wait is the flip's fence: what the frame spent rendering.
                  * The rest is the guest thread (streaming, loading) or the
                  * host making textures. */
                 if (hitches_unsaid)
                     log_msg(LOG_WARN, "PERF", "frame took %.0f ms (%s); %u more since the last such line; "
-                            "GPU wait %.0f ms, %u textures made (%u new)",
+                            "GPU wait %.0f ms, %u textures made (%u new)%s",
                             dt, where, hitches_unsaid, g_vkr_wait_ms, g_vkr_tex_made,
-                            g_vkr_tex_made - tex_seen);
+                            g_vkr_tex_made - tex_seen, hp);
                 else
                     log_msg(LOG_WARN, "PERF", "frame took %.0f ms (%s); GPU wait %.0f ms, "
-                            "%u textures made (%u new)", dt, where, g_vkr_wait_ms, g_vkr_tex_made,
-                            g_vkr_tex_made - tex_seen);
+                            "%u textures made (%u new)%s", dt, where, g_vkr_wait_ms, g_vkr_tex_made,
+                            g_vkr_tex_made - tex_seen, hp);
                 tex_seen = g_vkr_tex_made;
             }
             hitch_t = t;

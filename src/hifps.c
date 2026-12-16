@@ -48,6 +48,11 @@ static DWORD WINAPI stats_thread(LPVOID unused)
     return 0;
 }
 
+unsigned ssx3_UpdateCount(void)
+{
+    return (unsigned)s_updates;
+}
+
 /* From the in-game update wrapper (sub_000CC8F0), once per simulation step. */
 void ssx3_HfUpdateTick(void)
 {

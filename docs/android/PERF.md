@@ -357,3 +357,27 @@ module per combiner state: 84 pipeline lines against 48, first compiles 17–88 
 (interpreter 9–23 ms), cached afterwards; the 49-word key list
 (`vkr_pipe_keys_144d_2600200_104869891_v2.bin`, 48 keys) works on this driver.
 No errors; the race image matches the interpreter's.
+
+### The OnePlus 5 cyclic stutter: frame cadence, not a stall (2026-12-16)
+
+480p Snow Jam at 23 FPS: `[PERF]` reports 1% low ~5 FPS and a WARN line for
+every frame over 100 ms (40-170 per minute) -- frames of 100-270 ms between
+stretches of smooth ~30 FPS. `RECOMP_HITCH_PROBE=1|2` (src/perf.c) on the
+OnePlus 5:
+
+- a hitch frame carries **7-12 game updates** (60 Hz steps of `sub_000CC8F0`),
+  a normal frame 2-3 (60 updates/s over 23.6 flips/s = 2.5);
+- its CPU scales the same way, ~30 ms CPU per update: 220-390 ms for the
+  frame against 87 ms/frame average (2.05 cores);
+- the threads that used it are the usual ones (guest main, the two `exec`
+  threads, 20-40 ms each), and the /proc wait-channel samples show them
+  running (`0`), not in a lock or I/O wait. GPU wait 13-24 ms. One texture
+  made, 0 new.
+
+So the hitch is not a stall: the app kept taking simulation ticks while no
+frame went out. A rendered frame costs ~2.5 ticks of CPU work (43 ms at 2.05
+cores) against a 30 Hz render cadence (every 2 ticks, 33 ms); a frame that
+slips past its slot leaves the loop working through 8-12 queued ticks before
+the next flip -- 150-270 ms without a new frame, then the 2-tick rhythm again.
+It is the guest-CPU limit (35 ms/frame) showing up as frame pacing; the S24
+shows 1% low 37-47 FPS and no such frames.
