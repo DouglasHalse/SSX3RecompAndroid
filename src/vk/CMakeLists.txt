@@ -3,6 +3,8 @@
 cmake_minimum_required(VERSION 3.20)
 if(NOT PROJECT_NAME)
     project(vkr C)
+    set(CMAKE_C_STANDARD 11)
+    set(CMAKE_C_STANDARD_REQUIRED ON)
 endif()
 
 find_package(Vulkan REQUIRED)
@@ -73,7 +75,7 @@ vkr_shader(frag present)
 vkr_shader(vert overlay)
 vkr_shader(frag overlay)
 
-add_library(vkr STATIC vkr.c vkr_compat.c vkr_pipekeys.c ${VKR_HEADERS})
+add_library(vkr STATIC vkr.c vkr_compat.c vkr_pipekeys.c frag_spv.c ${VKR_HEADERS})
 # vkr_backend.c is added by the game build (needs the toolkit headers).
 target_include_directories(vkr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${VKR_GEN}")
 target_link_libraries(vkr PUBLIC Vulkan::Vulkan)
@@ -85,3 +87,9 @@ if(ANDROID)
     target_link_libraries(vkr_selftest PRIVATE log)
 endif()
 target_sources(vkr_selftest PRIVATE ../log.c ../gpu_profile.c)   # vkr.c logs through log_msg, and classifies the device
+
+if(PROJECT_NAME STREQUAL "vkr")
+    # Host unit tests, run from the standalone build: no Vulkan needed.
+    add_executable(frag_spv_test ../../tests/frag_spv_test.c frag_spv.c)
+    target_include_directories(frag_spv_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
