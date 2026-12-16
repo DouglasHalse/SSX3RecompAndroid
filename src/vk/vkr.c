@@ -455,6 +455,7 @@ struct VkrContext {
     int frame_fresh;
     /* RECOMP_VKR_PASSLOG=1: render passes and offscreen target switches per frame */
     unsigned pass_n, pass_sw, plog_frames, plog_passes, plog_sw;
+    struct { uint32_t w, h; unsigned n; } plog_sws[6];
     double plog_t0;
 
     /* per-frame upload buffer (alias of fr[cur]) */
@@ -3494,6 +3495,15 @@ int vkr_offscreen_use(VkrContext *c, uint32_t key, uint32_t w, uint32_t h, float
     if (c->cur_off >= 0 && o == &c->off[c->cur_off])
         return 1;
     c->pass_sw++;
+    {
+        /* RECOMP_VKR_PASSLOG: which offscreen targets the switches went to */
+        int k;
+        for (k = 0; k < 6; k++) {
+            if (c->plog_sws[k].n && c->plog_sws[k].w == w && c->plog_sws[k].h == h) break;
+            if (!c->plog_sws[k].n) { c->plog_sws[k].w = w; c->plog_sws[k].h = h; break; }
+        }
+        if (k < 6 && c->plog_sws[k].w == w && c->plog_sws[k].h == h) c->plog_sws[k].n++;
+    }
     vkr_offscreen_done(c);
     if (!o) {
         if (c->noff == 8)
@@ -4942,9 +4952,17 @@ int vkr_flip_submit(VkrContext *c)
             if (!c->plog_t0) c->plog_t0 = now;
             c->plog_frames++; c->plog_passes += c->pass_n; c->plog_sw += c->pass_sw;
             if (now - c->plog_t0 >= 1000.0) {
-                fprintf(stderr, "[VKR] passes/frame %.1f, offscreen switches/frame %.1f (%u frames)\n",
+                char brk[160];
+                int k, bl = 0;
+                brk[0] = 0;
+                for (k = 0; k < 6 && c->plog_sws[k].n; k++)
+                    bl += snprintf(brk + bl, sizeof brk - (size_t)bl, "%s%ux%u x%d",
+                                   k ? ", " : "", c->plog_sws[k].w, c->plog_sws[k].h, c->plog_sws[k].n);
+                fprintf(stderr, "[VKR] passes/frame %.1f, offscreen switches/frame %.1f (%u frames)%s%s\n",
                         (double)c->plog_passes / c->plog_frames,
-                        (double)c->plog_sw / c->plog_frames, c->plog_frames);
+                        (double)c->plog_sw / c->plog_frames, c->plog_frames,
+                        bl ? "; targets: " : "", brk);
+                memset(c->plog_sws, 0, sizeof c->plog_sws);
                 c->plog_frames = c->plog_passes = c->plog_sw = 0;
                 c->plog_t0 = now;
             }

@@ -152,9 +152,17 @@ const XbVkPresent *xbox_vk_present = &s_vk_present;
 static void vk_present_boot(void)
 {
     int ww = 0, hh = 0;
-    void *win = xbox_FramebufferWindowWait(&ww, &hh, 20000);
+    void *win;
     int ok = 0;
+    const char *off = getenv("RECOMP_VK_PRESENT");
 
+    if (off && !strcmp(off, "0")) {
+        /* RECOMP_VK_PRESENT=0: the old readback -> SDL_Renderer present (A/B). */
+        xbox_FramebufferPresentMode(0);
+        fprintf(stderr, "[VKR] present: off (RECOMP_VK_PRESENT=0), SDL renderer path\n");
+        return;
+    }
+    win = xbox_FramebufferWindowWait(&ww, &hh, 20000);
     if (win && s_vk && vkr_present_attach(s_vk, win, (uint32_t)ww, (uint32_t)hh))
         ok = 1;
     xbox_FramebufferPresentMode(ok);
