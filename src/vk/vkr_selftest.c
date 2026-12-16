@@ -5,6 +5,9 @@
 #include <string.h>
 #include "vkr.h"
 #include "vkr_compat.h"
+#include <math.h>
+#include "nv2a_combiner.h"
+#include "combiner_cases.h"
 
 /* The legacy path has no vkCmdPipelineBarrier2, so the masks it passes have to
  * mean the same thing in 1.x terms. A wrong entry here is a missing wait. */
@@ -130,6 +133,111 @@ static int draw_run(VkrContext *c, VkrTex **tx, int n, int seed, float zm)
     return n;
 }
 
+
+/* The rc_seen=1 combiner cases (tests/combiner_cases.h) drawn through
+ * vkr_draw, pixel-checked against the toolkit's CPU reference nv2a_rc_eval. */
+static int combiner_selftest(VkrContext *c)
+{
+    static uint8_t px[640 * 480 * 4];
+    const float zm = 16777215.0f;
+    const uint32_t texel = 0xFF7F40C0u;          /* A8R8G8B8: r 7f, g 40, b c0 */
+    const float v0[4] = {0.25f, 0.50f, 0.75f, 1.0f};
+    const float v1[4] = {0.10f, 0.90f, 0.30f, 0.50f};
+    float t[4][4];
+    VkrTex *tx;
+    unsigned i;
+    int bad = 0, ran = 0;
+
+    if (!vkr_set_target(c, 640, 480, zm))
+        return 1;
+    if (!(tx = vkr_tex_create(c, 0xC0B0001ull, 1, 1, &texel)))
+        return 1;
+    for (i = 0; i < 4; i++) {
+        t[i][0] = 0x7F / 255.0f; t[i][1] = 0x40 / 255.0f;
+        t[i][2] = 0xC0 / 255.0f; t[i][3] = 1.0f;
+    }
+    for (i = 0; i < (unsigned)N_COMBINER_CASES; i++) {
+        const CombinerCase *cs = &kCombinerCases[i];
+        Nv2aCombiner rc;
+        VkrDrawState st;
+        VkrVertex q[4];
+        const uint32_t idx[6] = {0, 1, 2, 0, 2, 3};
+        const float clr[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        float fog[4], want[4], got[4];
+        unsigned k;
+        const uint8_t *p;
+
+        if (!cs->w[37])
+            continue;                            /* rc_seen = 0: no combiner */
+        memset(&rc, 0, sizeof rc);
+        memcpy(rc.color_icw, cs->w + 1, 8 * sizeof(uint32_t));
+        memcpy(rc.alpha_icw, cs->w + 9, 8 * sizeof(uint32_t));
+        memcpy(rc.color_ocw, cs->w + 17, 8 * sizeof(uint32_t));
+        memcpy(rc.alpha_ocw, cs->w + 25, 8 * sizeof(uint32_t));
+        memcpy(rc.factor0, cs->factor0, sizeof rc.factor0);
+        memcpy(rc.factor1, cs->factor1, sizeof rc.factor1);
+        rc.final0 = cs->w[33]; rc.final1 = cs->w[34];
+        rc.final_c0 = cs->final_c0; rc.final_c1 = cs->final_c1;
+        rc.control = cs->w[35]; rc.stage_program = cs->w[36];
+
+        memset(&st, 0, sizeof st);
+        st.write_mask = 0xF;
+        memcpy(st.u.color_icw, rc.color_icw, sizeof rc.color_icw);
+        memcpy(st.u.alpha_icw, rc.alpha_icw, sizeof rc.alpha_icw);
+        memcpy(st.u.color_ocw, rc.color_ocw, sizeof rc.color_ocw);
+        memcpy(st.u.alpha_ocw, rc.alpha_ocw, sizeof rc.alpha_ocw);
+        memcpy(st.u.factor0, rc.factor0, sizeof rc.factor0);
+        memcpy(st.u.factor1, rc.factor1, sizeof rc.factor1);
+        st.u.final0 = rc.final0; st.u.final1 = rc.final1;
+        st.u.final_c0 = rc.final_c0; st.u.final_c1 = rc.final_c1;
+        st.u.control = rc.control; st.u.stage_program = rc.stage_program;
+        st.u.rc_seen = 1;
+        st.u.fog_enable = 0;
+        memcpy(st.u.fog_color, cs->fog_color, sizeof cs->fog_color);
+        memcpy(st.u.tex_scale, cs->tex_scale, sizeof cs->tex_scale);
+        for (k = 0; k < 4; k++) {
+            st.tex[k] = tx; st.linear[k] = 0;
+            st.addr_u[k] = st.addr_v[k] = 3;
+        }
+        for (k = 0; k < 4; k++) {
+            int s2;
+            memset(&q[k], 0, sizeof q[k]);
+            q[k].pos[0] = (float)(100 + ((k == 1 || k == 2) ? 64 : 0));
+            q[k].pos[1] = (float)(100 + (k >= 2 ? 64 : 0));
+            q[k].pos[2] = zm;
+            q[k].pos[3] = 1.0f;
+            memcpy(q[k].d0, v0, sizeof v0);
+            memcpy(q[k].d1, v1, sizeof v1);
+            for (s2 = 0; s2 < 4; s2++) {
+                q[k].tex[s2][0] = 0.5f; q[k].tex[s2][1] = 0.5f;
+                q[k].tex[s2][2] = 1.0f; q[k].tex[s2][3] = 0.0f;
+            }
+        }
+        vkr_clear(c, clr, 1, 1.0f);
+        if (!vkr_draw(c, q, 4, idx, 6, &st) || !vkr_read_back(c, px)) {
+            fprintf(stderr, "[SELFTEST] combiner %s: draw or readback failed\n", cs->name);
+            bad++;
+            continue;
+        }
+        p = px + (size_t)((100 + 32) * 640 + (100 + 32)) * 4;   /* BGRA readback */
+        got[0] = p[2] / 255.0f; got[1] = p[1] / 255.0f;
+        got[2] = p[0] / 255.0f; got[3] = p[3] / 255.0f;
+        fog[0] = cs->fog_color[0]; fog[1] = cs->fog_color[1];
+        fog[2] = cs->fog_color[2]; fog[3] = 1.0f;
+        nv2a_rc_eval(&rc, v0, v1, fog, (const float (*)[4])t, want);
+        for (k = 0; k < 4; k++)
+            if (fabsf(got[k] - want[k]) > 2.0f / 255.0f) {
+                fprintf(stderr, "[SELFTEST] combiner %s: channel %u got %.4f want %.4f\n",
+                        cs->name, k, got[k], want[k]);
+                bad++;
+            }
+        ran++;
+    }
+    if (!bad)
+        fprintf(stderr, "[SELFTEST] combiner ok (%d states)\n", ran);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     static uint8_t px[W * H * 4];
@@ -217,6 +325,7 @@ int main(int argc, char **argv)
            px[(200 * W + 300) * 4 + 2], px[(200 * W + 300) * 4 + 1], px[(200 * W + 300) * 4]);
     printf("pixel(520,290) = %02x%02x%02x (expect yellow, far tri only)\n",
            px[(290 * W + 520) * 4 + 2], px[(290 * W + 520) * 4 + 1], px[(290 * W + 520) * 4]);
+    if (combiner_selftest(c)) return 1;
     vkr_destroy(c);
     return 0;
 }
