@@ -1,6 +1,7 @@
 #include "vkr.h"
 #include "vkr_compat.h"
 #include "vkr_pipekeys.h"
+#include "frag_spv.h"
 
 /* [GPUPROF] lines go to stderr like other log lines (the session log file on
  * Android), not a separate logcat tag. */
@@ -343,6 +344,7 @@ struct VkrContext {
     int npipes, cappipes;
     int pipe_index[VKR_PIPE_INDEX];     /* open addressing: pipes[] index + 1, 0 = empty */
     int spec, spec_sync;                /* RECOMP_VKR_SPEC (default 1), RECOMP_VKR_SPEC_SYNC */
+    int frag_spv;                       /* RECOMP_VKR_FRAG_SPV: generated combiner shaders */
     pthread_mutex_t pj_lock;
     pthread_cond_t pj_cond;
     struct PipeEntry *pj_head, *pj_tail;
@@ -1122,6 +1124,14 @@ static int make_layout(VkrContext *c)
         c->spec = !(e && *e == '0');
         /* RECOMP_VKR_SPEC_SYNC=1: compile them on the spot (the draw waits) */
         c->spec_sync = getenv("RECOMP_VKR_SPEC_SYNC") != NULL;
+        /* Generated combiner shaders (frag_spv.c): a SPIR-V module per state,
+         * no specialization constants, in place of the interpreter module.
+         * Needs the spec words. The env var overrides the GPU profile. */
+        e = getenv("RECOMP_VKR_FRAG_SPV");
+        if (e)
+            c->frag_spv = *e != '0';
+        if (c->frag_spv)
+            c->spec = 1;
     }
     c->fs = shader(c, xbox_frag_spv, xbox_frag_spv_len);
     c->fs_wdepth = shader(c, xbox_frag_wdepth_spv, xbox_frag_wdepth_spv_len);
@@ -1452,12 +1462,38 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     VkGraphicsPipelineCreateInfo pi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     VkPipeline pipe;
+    VkShaderModule gen_fs = VK_NULL_HANDLE;
     int blend = (int)key[0], gpu_vsh = (int)key[5], w_buffer = (int)(key[7] & 1u), i;
     uint32_t topology = key[6], write_mask = key[4];
 
     stg[0].module = gpu_vsh ? c->vs_vsh : c->vs; stg[1].module = w_buffer ? c->fs_wdepth : c->fs;
     if (key[7] & 16u)
         stg[1].module = c->fs_tags[w_buffer];
+    if (c->frag_spv && key[VKR_PIPE_WORDS]) {
+        /* The combiner state as a generated module (frag_spv.c) instead of
+         * the interpreter with specialization constants. */
+        size_t nw = 0;
+        uint32_t *spv;
+        unsigned fv = (w_buffer ? FRAG_SPV_WDEPTH : 0u)
+                    | ((key[7] & 16u) ? FRAG_SPV_TAGS : 0u);
+        VkShaderModuleCreateInfo sci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+
+        if (!(spv = frag_spv_compile(key + VKR_PIPE_WORDS, fv, &nw))) {
+            fprintf(stderr, "[VKR] frag_spv: compile failed (rc_seen %u control %08X)\n",
+                    key[VKR_PIPE_WORDS + 37], key[VKR_PIPE_WORDS + 35]);
+            return VK_NULL_HANDLE;
+        }
+        sci.codeSize = nw * sizeof spv[0];
+        sci.pCode = spv;
+        if (vkCreateShaderModule(c->dev, &sci, NULL, &gen_fs) != VK_SUCCESS)
+            gen_fs = VK_NULL_HANDLE;
+        free(spv);
+        if (!gen_fs) {
+            fprintf(stderr, "[VKR] frag_spv: shader module failed\n");
+            return VK_NULL_HANDLE;
+        }
+        stg[1].module = gen_fs;
+    }
     for (i = 0; i < VKR_SPEC_WORDS; i++) {
         sme[i].constantID = (uint32_t)i;
         sme[i].offset = (uint32_t)(i * 4);
@@ -1465,7 +1501,7 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     }
     spi.mapEntryCount = VKR_SPEC_WORDS; spi.pMapEntries = sme;
     spi.dataSize = VKR_SPEC_WORDS * sizeof key[0]; spi.pData = key + VKR_PIPE_WORDS;
-    stg[1].pSpecializationInfo = &spi;
+    stg[1].pSpecializationInfo = gen_fs ? NULL : &spi;
     for (i = 0; i < 8; i++) {
         at[i].location = (uint32_t)i; at[i].binding = 0;
         at[i].format = VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -1549,6 +1585,8 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     if (c->legacy ? !pi.renderPass : 0) {
         fprintf(stderr, "[VKR] pipeline skipped: no render pass for format %u depth %u\n",
                 (unsigned)cf, (unsigned)c->depth_fmt);
+        if (gen_fs)
+            vkDestroyShaderModule(c->dev, gen_fs, NULL);
         return 0;
     }
     if (!c->legacy)
@@ -1600,6 +1638,8 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
                         (unsigned)d0.depthCompareOp, (unsigned)d0.stencilTestEnable,
                         (void *)pi.renderPass, (void *)pi.layout);
                 (void)c0;
+                if (gen_fs)
+                    vkDestroyShaderModule(c->dev, gen_fs, NULL);
                 return VK_NULL_HANDLE;
             }
         }
@@ -1618,6 +1658,8 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
                     key[VKR_PIPE_WORDS], key[VKR_PIPE_WORDS + 35] & 255u, gap);
         }
     }
+    if (gen_fs)
+        vkDestroyShaderModule(c->dev, gen_fs, NULL);
     return pipe;
 }
 
@@ -1719,7 +1761,7 @@ static struct PipeEntry *pipe_entry(VkrContext *c, const uint32_t *key)
     memcpy(e->key, key, sizeof e->key);
     pipe_insert_locked(c, e, slot);
     pthread_mutex_unlock(&c->pipe_lock);
-    if (!key[VKR_PIPE_WORDS] || c->spec_sync) {
+    if (!key[VKR_PIPE_WORDS] || c->spec_sync || c->frag_spv) {
         e->pipe = create_pipeline(c, key);
         if (e->pipe)
             preload_record(c, key);
@@ -1791,7 +1833,7 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
         }
         pthread_mutex_unlock(&c->pj_lock);
     }
-    if ((p = e->pipe) || !key[VKR_PIPE_WORDS])
+    if ((p = e->pipe) || !key[VKR_PIPE_WORDS] || c->frag_spv)
         return p;
     memset(key + VKR_PIPE_WORDS, 0, VKR_SPEC_WORDS * sizeof key[0]);
     e = pipe_entry(c, key);
