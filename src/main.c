@@ -1842,6 +1842,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 #endif
     }
 #endif
+    {
+        /* [PERF] frame times on the software rasteriser (the Vulkan backend
+         * calls ssx3_PerfFlip from its own flip). */
+        extern void ssx3_PerfFlip(void);
+        extern void nv2a_exec_set_sw_flip_hook(void (*fn)(void));
+        nv2a_exec_set_sw_flip_hook(ssx3_PerfFlip);
+    }
 
     /*
      * TODO: Pre-initialize CRT globals if needed.

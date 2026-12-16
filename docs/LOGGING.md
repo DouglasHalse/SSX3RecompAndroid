@@ -102,8 +102,8 @@ log; the launcher's "Open logs" selects it.
       saves a snapshot of the shown frame next to the log -- "I saw it
       here".
 - [x] **C2** Performance (`[PERF]`): per event average FPS, 1% low, worst
-      frame and GPU time; frames over 100 ms as WARN with what was on
-      screen; a once-a-minute summary at DEBUG.
+      frame and where the frame time went; frames over 100 ms as WARN with
+      what was on screen; a once-a-minute summary at DEBUG.
 - [x] **C3** Window and display: resizes, fullscreen toggles, focus lost /
       regained, aspect changes, internal resolution rebuilds.
 - [x] **C4** Input: controller connected / disconnected / battery low,
@@ -165,3 +165,14 @@ log; the launcher's "Open logs" selects it.
 - 2026-12-05: the crash report survives the process now. It went into the log pump's pipe, which `_exit(139)` did not drain, and the signal was re-raised while still blocked, so `crash_dump` never saw the fault and Android kept no tombstone -- every crash since November was only `EXIT_SELF status=139`. The report is written to `<root>/crash.txt` (same text as the log), the faulting word is read from pc, the words above SP are dumped for a call chain the unwinder may not produce, and the signal is handed back to libc unblocked, which is what makes a tombstone. `RECOMP_TEST_CRASH=<seconds>` faults on purpose to check the path.
 - 2026-12-05: the race-finish crash, from the first tombstone it produced: `memcpy` in `xbox_FramebufferPublishImage` read into a guard page, called from the flip with `vkr_frame_pixels_full`'s size. That buffer holds the main target's pixels, but the size came from `c->sw/c->sh`, which an offscreen pass swaps for its own (1024x1024 at race end against a 1,996,800-byte buffer). The readback now reports the main target's size and is skipped, with one "[VKR] full-resolution readback WxH does not fit its N-byte buffer; frame skipped" line, when that does not fit what was allocated; `free_target` clears the mappings it frees.
 - 2026-11-03: the open `[VKR] upload buffer full` lead closed. Each overflow now logs, once per frame, what filled the frame's staging: on Snow Jam's first frame 15.6 MB game textures + 7.3 MB HD textures + 9.9 MB draws against 32 MB, so the draws after that were dropped for the frame. It also hit in play (the user's sessions, right after bursts of HD texture loads on entering a new area; a 141 ms frame with it). Staging is now 64 MB per frame in flight, and HD replacements leave a 12 MB reserve for draws (one that does not fit waits a frame; the original shows meanwhile). Scripted Snow Jam: 0 overflows (was ~550-900), a log with 0 warnings and 0 errors, 60 FPS.
+
+- 2026-12-16: C2 follow-up -- the [PERF] lines end with where the frame time went:
+  "; 16.8 ms/frame: GPU wait 13.2 ms, CPU 8.4 ms/frame (0.51 cores: game 31%, exec 19%, flip 4%)".
+  GPU wait is the flip thread's wait on the frame's fence (g_vkr_wait_ms, vkr.c); CPU is
+  the process CPU clock at each frame; the thread shares are /proc/self/task user+system
+  ticks over the span (Windows has the two figures, no thread list). Thread names come
+  from thread_tune.c (game, flip) and xbox_memory_layout.c (exec, reg-ack). The software
+  rasteriser had no [PERF] at all before (only vkr_backend.c's flip called ssx3_PerfFlip):
+  nv2a_pb_exec.c now calls a hook when no backend is installed (nv2a_exec_set_sw_flip_hook)
+  and main.c registers ssx3_PerfFlip on it. Checked on the S24: minute line at debug,
+  event summary and slow-stretch WARN at info (autopilot race to the finish).
