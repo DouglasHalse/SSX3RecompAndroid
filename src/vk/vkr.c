@@ -16,6 +16,7 @@
 #endif
 
 #include "vkr_thread.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,14 @@
 #include "crt_frag_spv.h"
 #include "scene_frag_spv.h"
 #include "scene_frag_ms_spv.h"
+#include "present_vert_spv.h"
+#include "present_frag_spv.h"
+#include "overlay_vert_spv.h"
+#include "overlay_frag_spv.h"
+#ifdef __ANDROID__
+#include <android/native_window.h>
+#include <vulkan/vulkan_android.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #include <vulkan/vulkan_win32.h>
@@ -188,6 +197,63 @@ typedef struct VkrProfDraw {
 #define VKR_PROF_MAX 8192
 
 #define VKR_SHARED 20            /* at most: 4, or 20 for frames above 60 (RECOMP_FPS) */
+
+/* Swapchain present (Android): the finished frame is blitted into a window
+ * swapchain image (gamma LUT in the fragment shader) with the 2D overlays
+ * (touch pad triangles, port screens) drawn over it, and vkQueuePresentKHR
+ * shows it. The full-frame CPU readback, its gamma pass and the SDL texture
+ * upload then do not happen. */
+#define VKR_PRES_MAXIMG 8
+typedef struct VkrPres {
+    int ok;                         /* surface + swapchain live */
+    int inited;                     /* shaders/layouts/samplers made */
+    int want_ok;                    /* the instance has the surface extensions */
+    VkSurfaceKHR surf;
+    void *window;                   /* ANativeWindow* the swapchain draws to */
+    uint32_t win_w, win_h;          /* the window size it was built for */
+    VkSwapchainKHR sc;
+    VkFormat fmt;
+    VkExtent2D ext;
+    uint32_t nimg;
+    VkImage img[VKR_PRES_MAXIMG];
+    VkImageView view[VKR_PRES_MAXIMG];
+    VkFramebuffer fb[VKR_PRES_MAXIMG];
+    VkRenderPass rp;
+    VkSemaphore acq[VKR_FRAMES], done[VKR_FRAMES];
+    int cur_img;                    /* the image acquired for the frame being recorded; -1 none */
+    int acq_wait;                   /* acq[slot] was signalled: the submit waits it */
+    VkDescriptorSetLayout blit_dsl, ovl_dsl;
+    VkPipelineLayout blit_pl, ovl_pl;
+    VkPipeline pipe_blit, pipe_ovl;
+    VkShaderModule vs_blit, fs_blit, vs_ovl, fs_ovl;
+    VkSampler samp_lin, samp_near;
+    VkImage lut; VkDeviceMemory lut_mem; VkImageView lut_view;
+    VkImage otex; VkDeviceMemory otex_mem; VkImageView otex_view; uint32_t otex_w, otex_h;
+    VkImage ui; VkDeviceMemory ui_mem; VkImageView ui_view; uint32_t ui_w, ui_h;
+    int stale;                      /* swapchain out of date: rebuild at the next flip */
+    int lut_ok;                     /* a ramp has been uploaded */
+    int otex_first, ui_first;       /* the image was just made: its first upload starts UNDEFINED */
+    VkDescriptorPool dpool;         /* the non-push-descriptor path */
+    VkDescriptorSet blit_set[VKR_FRAMES], disc_set[VKR_FRAMES], ui_set[VKR_FRAMES];
+    /* cross-thread: the window thread posts overlays and the gamma ramp; the
+     * next flip takes them */
+    pthread_mutex_t lock;
+    VkrOvlVert *pv_tex; int pv_ntex;
+    VkrOvlVert *pv_sol; int pv_nsol;
+    uint32_t *pv_ui; uint32_t pv_uw, pv_uh; int pv_ui_on;
+    uint32_t *pv_otex; uint32_t pv_ow, pv_oh; int pv_otex_new;
+    uint32_t pv_lut[256]; int pv_lut_new;
+    /* The render thread's snapshot of the last posted overlays: drawn on every
+     * frame (the window thread only posts changes, the compositor shows every
+     * swapchain image). */
+    VkrOvlVert *tk_tex; int tk_ntex;
+    VkrOvlVert *tk_sol; int tk_nsol;
+    uint32_t *tk_ui; uint32_t tk_uw, tk_uh;
+    uint32_t *tk_otex; uint32_t tk_ow, tk_oh;
+    uint32_t tk_lut[256]; int tk_lut_new, tk_otex_new, tk_ui_new;
+    unsigned long pv_gen, tk_gen;
+} VkrPres;
+
 struct VkrContext {
     /* Frames shared with the window's D3D11 presenter (Windows, see
      * gpu_present.c): the finished frame is copied into one of these on the
@@ -221,6 +287,7 @@ struct VkrContext {
     VkDevice dev;
     VkQueue queue;
     uint32_t qfam;
+    VkrPres *pres;                  /* swapchain present (Android), NULL until attached */
     VkCommandPool pool;
     VkrFrame fr[VKR_FRAMES];
     int cur;                        /* the frame being recorded */
@@ -383,6 +450,14 @@ struct VkrContext {
     VkImageView depth_sview;        /* depth only, for sampling (the scene pass) */
     int recording, in_pass;
     int color_valid;
+    /* A flip has ended the previous frame and nothing has touched the main
+     * target since: a full-target colour clear may begin its pass with a
+     * clear instead of loading the last frame's colour and depth. */
+    int frame_fresh;
+    /* RECOMP_VKR_PASSLOG=1: render passes and offscreen target switches per frame */
+    unsigned pass_n, pass_sw, plog_frames, plog_passes, plog_sw;
+    struct { uint32_t w, h; unsigned n; } plog_sws[6];
+    double plog_t0;
 
     /* per-frame upload buffer (alias of fr[cur]) */
     VkBuffer buf;
@@ -2093,7 +2168,23 @@ VkrContext *vkr_create(void)
     app.apiVersion = VK_API_VERSION_1_4;
 #endif
     ii.pApplicationInfo = &app;
+#ifdef __ANDROID__
+    {
+        /* The window present (swapchain) needs these two; a loader without
+         * them still runs offscreen. */
+        static const char *surf_ext[] = {"VK_KHR_surface", "VK_KHR_android_surface"};
+        ii.enabledExtensionCount = 2;
+        ii.ppEnabledExtensionNames = surf_ext;
+        if (vkCreateInstance(&ii, NULL, &c->inst) != VK_SUCCESS) {
+            fprintf(stderr, "[VKR] instance: surface extensions unavailable, no window present\n");
+            ii.enabledExtensionCount = 0;
+            ii.ppEnabledExtensionNames = NULL;
+            if (vkCreateInstance(&ii, NULL, &c->inst) != VK_SUCCESS) goto fail;
+        }
+    }
+#else
     if (vkCreateInstance(&ii, NULL, &c->inst) != VK_SUCCESS) goto fail;
+#endif
     if (vkEnumeratePhysicalDevices(c->inst, &n, devs) < 0 || !n) goto fail;
     /* Prefer a real GPU over llvmpipe. */
     c->phys = devs[0];
@@ -2360,6 +2451,14 @@ VkrContext *vkr_create(void)
         }
         if (c->eds_ext)
             exts[n_ext++] = "VK_EXT_extended_dynamic_state";
+#ifdef __ANDROID__
+        /* The window swapchain (src/vk/vkr_present_inc.h). */
+        for (k = 0; k < ne; k++)
+            if (!strcmp(ep[k].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+                exts[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+                break;
+            }
+#endif
         for (k = 0; k < ne; k++)
             if (!strcmp(ep[k].extensionName, "VK_KHR_portability_subset")) {
                 exts[n_ext++] = "VK_KHR_portability_subset";
@@ -2495,11 +2594,12 @@ VkrContext *vkr_create(void)
             fprintf(stderr, "[VKR] no depth-stencil format: stencil ignored\n");
     }
     {
-        /* RECOMP_MSAA=0/2/4/8 (default 4): multisampled edges, at most what
-         * the GPU offers for colour, depth and stencil together. */
+        /* RECOMP_MSAA=0/2/4/8 (default off, as the launcher writes it):
+        * multisampled edges, at most what the GPU offers for colour, depth
+        * and stencil together. */
         VkPhysicalDeviceProperties pp;
         const char *e = getenv("RECOMP_MSAA");
-        int want = e && *e ? atoi(e) : 4;
+        int want = e && *e ? atoi(e) : 0;
         VkSampleCountFlags ok;
         vkGetPhysicalDeviceProperties(c->phys, &pp);
         ok = pp.limits.framebufferColorSampleCounts & pp.limits.framebufferDepthSampleCounts
@@ -2826,7 +2926,8 @@ int vkr_set_target(VkrContext *c, uint32_t w, uint32_t h, float zmax)
     c->sc.offset.x = c->sc.offset.y = 0; c->sc.extent.width = c->sw; c->sc.extent.height = c->sh;
     c->gsc[0] = c->gsc[1] = 0; c->gsc[2] = w; c->gsc[3] = h;
     if (!make_image_ms(c, VK_FORMAT_B8G8R8A8_UNORM,
-                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                       | VK_IMAGE_USAGE_SAMPLED_BIT,
                        VK_IMAGE_ASPECT_COLOR_BIT, &c->color, &c->color_mem, &c->color_view,
                        c->sw, c->sh, 1, c->samples))
         return 0;
@@ -2846,7 +2947,8 @@ int vkr_set_target(VkrContext *c, uint32_t w, uint32_t h, float zmax)
     }
     if (c->samples != VK_SAMPLE_COUNT_1_BIT
         && !make_image(c, VK_FORMAT_B8G8R8A8_UNORM,
-                       VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                       VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                       | VK_IMAGE_USAGE_SAMPLED_BIT,
                        VK_IMAGE_ASPECT_COLOR_BIT, &c->resolved, &c->resolved_mem,
                        &c->resolved_view, c->sw, c->sh))
         return 0;
@@ -2870,7 +2972,8 @@ int vkr_set_target(VkrContext *c, uint32_t w, uint32_t h, float zmax)
                            | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
                            &c->crt_in, &c->crt_in_mem, &c->crt_in_view, c->sw, c->sh, c->crt_levels)
             || !make_image(c, VK_FORMAT_B8G8R8A8_UNORM,
-                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                           | VK_IMAGE_USAGE_SAMPLED_BIT,
                            VK_IMAGE_ASPECT_COLOR_BIT, &c->crt_out, &c->crt_out_mem,
                            &c->crt_out_view, c->sw, c->sh))
             return 0;
@@ -3248,6 +3351,7 @@ static void begin_pass(VkrContext *c)
     VkViewport vp = {0, 0, (float)c->sw, (float)c->sh, 0.0f, 1.0f};
     if (c->in_pass) return;
     c->fr[c->cur].npass++;
+    c->pass_n++;
     if (!pass_begin(c, c->color_view, c->depth_view, 0, c->color_valid,
                     c->samples, c->depth_fmt))
         return;
@@ -3303,6 +3407,14 @@ void vkr_clear(VkrContext *c, const float rgba[4], int clear_depth, float depth)
     VkClearAttachment ca[2];
     VkClearRect cr = {c->sc, 0, 1};
     uint32_t n = 1;
+    if (c->frame_fresh && !c->in_pass && c->cur_off < 0 && c->color_valid
+            && c->gsc[0] == 0 && c->gsc[1] == 0 && c->gsc[2] >= c->w && c->gsc[3] >= c->h) {
+        /* The frame's first op is a full-target colour clear: begin its pass
+         * with a clear (begin_pass load=0) instead of loading the last frame's
+         * colour and depth only to overwrite them. */
+        c->color_valid = 0;
+    }
+    c->frame_fresh = 0;
     if (!begin_cmd(c)) return;
     begin_pass(c);
     if (!c->in_pass) return;
@@ -3383,6 +3495,16 @@ int vkr_offscreen_use(VkrContext *c, uint32_t key, uint32_t w, uint32_t h, float
             o = &c->off[i];
     if (c->cur_off >= 0 && o == &c->off[c->cur_off])
         return 1;
+    c->pass_sw++;
+    {
+        /* RECOMP_VKR_PASSLOG: which offscreen targets the switches went to */
+        int k;
+        for (k = 0; k < 6; k++) {
+            if (c->plog_sws[k].n && c->plog_sws[k].w == w && c->plog_sws[k].h == h) break;
+            if (!c->plog_sws[k].n) { c->plog_sws[k].w = w; c->plog_sws[k].h = h; break; }
+        }
+        if (k < 6 && c->plog_sws[k].w == w && c->plog_sws[k].h == h) c->plog_sws[k].n++;
+    }
     vkr_offscreen_done(c);
     if (!o) {
         if (c->noff == 8)
@@ -3802,6 +3924,7 @@ int vkr_draw(VkrContext *c, const VkrVertex *v, uint32_t nverts,
         if (!c->white) return 0;
     }
     buf_room(c, (size_t)nverts * sizeof *v + (size_t)nidx * 4 + sizeof st->u + 512);
+    c->frame_fresh = 0;
     if (!begin_cmd(c)) return 0;
     begin_pass(c);
     if (!c->in_pass) return 0;
@@ -3915,6 +4038,7 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
         buf_room(c, (size_t)in_bytes * (blend ? 2 : 1) + (size_t)nidx * 4 + prog_bytes
                     + sizeof c->vsh_consts * (blend ? 2 : 1) + sizeof st->u + 544);
     }
+    c->frame_fresh = 0;
     if (!begin_cmd(c)) return 0;
     begin_pass(c);
     if (!c->in_pass) return 0;
@@ -4598,15 +4722,20 @@ static int shared_copy_to(VkrContext *c, VkImage src)
     return t;
 }
 
+#include "vkr_present_inc.h"
+
 int vkr_flip_submit(VkrContext *c)
 {
     VkBufferImageCopy cp = {0};
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     int slot = c->cur;
     VkImage frame;                       /* the finished, single-sample image */
+    int pres_on;
+    c->frame_fresh = 0;
     vkr_offscreen_done(c);               /* the frame is the main target's */
     if (!begin_cmd(c)) return -1;
     frame = c->resolved ? c->resolved : c->color;
+    pres_on = c->pres && c->pres->ok && !c->sh_off && !c->hf_extra;
     if (c->squeeze_all > 0.5f) {
         /* Pillarboxed frame: the bars are black (nothing draws there).
          * The right bar also takes the menus' overscan strip: SSX 3's menu
@@ -4686,7 +4815,7 @@ int vkr_flip_submit(VkrContext *c)
             out = c->crt_out;
         }
         int sh_ok = shared_copy(c, slot, out);
-        if ((!sh_ok && !c->hf_extra) || c->want_full) {
+        if (((!sh_ok && !pres_on) && !c->hf_extra) || c->want_full) {
             c->fr[slot].rbh_w = c->sw; c->fr[slot].rbh_h = c->sh;
             vkCmdCopyImageToBuffer(c->cmd, out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    c->fr[slot].rbh, 1, &cp);
@@ -4710,6 +4839,12 @@ int vkr_flip_submit(VkrContext *c)
         vkCmdCopyImageToBuffer(c->cmd, c->down, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                c->fr[slot].rb, 1, &cp);
         }
+    }
+    if (pres_on) {
+        VkImage pimg = c->crt_in ? c->crt_out : frame;
+        VkImageView pview = c->crt_in ? c->crt_out_view
+                          : c->resolved ? c->resolved_view : c->color_view;
+        pres_record(c, slot, pimg, pview);
     }
     barrier(c, c->color, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -4744,6 +4879,14 @@ int vkr_flip_submit(VkrContext *c)
 #endif
     c->fr[slot].submit_ms = vkr_now_ms();
     {
+        VkPipelineStageFlags pst = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        if (pres_on && c->pres->cur_img >= 0 && c->pres->acq_wait) {
+            si.waitSemaphoreCount = 1; si.pWaitSemaphores = &c->pres->acq[slot];
+            si.pWaitDstStageMask = &pst;
+            si.signalSemaphoreCount = 1; si.pSignalSemaphores = &c->pres->done[slot];
+        }
+    }
+    {
         VkResult r = vkQueueSubmit(c->queue, 1, &si, c->fence);
         /* VK_TIMEOUT: the shared texture's keyed mutex was not released in
          * 100 ms. Once now and then at start-up (that frame is dropped);
@@ -4757,6 +4900,30 @@ int vkr_flip_submit(VkrContext *c)
         if (r == VK_SUCCESS)
             c->sh_timeouts = 0;
         CK_FRAME(r, return -1);
+    }
+    if (pres_on && c->pres->cur_img >= 0) {
+        VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        VkResult pr;
+        pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &c->pres->done[slot];
+        pi.swapchainCount = 1; pi.pSwapchains = &c->pres->sc;
+        pi.pImageIndices = (uint32_t *)&c->pres->cur_img;
+        pr = vkQueuePresentKHR(c->queue, &pi);
+        if (pr == VK_ERROR_OUT_OF_DATE_KHR)
+            c->pres->stale = 1;
+        else if (pr == VK_SUBOPTIMAL_KHR) {
+            /* The surface's transform differs from the swapchain's (we asked
+             * for IDENTITY on a ROTATE_90 surface): the picture is right, the
+             * compositor does the rotation. Not a reason to rebuild. */
+            static int sub_n;
+            if (sub_n++ == 0)
+                fprintf(stderr, "[VKR] present: suboptimal present (surface transform), kept\n");
+        } else if (pr != VK_SUCCESS)
+            CK_FRAME(pr, (void)0);
+        c->pres->cur_img = -1;
+        c->pres->acq_wait = 0;
+    } else if (c->pres && c->pres->cur_img >= 0) {
+        c->pres->cur_img = -1;
+        c->pres->acq_wait = 0;
     }
     pthread_mutex_lock(&c->lock);
     c->fr[slot].busy = 1;
@@ -4773,6 +4940,35 @@ int vkr_flip_submit(VkrContext *c)
         c->purge_req = 0;
         vkDeviceWaitIdle(c->dev);
         tex_free_all(c);
+    }
+    c->frame_fresh = 1;
+    {
+        /* RECOMP_VKR_PASSLOG=1: how many render passes and offscreen target
+         * switches a frame costs (a tile-based GPU pays for each one). */
+        static int pl = -1;
+        if (pl < 0)
+            pl = getenv("RECOMP_VKR_PASSLOG") != NULL;
+        if (pl) {
+            double now = vkr_now_ms();
+            if (!c->plog_t0) c->plog_t0 = now;
+            c->plog_frames++; c->plog_passes += c->pass_n; c->plog_sw += c->pass_sw;
+            if (now - c->plog_t0 >= 1000.0) {
+                char brk[160];
+                int k, bl = 0;
+                brk[0] = 0;
+                for (k = 0; k < 6 && c->plog_sws[k].n; k++)
+                    bl += snprintf(brk + bl, sizeof brk - (size_t)bl, "%s%ux%u x%d",
+                                   k ? ", " : "", c->plog_sws[k].w, c->plog_sws[k].h, c->plog_sws[k].n);
+                fprintf(stderr, "[VKR] passes/frame %.1f, offscreen switches/frame %.1f (%u frames)%s%s\n",
+                        (double)c->plog_passes / c->plog_frames,
+                        (double)c->plog_sw / c->plog_frames, c->plog_frames,
+                        bl ? "; targets: " : "", brk);
+                memset(c->plog_sws, 0, sizeof c->plog_sws);
+                c->plog_frames = c->plog_passes = c->plog_sw = 0;
+                c->plog_t0 = now;
+            }
+        }
+        c->pass_n = c->pass_sw = 0;
     }
     return slot;
 }

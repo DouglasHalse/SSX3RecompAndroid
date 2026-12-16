@@ -146,6 +146,35 @@ int  vkr_live_crt(VkrContext *c, int on);
 uint32_t vkr_width(const VkrContext *c);
 uint32_t vkr_height(const VkrContext *c);
 
+/* ---- window present (Vulkan swapchain, Android) ------------------------- */
+/* One 2D overlay vertex: swapchain pixels (top-left origin), uv, straight
+ * alpha colour. */
+typedef struct { float x, y, u, v, r, g, b, a; } VkrOvlVert;
+
+/* Present frames straight to a window (ANativeWindow*): makes the surface and
+ * the swapchain now and returns 1 when frames will be shown there. The
+ * renderer then skips the full-frame readback (the guest-size copy stays).
+ * vkr_present_window updates/detaches it from the render thread (resume,
+ * rotation, background). */
+int  vkr_present_attach(VkrContext *c, void *window, uint32_t w, uint32_t h);
+void vkr_present_window(VkrContext *c, void *window, uint32_t w, uint32_t h);
+void vkr_present_reset(VkrContext *c);
+int  vkr_present_active(VkrContext *c);
+/* The frame's pixel size (the scaled target), for overlays drawn in frame pixels. */
+void vkr_present_target_size(VkrContext *c, uint32_t *w, uint32_t *h);
+/* The title's gamma ramp as 256 B8G8R8A8 texels (xbox_FramebufferGammaTexels). */
+void vkr_present_gamma(VkrContext *c, const uint32_t *texels256);
+/* Overlays for the next presented frame: textured triangles (uv over the
+ * overlay texture), solid triangles, and the port's CPU-drawn UI image
+ * (0xAARRGGBB straight alpha, frame pixels), or NULL when there is none.
+ * Any thread; consumed at the next flip. */
+void vkr_present_overlays(VkrContext *c, const VkrOvlVert *tex, int ntex,
+                          const VkrOvlVert *sol, int nsol,
+                          const uint32_t *rgba, int w, int h);
+/* The texture the textured overlay triangles sample (the touch pad's disc):
+ * RGBA8 byte order, straight alpha. */
+void vkr_present_overlay_tex(VkrContext *c, const uint32_t *rgba, int w, int h);
+
 /* Submit, wait, and copy the colour target to out (w*h*4 bytes, B8G8R8A8,
  * i.e. the Xbox's little-endian A8R8G8B8). */
 int vkr_read_back(VkrContext *c, uint8_t *out);

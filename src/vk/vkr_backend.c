@@ -90,6 +90,87 @@ extern float ssx3_Aspect(void);
 extern void ssx3_SetAspect(float a);
 extern int xbox_FramebufferClientSize(int *w, int *h);
 
+#if defined(__ANDROID__)
+/* Swapchain present (src/vk/vkr_present_inc.h), wired to the toolkit presenter
+ * through video/vk_present.h. */
+static VkrContext *s_vk;          /* defined below (tentative) */
+#include "video/vk_present.h"
+extern void *xbox_FramebufferWindowWait(int *w, int *h, int timeout_ms);
+extern void xbox_FramebufferPresentMode(int vk);
+extern void *xbox_FramebufferNativeWindow(int *w, int *h);
+extern unsigned xbox_FramebufferGammaSerial(void);
+extern unsigned xbox_FramebufferGammaTexels(uint32_t *out256);
+
+static int vk_present_attach_cb(void *win, int w, int h)
+{
+    return s_vk && vkr_present_attach(s_vk, win, (uint32_t)w, (uint32_t)h);
+}
+
+static void vk_present_window_cb(void *win, int w, int h)
+{
+    /* Called on the SDL thread: only noted; be_flip polls the same values on
+     * the render thread and calls vkr_present_window there (it must not race
+     * the renderer's command buffers). */
+    (void)win; (void)w; (void)h;
+}
+
+static void vk_present_frame_size_cb(int *w, int *h)
+{
+    uint32_t sw = 0, sh = 0;
+    if (!s_vk) { *w = *h = 0; return; }
+    vkr_present_target_size(s_vk, &sw, &sh);
+    *w = (int)sw; *h = (int)sh;
+}
+
+static void vk_present_overlay_tex_cb(const uint32_t *rgba, int w, int h)
+{
+    if (s_vk)
+        vkr_present_overlay_tex(s_vk, rgba, w, h);
+}
+
+static void vk_present_overlays_cb(const XbVkOvlVert *tex, int ntex, const XbVkOvlVert *sol,
+                                   int nsol, const uint32_t *ui, int uw, int uh)
+{
+    if (s_vk)
+        vkr_present_overlays(s_vk, (const VkrOvlVert *)tex, ntex, (const VkrOvlVert *)sol, nsol,
+                             ui, uw, uh);
+}
+
+static unsigned vk_present_frames_cb(void)
+{
+    return (unsigned)ssx3_FramesPresented;
+}
+
+static const XbVkPresent s_vk_present = {
+    vk_present_attach_cb, vk_present_window_cb, vk_present_frame_size_cb,
+    vk_present_overlay_tex_cb, vk_present_overlays_cb, vk_present_frames_cb,
+};
+const XbVkPresent *xbox_vk_present = &s_vk_present;
+
+/* The boot handshake: wait for the SDL window, try the swapchain on it, tell
+ * the presenter which path it takes (1 = Vulkan present, no SDL_Renderer). */
+static void vk_present_boot(void)
+{
+    int ww = 0, hh = 0;
+    void *win;
+    int ok = 0;
+    const char *off = getenv("RECOMP_VK_PRESENT");
+
+    if (off && !strcmp(off, "0")) {
+        /* RECOMP_VK_PRESENT=0: the old readback -> SDL_Renderer present (A/B). */
+        xbox_FramebufferPresentMode(0);
+        fprintf(stderr, "[VKR] present: off (RECOMP_VK_PRESENT=0), SDL renderer path\n");
+        return;
+    }
+    win = xbox_FramebufferWindowWait(&ww, &hh, 20000);
+    if (win && s_vk && vkr_present_attach(s_vk, win, (uint32_t)ww, (uint32_t)hh))
+        ok = 1;
+    xbox_FramebufferPresentMode(ok);
+    fprintf(stderr, "[VKR] present: %s\n", ok ? "window swapchain on (no SDL_Renderer)"
+                                               : "window swapchain unavailable, SDL renderer path");
+}
+#endif
+
 _Static_assert(sizeof(VkrVertex) == sizeof(Nv2aVshOutput),
                "VkrVertex must mirror Nv2aVshOutput");
 
@@ -585,6 +666,11 @@ static void *flip_thread(void *unused)
                 ssx3_FramesPresented++;
                 vkr_frame_published();
                 record_frame(full, fw, fh);
+            } else if (vkr_present_active(s_vk)) {
+                /* The frame went to the window swapchain in vkr_flip_submit:
+                 * the GPU finished it (the fence above), so it is on screen. */
+                ssx3_FramesPresented++;
+                vkr_frame_published();
             }
             if (full && j.shot)
                 mbtest_write(&j, full, fw, fh);
@@ -3070,6 +3156,25 @@ static void be_flip(const Nv2aTarget *t)
 {
     FlipJob j;
     double tf;
+#if defined(__ANDROID__)
+    /* The window the presenter currently owns (resume, rotation, background)
+     * and the title's gamma ramp, for the swapchain present. */
+    {
+        int pw = 0, ph = 0;
+        void *win = xbox_FramebufferNativeWindow(&pw, &ph);
+        vkr_present_window(s_vk, win, (uint32_t)pw, (uint32_t)ph);
+        if (vkr_present_active(s_vk)) {
+            static unsigned last_gs = 0xFFFFFFFFu;
+            unsigned gs = xbox_FramebufferGammaSerial();
+            if (gs != last_gs) {
+                uint32_t lut[256];
+                xbox_FramebufferGammaTexels(lut);
+                vkr_present_gamma(s_vk, lut);
+                last_gs = gs;
+            }
+        }
+    }
+#endif
     if (s_hud_trace < 0)
         s_hud_trace = getenv("RECOMP_HUD_TRACE") ? atoi(getenv("RECOMP_HUD_TRACE")) : 0;
     hud_build_groups();                 /* this frame's elements, for the next */
@@ -3369,5 +3474,8 @@ int vkr_backend_install(void)
     pthread_detach(th);
     nv2a_exec_set_backend(&s_backend);
     fprintf(stderr, "[VKR] backend installed\n");
+#if defined(__ANDROID__)
+    vk_present_boot();
+#endif
     return 1;
 }
