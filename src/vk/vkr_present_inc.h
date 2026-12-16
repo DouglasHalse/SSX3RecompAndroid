@@ -279,6 +279,7 @@ static int pres_make_sc(VkrContext *c, VkrPres *p, void *window, uint32_t w, uin
         return 0;
     }
     p->window = window;
+    p->win_w = w; p->win_h = h;
     p->ok = 1; p->stale = 0; p->cur_img = -1;
     fprintf(stderr, "[VKR] present: swapchain %ux%u, %u images, format %u\n",
             p->ext.width, p->ext.height, p->nimg, (unsigned)p->fmt);
@@ -309,7 +310,7 @@ int vkr_present_attach(VkrContext *c, void *window, uint32_t w, uint32_t h)
     VkrPres *p = pres_of(c);
     if (!p || !window)
         return 0;
-    if (p->ok && p->window == window)
+    if (p->ok && p->window == window && p->win_w == w && p->win_h == h)
         return 1;
     if (p->ok) {
         vkDeviceWaitIdle(c->dev);
@@ -334,7 +335,7 @@ void vkr_present_window(VkrContext *c, void *window, uint32_t w, uint32_t h)
         }
         return;
     }
-    if (p->ok && !p->stale && p->window == window && p->ext.width == w && p->ext.height == h)
+    if (p->ok && !p->stale && p->window == window && p->win_w == w && p->win_h == h)
         return;
     vkDeviceWaitIdle(c->dev);
     pres_destroy_sc(c, p);

@@ -209,6 +209,7 @@ typedef struct VkrPres {
     int want_ok;                    /* the instance has the surface extensions */
     VkSurfaceKHR surf;
     void *window;                   /* ANativeWindow* the swapchain draws to */
+    uint32_t win_w, win_h;          /* the window size it was built for */
     VkSwapchainKHR sc;
     VkFormat fmt;
     VkExtent2D ext;

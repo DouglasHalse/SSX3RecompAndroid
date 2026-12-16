@@ -1820,13 +1820,26 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
          * which is also the fallback when no Vulkan device can be opened. */
         const char *gpu = getenv("RECOMP_GPU");
         int want = !(gpu && (!strcmp(gpu, "sw") || !strcmp(gpu, "0")));
+        int vk_ok = 0;
         extern int ssx3_lensfx_nowait;
         if (want) {
-            if (vkr_backend_install())
+            if (vkr_backend_install()) {
                 ssx3_lensfx_nowait = 1;
-            else
+                vk_ok = 1;
+            } else
                 fprintf(stderr, "[VKR] unavailable, software rasteriser stays\n");
         }
+#ifdef __ANDROID__
+        /* The presenter loop waits at boot for this: without the Vulkan
+         * present it makes its SDL_Renderer (vkr_backend_install already
+         * answered for the path that installs). */
+        if (!vk_ok) {
+            extern void xbox_FramebufferPresentMode(int vk);
+            xbox_FramebufferPresentMode(0);
+        }
+#else
+        (void)vk_ok;
+#endif
     }
 #endif
 
