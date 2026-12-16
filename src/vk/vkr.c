@@ -242,6 +242,15 @@ typedef struct VkrPres {
     uint32_t *pv_ui; uint32_t pv_uw, pv_uh; int pv_ui_on;
     uint32_t *pv_otex; uint32_t pv_ow, pv_oh; int pv_otex_new;
     uint32_t pv_lut[256]; int pv_lut_new;
+    /* The render thread's snapshot of the last posted overlays: drawn on every
+     * frame (the window thread only posts changes, the compositor shows every
+     * swapchain image). */
+    VkrOvlVert *tk_tex; int tk_ntex;
+    VkrOvlVert *tk_sol; int tk_nsol;
+    uint32_t *tk_ui; uint32_t tk_uw, tk_uh;
+    uint32_t *tk_otex; uint32_t tk_ow, tk_oh;
+    uint32_t tk_lut[256]; int tk_lut_new, tk_otex_new, tk_ui_new;
+    unsigned long pv_gen, tk_gen;
 } VkrPres;
 
 struct VkrContext {
@@ -2165,6 +2174,7 @@ VkrContext *vkr_create(void)
         ii.enabledExtensionCount = 2;
         ii.ppEnabledExtensionNames = surf_ext;
         if (vkCreateInstance(&ii, NULL, &c->inst) != VK_SUCCESS) {
+            fprintf(stderr, "[VKR] instance: surface extensions unavailable, no window present\n");
             ii.enabledExtensionCount = 0;
             ii.ppEnabledExtensionNames = NULL;
             if (vkCreateInstance(&ii, NULL, &c->inst) != VK_SUCCESS) goto fail;
@@ -2439,6 +2449,14 @@ VkrContext *vkr_create(void)
         }
         if (c->eds_ext)
             exts[n_ext++] = "VK_EXT_extended_dynamic_state";
+#ifdef __ANDROID__
+        /* The window swapchain (src/vk/vkr_present_inc.h). */
+        for (k = 0; k < ne; k++)
+            if (!strcmp(ep[k].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+                exts[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+                break;
+            }
+#endif
         for (k = 0; k < ne; k++)
             if (!strcmp(ep[k].extensionName, "VK_KHR_portability_subset")) {
                 exts[n_ext++] = "VK_KHR_portability_subset";
@@ -4879,9 +4897,16 @@ int vkr_flip_submit(VkrContext *c)
         pi.swapchainCount = 1; pi.pSwapchains = &c->pres->sc;
         pi.pImageIndices = (uint32_t *)&c->pres->cur_img;
         pr = vkQueuePresentKHR(c->queue, &pi);
-        if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR)
+        if (pr == VK_ERROR_OUT_OF_DATE_KHR)
             c->pres->stale = 1;
-        else if (pr != VK_SUCCESS)
+        else if (pr == VK_SUBOPTIMAL_KHR) {
+            /* The surface's transform differs from the swapchain's (we asked
+             * for IDENTITY on a ROTATE_90 surface): the picture is right, the
+             * compositor does the rotation. Not a reason to rebuild. */
+            static int sub_n;
+            if (sub_n++ == 0)
+                fprintf(stderr, "[VKR] present: suboptimal present (surface transform), kept\n");
+        } else if (pr != VK_SUCCESS)
             CK_FRAME(pr, (void)0);
         c->pres->cur_img = -1;
         c->pres->acq_wait = 0;

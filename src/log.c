@@ -217,6 +217,7 @@ static const struct { const char *tag; int level; } k_tags[] = {
     {"[CRASH]", LOG_CRITICAL}, {"[EXIT]", LOG_INFO}, {"[FBWIN] window closed", LOG_INFO},
     {"[FBWIN] fullscreen", LOG_INFO}, {"[FBWIN] focus", LOG_INFO},
     {"[FBWIN] present", LOG_INFO}, {"[FBWIN] framebuffer window open", LOG_INFO},
+    {"[FBWIN] overlays", LOG_INFO},
     {"[VKR] present", LOG_INFO}, {"[VKR] passes/frame", LOG_INFO},
     {"[VKR] preload", LOG_INFO}, {"[VKR] pipeline key list", LOG_INFO},
     {"[VKR] internal resolution", LOG_INFO},

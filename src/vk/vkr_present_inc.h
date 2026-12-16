@@ -49,8 +49,11 @@ static int pres_init_once(VkrContext *c, VkrPres *p)
     p->fs_blit = shader(c, present_frag_spv, present_frag_spv_len);
     p->vs_ovl = shader(c, overlay_vert_spv, overlay_vert_spv_len);
     p->fs_ovl = shader(c, overlay_frag_spv, overlay_frag_spv_len);
-    if (!p->vs_blit || !p->fs_blit || !p->vs_ovl || !p->fs_ovl)
+    if (!p->vs_blit || !p->fs_blit || !p->vs_ovl || !p->fs_ovl) {
+        fprintf(stderr, "[VKR] present: shaders failed (blit %p/%p, overlay %p/%p)\n",
+                (void *)p->vs_blit, (void *)p->fs_blit, (void *)p->vs_ovl, (void *)p->fs_ovl);
         return 0;
+    }
     di.flags = c->push_desc ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT : 0;
     memset(bb, 0, sizeof bb);
     bb[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -72,8 +75,10 @@ static int pres_init_once(VkrContext *c, VkrPres *p)
     CK(vkCreateSampler(c->dev, &si, NULL, &p->samp_near));
     if (!make_image(c, VK_FORMAT_B8G8R8A8_UNORM,
                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                    VK_IMAGE_ASPECT_COLOR_BIT, &p->lut, &p->lut_mem, &p->lut_view, 256, 1))
+                    VK_IMAGE_ASPECT_COLOR_BIT, &p->lut, &p->lut_mem, &p->lut_view, 256, 1)) {
+        fprintf(stderr, "[VKR] present: gamma LUT image failed\n");
         return 0;
+    }
     if (!c->push_desc) {
         VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
         VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -194,11 +199,19 @@ static int pres_make_sc(VkrContext *c, VkrPres *p, void *window, uint32_t w, uin
     uint32_t nf = 32, i, n;
     int have_fmt = 0;
 
-    if (!mk)
+    if (!mk) {
+        fprintf(stderr, "[VKR] present: vkCreateAndroidSurfaceKHR is not available on this loader\n");
         return 0;
+    }
     si.window = (ANativeWindow *)window;
-    if (vkCreateAndroidSurfaceKHR(c->inst, &si, NULL, &p->surf) != VK_SUCCESS)
-        return 0;
+    {
+        VkResult sr = vkCreateAndroidSurfaceKHR(c->inst, &si, NULL, &p->surf);
+        if (sr != VK_SUCCESS) {
+            fprintf(stderr, "[VKR] present: vkCreateAndroidSurfaceKHR failed (%d)\n", (int)sr);
+            p->surf = VK_NULL_HANDLE;
+            return 0;
+        }
+    }
     if (vkGetPhysicalDeviceSurfaceSupportKHR(c->phys, c->qfam, p->surf, &sup) != VK_SUCCESS || !sup) {
         fprintf(stderr, "[VKR] present: the graphics queue cannot present to the window\n");
         pres_destroy_sc(c, p);
@@ -209,6 +222,10 @@ static int pres_make_sc(VkrContext *c, VkrPres *p, void *window, uint32_t w, uin
         return 0;
     }
     p->ext = caps.currentExtent;
+    fprintf(stderr, "[VKR] present: caps extent %ux%u (want %ux%u) transform %u supported %u imageCount %u-%u\n",
+            caps.currentExtent.width, caps.currentExtent.height, w, h,
+            (unsigned)caps.currentTransform, (unsigned)caps.supportedTransforms,
+            caps.minImageCount, caps.maxImageCount);
     if (p->ext.width == 0xFFFFFFFFu || p->ext.width == 0 || p->ext.height == 0) {
         p->ext.width = w; p->ext.height = h;
         if (p->ext.width < caps.minImageExtent.width) p->ext.width = caps.minImageExtent.width;
@@ -237,7 +254,18 @@ static int pres_make_sc(VkrContext *c, VkrPres *p, void *window, uint32_t w, uin
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform = caps.currentTransform;
+    /* currentTransform describes the surface's rotation against the device's
+     * natural orientation (on this phone ROTATE_90 even though the Activity is
+     * landscape: the compositor then rotates the image and scales the rotated
+     * 1080x2340 buffer onto the 2340x1080 display). Asking for IDENTITY when
+     * the surface allows it gives images in display orientation directly. */
+    if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
+        ci.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    } else {
+        ci.preTransform = caps.currentTransform;
+        fprintf(stderr, "[VKR] present: no identity pre-transform (supported %u), content will be rotated\n",
+                (unsigned)caps.supportedTransforms);
+    }
     ci.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
                         ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
@@ -249,6 +277,7 @@ static int pres_make_sc(VkrContext *c, VkrPres *p, void *window, uint32_t w, uin
     }
     n = VKR_PRES_MAXIMG;
     if (vkGetSwapchainImagesKHR(c->dev, p->sc, &n, p->img) != VK_SUCCESS || !n) {
+        fprintf(stderr, "[VKR] present: vkGetSwapchainImagesKHR failed\n");
         pres_destroy_sc(c, p);
         return 0;
     }
@@ -259,6 +288,7 @@ static int pres_make_sc(VkrContext *c, VkrPres *p, void *window, uint32_t w, uin
         vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
         if (vkCreateImageView(c->dev, &vi, NULL, &p->view[i]) != VK_SUCCESS) {
+            fprintf(stderr, "[VKR] present: image view failed\n");
             pres_destroy_sc(c, p);
             return 0;
         }
@@ -269,12 +299,14 @@ static int pres_make_sc(VkrContext *c, VkrPres *p, void *window, uint32_t w, uin
         for (s = 0; s < VKR_FRAMES; s++) {
             if (vkCreateSemaphore(c->dev, &sei, NULL, &p->acq[s]) != VK_SUCCESS
                 || vkCreateSemaphore(c->dev, &sei, NULL, &p->done[s]) != VK_SUCCESS) {
+                fprintf(stderr, "[VKR] present: semaphore failed\n");
                 pres_destroy_sc(c, p);
                 return 0;
             }
         }
     }
     if (!pres_make_pipes(c, p)) {
+        fprintf(stderr, "[VKR] present: pipelines failed (format %u)\n", (unsigned)p->fmt);
         pres_destroy_sc(c, p);
         return 0;
     }
@@ -337,6 +369,15 @@ void vkr_present_window(VkrContext *c, void *window, uint32_t w, uint32_t h)
     }
     if (p->ok && !p->stale && p->window == window && p->win_w == w && p->win_h == h)
         return;
+    if (!p->ok) {
+        /* The boot attach failed: retry at most once per 2 s (a window or
+         * surface swap is retried at once). */
+        static void *lw; static uint32_t lww, lwh; static double lt = -1e9;
+        double now = vkr_now_ms() / 1000.0;
+        if (lw == window && lww == w && lwh == h && now - lt < 2.0)
+            return;
+        lw = window; lww = w; lwh = h; lt = now;
+    }
     vkDeviceWaitIdle(c->dev);
     pres_destroy_sc(c, p);
     p->window = NULL;
@@ -374,6 +415,7 @@ void vkr_present_gamma(VkrContext *c, const uint32_t *texels256)
     pthread_mutex_lock(&p->lock);
     memcpy(p->pv_lut, texels256, 256 * 4);
     p->pv_lut_new = 1;
+    p->pv_gen++;
     pthread_mutex_unlock(&p->lock);
 }
 
@@ -387,6 +429,7 @@ void vkr_present_overlay_tex(VkrContext *c, const uint32_t *rgba, int w, int h)
     if (p->pv_otex) {
         memcpy(p->pv_otex, rgba, (size_t)w * h * 4);
         p->pv_ow = (uint32_t)w; p->pv_oh = (uint32_t)h; p->pv_otex_new = 1;
+        p->pv_gen++;
     }
     pthread_mutex_unlock(&p->lock);
 }
@@ -416,6 +459,7 @@ void vkr_present_overlays(VkrContext *c, const VkrOvlVert *tex, int ntex,
             p->pv_uw = (uint32_t)w; p->pv_uh = (uint32_t)h; p->pv_ui_on = 1;
         }
     }
+    p->pv_gen++;
     pthread_mutex_unlock(&p->lock);
 }
 
@@ -502,12 +546,14 @@ static void pres_push1(VkrContext *c, VkPipelineLayout pl, VkImageView v0, VkSam
     vkCmdPushDescriptorSet(c->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &w);
 }
 
-/* Take the pending overlay state under the lock (ownership moves here). */
+/* Take the overlay state under the lock. The posted overlays stay in pv_*
+ * (the window thread replaces them on a change); the frame draws the snapshot
+ * tk_* every time. */
 typedef struct {
     VkrOvlVert *tex; int ntex;
     VkrOvlVert *sol; int nsol;
-    uint32_t *ui; uint32_t uw, uh;
-    uint32_t *otex; uint32_t ow, oh;
+    uint32_t *ui; uint32_t uw, uh; int ui_new;
+    uint32_t *otex; uint32_t ow, oh; int otex_new;
     uint32_t lut[256]; int lut_new;
 } PresTake;
 
@@ -515,14 +561,44 @@ static void pres_take(VkrPres *p, PresTake *t)
 {
     memset(t, 0, sizeof *t);
     pthread_mutex_lock(&p->lock);
-    t->tex = p->pv_tex; t->ntex = p->pv_ntex; p->pv_tex = NULL; p->pv_ntex = 0;
-    t->sol = p->pv_sol; t->nsol = p->pv_nsol; p->pv_sol = NULL; p->pv_nsol = 0;
-    if (p->pv_ui_on) { t->ui = p->pv_ui; t->uw = p->pv_uw; t->uh = p->pv_uh; }
-    p->pv_ui = NULL; p->pv_ui_on = 0;
-    if (p->pv_otex_new) { t->otex = p->pv_otex; t->ow = p->pv_ow; t->oh = p->pv_oh; }
-    p->pv_otex = NULL; p->pv_otex_new = 0;
-    if (p->pv_lut_new) { memcpy(t->lut, p->pv_lut, sizeof t->lut); t->lut_new = 1; p->pv_lut_new = 0; }
+    if (p->pv_gen != p->tk_gen) {
+        p->tk_gen = p->pv_gen;
+        free(p->tk_tex); p->tk_tex = NULL; p->tk_ntex = 0;
+        free(p->tk_sol); p->tk_sol = NULL; p->tk_nsol = 0;
+        free(p->tk_ui);  p->tk_ui = NULL;  p->tk_uw = p->tk_uh = 0;
+        free(p->tk_otex); p->tk_otex = NULL; p->tk_ow = p->tk_oh = 0;
+        p->tk_lut_new = p->tk_otex_new = p->tk_ui_new = 0;
+        if (p->pv_tex && p->pv_ntex > 0) {
+            p->tk_tex = (VkrOvlVert *)malloc((size_t)p->pv_ntex * sizeof *p->pv_tex);
+            if (p->tk_tex) { memcpy(p->tk_tex, p->pv_tex, (size_t)p->pv_ntex * sizeof *p->pv_tex); p->tk_ntex = p->pv_ntex; }
+        }
+        if (p->pv_sol && p->pv_nsol > 0) {
+            p->tk_sol = (VkrOvlVert *)malloc((size_t)p->pv_nsol * sizeof *p->pv_sol);
+            if (p->tk_sol) { memcpy(p->tk_sol, p->pv_sol, (size_t)p->pv_nsol * sizeof *p->pv_sol); p->tk_nsol = p->pv_nsol; }
+        }
+        if (p->pv_ui && p->pv_ui_on) {
+            p->tk_ui = (uint32_t *)malloc((size_t)p->pv_uw * p->pv_uh * 4);
+            if (p->tk_ui) {
+                memcpy(p->tk_ui, p->pv_ui, (size_t)p->pv_uw * p->pv_uh * 4);
+                p->tk_uw = p->pv_uw; p->tk_uh = p->pv_uh; p->tk_ui_new = 1;
+            }
+        }
+        if (p->pv_otex && p->pv_otex_new) {
+            p->tk_otex = (uint32_t *)malloc((size_t)p->pv_ow * p->pv_oh * 4);
+            if (p->tk_otex) {
+                memcpy(p->tk_otex, p->pv_otex, (size_t)p->pv_ow * p->pv_oh * 4);
+                p->tk_ow = p->pv_ow; p->tk_oh = p->pv_oh; p->tk_otex_new = 1;
+            }
+        }
+        if (p->pv_lut_new) { memcpy(p->tk_lut, p->pv_lut, sizeof p->tk_lut); p->tk_lut_new = 1; }
+    }
     pthread_mutex_unlock(&p->lock);
+    t->tex = p->tk_tex; t->ntex = p->tk_ntex;
+    t->sol = p->tk_sol; t->nsol = p->tk_nsol;
+    t->ui = p->tk_ui; t->uw = p->tk_uw; t->uh = p->tk_uh; t->ui_new = p->tk_ui_new;
+    t->otex = p->tk_otex; t->ow = p->tk_ow; t->oh = p->tk_oh; t->otex_new = p->tk_otex_new;
+    memcpy(t->lut, p->tk_lut, sizeof t->lut); t->lut_new = p->tk_lut_new;
+    p->tk_lut_new = p->tk_otex_new = p->tk_ui_new = 0;
 }
 
 /* Acquire a swapchain image and record the present pass for the frame being
@@ -566,7 +642,7 @@ static void pres_record(VkrContext *c, int slot, VkImage out, VkImageView out_vi
         pres_upload(c, p->lut, off_lut, 256, 1, p->lut_ok);
         p->lut_ok = 1;
     }
-    if (t.otex) {
+    if (t.otex_new && t.otex) {
         off_ui = pres_stage(c, t.otex, (size_t)t.ow * t.oh * 4);
         if (off_ui >= 0) {
             if (p->otex_w != t.ow || p->otex_h != t.oh || !p->otex) {
@@ -584,7 +660,7 @@ static void pres_record(VkrContext *c, int slot, VkImage out, VkImageView out_vi
             }
         }
     }
-    if (t.ui) {
+    if (t.ui_new && t.ui) {
         off_uii = pres_stage(c, t.ui, (size_t)t.uw * t.uh * 4);
         if (off_uii >= 0) {
             if (p->ui_w != t.uw || p->ui_h != t.uh || !p->ui) {
@@ -722,5 +798,5 @@ static void pres_record(VkrContext *c, int slot, VkImage out, VkImageView out_vi
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
             VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
 done:
-    free(t.tex); free(t.sol); free(t.ui); free(t.otex);
+    (void)0;
 }
