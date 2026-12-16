@@ -78,13 +78,16 @@ edges), Snow Jam from `RECOMP_AUTONAV=race`, one minute:
 | Device | GPU | Vulkan | Renderer | Race | GPU time | What was checked |
 |---|---|---|---|---|---|---|
 | Samsung Galaxy S24 (SM-S921B), Android 16, arm64 | Samsung Xclipse 940 (AMD RDNA 3 based) | 1.3 | dynamic rendering | 1080p (2340x1080 in the race): 59.3 FPS average, 1% low 35.4; 480p (1040x480): 59.7 FPS, 1% low 39.6 | 9.7-10.3 ms at 1080p, 9.4-9.8 ms at 480p | Boot, menus, races, save, load, in-game delete, audio at 48 kHz, on-screen controls |
+| Samsung Galaxy Tab A7 Lite (SM-T220), Android 14, arm64 | PowerVR Rogue GE8320, driver 1.386.1368 | 1.1 | render pass path, generated combiner and vertex shaders | 480p (804x480): about 2 FPS in the race (frames 300-900 ms), 13 FPS over the first minute including the menus | 9-20 ms | Boot, menus, Snow Jam race (Vulkan) |
 | OnePlus 5 (A5000), Android 10, arm64 | Adreno 540, driver 512.415.0 | 1.1 | render pass path, generated combiner and vertex shaders | 480p (853x480, Panel auto is capped at 480p on this tier): 38-47 FPS average, 1% low 9-27, five runs | 12-19 ms | Boot, menus, Snow Jam race (Vulkan); save/load, audio and the touch pad were not separately checked |
 | Android emulator, x86-64 | SwiftShader (software Vulkan) | 1.3 | software | - | - | Used to test logic and input; far too slow to play |
 
 The OnePlus 5 is CPU-bound: the guest threads keep ~2.1 cores busy (50 ms of CPU
 per 24 ms frame) and its numbers move with the phone's state — 38-47 FPS cool
 and charged, 22-29 FPS measured after an hour of back-to-back runs. Its software
-rasteriser reaches 12 FPS at the same settings.
+rasteriser reaches 12 FPS at the same settings. The Tab A7 Lite is CPU-bound
+harder still (about 1.1 s of CPU per race frame on its Cortex-A53 cores; its
+software rasteriser managed 0.5 FPS in the race).
 
 **Expected to work** (not tested here): any arm64 device with **Vulkan 1.3** and
 `VK_KHR_push_descriptor`, on Android 10 or newer —
@@ -102,11 +105,12 @@ state). Same shaders, same game; only how a pass is opened and closed differs.
 `RECOMP_VK_LEGACY=1` forces that path, and a refusal names the extension the driver
 lacked.
 
-**Adreno 1xx-5xx run the generated shaders.** That generation's shader compiler cannot
+**Adreno 1xx-5xx and PowerVR run the generated shaders.** Their shader compilers cannot
 build the combiner interpreter (on an Adreno 540 four stages take 37.7 s per pipeline
-and eight never finish), so Adreno 4xx/5xx devices get the generated per-state combiner
-and vertex-program shaders instead (`RECOMP_VKR_FRAG_SPV=1`, `RECOMP_VSH_SPV=1`) —
-measured on an Adreno 540 only. The same shaders are available on any device and on the
+and eight never finish; a PowerVR GE8320 never returned from one), so Adreno 4xx/5xx and
+PowerVR devices get the generated per-state combiner and vertex-program shaders instead
+(`RECOMP_VKR_FRAG_SPV=1`, `RECOMP_VSH_SPV=1`) — measured on an Adreno 540 and a PowerVR
+GE8320. The same shaders are available on any device and on the
 S24 they cut the GPU time of the 1080p race from 9.7-10.3 ms to 6.7-7.5 ms (59.7 FPS,
 1% low 41.2 against 35.4).
 

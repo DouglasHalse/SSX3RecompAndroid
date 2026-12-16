@@ -62,6 +62,9 @@ int main(void)
     CHECK(classify("Xclipse 940").use_sw == 0);
     CHECK(!strcmp(classify("Xclipse 940").family, "xclipse"));
     CHECK(!strcmp(classify("PowerVR Rogue GE8320").family, "powervr"));
+    CHECK(classify("PowerVR Rogue GE8320").frag_spv == 1);
+    CHECK(classify("PowerVR Rogue GE8320").vsh_spv == 1);
+    CHECK(classify("PowerVR Rogue GE8320").tier == 0);
 
     /* A software Vulkan device is slower than this port's own rasteriser. */
     CHECK(classify("SwiftShader Device (Subzero)").use_sw == 1);
