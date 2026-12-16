@@ -347,6 +347,8 @@ if(UNIX AND NOT ANDROID)
     add_test(NAME dynamic_res_test COMMAND dynamic_res_test)
     add_executable(vkr_pipekeys_test tests/vkr_pipekeys_test.c src/vk/vkr_pipekeys.c)
     add_test(NAME vkr_pipekeys_test COMMAND vkr_pipekeys_test)
+    add_executable(frag_spv_test tests/frag_spv_test.c src/vk/frag_spv.c)
+    add_test(NAME frag_spv_test COMMAND frag_spv_test)
 endif()
 
 # ctest: the texture dump skips surfaces redrawn every frame (tests/hdtex_dump_test.c).
