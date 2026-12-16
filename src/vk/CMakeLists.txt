@@ -67,6 +67,11 @@ vkr_shader(frag crt)
 vkr_shader(frag scene)
 # with MSAA the depth it reads is multisampled
 vkr_shader_variant(frag scene scene_frag_ms MS_DEPTH)
+# swapchain present: the frame blit (gamma LUT) and the 2D overlay
+vkr_shader(vert present)
+vkr_shader(frag present)
+vkr_shader(vert overlay)
+vkr_shader(frag overlay)
 
 add_library(vkr STATIC vkr.c vkr_compat.c vkr_pipekeys.c ${VKR_HEADERS})
 # vkr_backend.c is added by the game build (needs the toolkit headers).
