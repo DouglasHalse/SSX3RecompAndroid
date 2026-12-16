@@ -8,6 +8,7 @@
 #if defined(__ANDROID__)
 # include <errno.h>
 # include <sched.h>
+# include <sys/prctl.h>
 # include <sys/resource.h>
 # include <unistd.h>
 
@@ -55,6 +56,10 @@ static int fast_cpus(cpu_set_t *set)
 void ssx3_TuneThread(const char *role, int pin)
 {
 #if defined(__ANDROID__)
+    /* The role is the thread's name in /proc/self/task/<tid>/comm, which is
+     * what the [PERF] frame budget and RECOMP_PROFILE print. */
+    if (role && *role)
+        prctl(PR_SET_NAME, role, 0, 0, 0);
     /* RLIMIT_NICE is normally 0 for an app, so a negative nice is refused and
      * the thread keeps its own. Say it once instead of pretending it worked. */
     if (setpriority(PRIO_PROCESS, 0, -10) != 0)

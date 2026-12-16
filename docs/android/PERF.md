@@ -168,6 +168,30 @@ thread: `nv2a_exec_tex_info` 4.5% (the per-flip texture hash),
 is 4.8% (the remainder of the 200 us ack latency) and the loader's TLS stubs
 in the guest thread ~5%.
 
+## The [PERF] frame budget in a log
+
+Each `[PERF]` line -- the event summary at INFO, the slow-stretch WARN, the
+minute line at DEBUG -- ends with where the span's time went. Default on, no
+sampler, no thread dump; a report with a slow event says by itself whether
+it waited on the GPU or on the CPU, and on which thread:
+
+    [PERF] last minute: 59.9 FPS average, 1% low 39.6 FPS, worst frame 33 ms (3596 frames, 60 s); 16.7 ms/frame: GPU wait 10.0 ms, CPU 29.6 ms/frame (1.78 cores: Thread-2 34%, exec 30%, reg-ack 6%)
+
+- **GPU wait** is the flip thread's wait on the frame's fence
+  (`g_vkr_wait_ms`, vkr.c) per frame. Near the frame time: GPU-bound.
+- **CPU ms/frame and cores** are the process CPU time between frames
+  (`CLOCK_PROCESS_CPUTIME_ID`; `GetProcessTimes` on Windows). Measured on the
+  S24 in a Snow Jam race: 1.78 cores, 16.7 ms/frame.
+- **Thread shares** are `/proc/self/task` user+system ticks per thread over
+  the span (POSIX; Windows prints the two figures only). Thread names:
+  `game` and `flip` from thread_tune.c, `exec` and `reg-ack` from
+  xbox_memory_layout.c; the rest keep the name their creator gave them.
+- The software rasteriser (`RECOMP_GPU=sw`) logs `[PERF]` now too (no backend
+  flip there before): GPU wait stays 0 and the CPU figure is the renderer.
+- The ITIMER_PROF sampler's sample counts (above) compare two builds
+  measured the same way; they are not CPU seconds -- use the budget's CPU
+  figures for the absolute cost.
+
 ## Reproducing
 
     scripts/perf_bench.sh A 1080 2      # label, RECOMP_RES, RECOMP_MSAA

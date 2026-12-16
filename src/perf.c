@@ -14,8 +14,12 @@
 #include "log.h"
 #ifdef _WIN32
 #include <windows.h>
+#include <tlhelp32.h>
 #else
 #include "platform/win32_compat.h"
+#include <dirent.h>
+#include <time.h>
+#include <unistd.h>
 #endif
 #include <stdio.h>
 #include <string.h>
@@ -32,9 +36,189 @@ extern int ssx3_InGameNow(void);                      /* game_state.c */
 static double s_hitch_ms = -1;          /* RECOMP_PERF_HITCH_MS: a frame this long is a hitch line */
 #define SETTLE_MS 2000.0                /* an event's first frames still load */
 
+/* ---- where a span's time went -------------------------------------------
+ * Every presented frame adds two numbers to its spans: the flip thread's
+ * wait on the frame's GPU fence (g_vkr_wait_ms, vkr.c: the GPU work of the
+ * previous frame) and the process's CPU time since the last frame. A span's
+ * start also takes the threads' CPU times from /proc/self/task, so its
+ * report names the threads that used most of the CPU. In the event's [PERF]
+ * line and the slow-stretch WARN this is what separates an issue report's
+ * cases: waiting on the GPU (GPU wait near the frame time), or on the CPU
+ * (cores at or above 1, one thread taking most of it). Software rasteriser:
+ * no fence wait, and the CPU figure is the renderer. Windows has the CPU
+ * figures but no thread list. */
+extern double g_vkr_wait_ms;            /* vkr.c */
+
+typedef struct {
+    unsigned long tid;
+    char name[16];
+    double ms;
+} ThrCpu;
+
+#define BUDGET_THREADS 48
+
+typedef struct {
+    unsigned frames;
+    double ms;                          /* frame time, summed */
+    double gpu_ms;                      /* fence waits, summed */
+    double cpu_ms;                      /* process CPU, summed */
+    double cpu_last;                    /* process CPU at the previous frame */
+    ThrCpu start[BUDGET_THREADS];       /* threads at the span's start */
+    int nstart;
+} Budget;
+
+static double proc_cpu_ms(void)
+{
+#ifdef _WIN32
+    FILETIME c, e, k, u;
+    if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u))
+        return 0.0;
+    return (double)(((unsigned long long)k.dwHighDateTime << 32 | k.dwLowDateTime)
+                  + ((unsigned long long)u.dwHighDateTime << 32 | u.dwLowDateTime)) / 1e4;
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0)
+        return 0.0;
+    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+#endif
+}
+
+#ifndef _WIN32
+/* Every task's user+system CPU time (10 ms ticks on Android and Linux); the
+ * process's main thread (tid == pid) is named "main". */
+static int thr_cpu_list(ThrCpu *out, int max)
+{
+    DIR *d = opendir("/proc/self/task");
+    struct dirent *de;
+    long hz = sysconf(_SC_CLK_TCK);
+    int n = 0;
+    if (!d || hz <= 0) {
+        if (d)
+            closedir(d);
+        return 0;
+    }
+    while ((de = readdir(d)) && n < max) {
+        char path[64], line[512], *rp;
+        unsigned long tid = (unsigned long)atol(de->d_name), ut = 0, st = 0;
+        FILE *f;
+        if (!tid)
+            continue;
+        snprintf(path, sizeof path, "/proc/self/task/%lu/stat", tid);
+        if (!(f = fopen(path, "r")))
+            continue;
+        if (!fgets(line, sizeof line, f)) {
+            fclose(f);
+            continue;
+        }
+        fclose(f);
+        rp = strrchr(line, ')');
+        if (!rp || sscanf(rp + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu",
+                          &ut, &st) != 2)
+            continue;
+        out[n].tid = tid;
+        out[n].ms = (double)(ut + st) * 1000.0 / (double)hz;
+        out[n].name[0] = 0;
+        if ((long)tid == (long)getpid())
+            strcpy(out[n].name, "main");
+        else {
+            snprintf(path, sizeof path, "/proc/self/task/%lu/comm", tid);
+            if ((f = fopen(path, "r"))) {
+                if (fgets(out[n].name, sizeof out[n].name, f)) {
+                    size_t l = strlen(out[n].name);
+                    while (l && (out[n].name[l - 1] == '\n' || out[n].name[l - 1] == '\r'))
+                        out[n].name[--l] = 0;
+                }
+                fclose(f);
+            }
+        }
+        n++;
+    }
+    closedir(d);
+    return n;
+}
+#endif
+
+static void budget_begin(Budget *b)
+{
+    memset(b, 0, sizeof *b);
+#ifndef _WIN32
+    b->nstart = thr_cpu_list(b->start, BUDGET_THREADS);
+#endif
+    b->cpu_last = proc_cpu_ms();
+}
+
+/* one presented frame */
+static void budget_tick(Budget *b, double dt)
+{
+    double c = proc_cpu_ms();
+    b->frames++;
+    b->ms += dt;
+    if (c > b->cpu_last)
+        b->cpu_ms += c - b->cpu_last;
+    b->cpu_last = c;
+    if (g_vkr_wait_ms > 0.0)
+        b->gpu_ms += g_vkr_wait_ms;
+}
+
+/* "; 43.0 ms/frame: GPU wait 31.0 ms, CPU 24.4 ms/frame (0.57 cores: main 30%, exec 19%, flip 4%)"
+ * (with_names 0 leaves the threads out); empty when the span has no frames */
+static void budget_say(const Budget *b, int with_names, char *out, size_t n)
+{
+    size_t l;
+    if (n)
+        out[0] = 0;
+    if (!b->frames || b->ms <= 0.0 || !n)
+        return;
+    l = (size_t)snprintf(out, n, "%.1f ms/frame: GPU wait %.1f ms, CPU %.1f ms/frame (%.2f cores",
+                         b->ms / b->frames, b->gpu_ms / b->frames, b->cpu_ms / b->frames,
+                         b->cpu_ms / b->ms);
+    if (l >= n)
+        l = n - 1;
+#ifndef _WIN32
+    if (with_names) {
+        ThrCpu now[BUDGET_THREADS];
+        double d[BUDGET_THREADS], tot = 0.0;
+        int nn = thr_cpu_list(now, BUDGET_THREADS), i, k, c;
+        for (i = 0; i < nn; i++) {
+            d[i] = now[i].ms;
+            for (k = 0; k < b->nstart; k++)
+                if (b->start[k].tid == now[i].tid) {
+                    d[i] = now[i].ms - b->start[k].ms;
+                    break;
+                }
+            if (d[i] < 0.0)
+                d[i] = 0.0;
+            tot += d[i];
+        }
+        for (c = 0; c < 3 && tot > 0.0; c++) {
+            int best = -1, w;
+            for (i = 0; i < nn; i++)
+                if (d[i] > 0.0 && (best < 0 || d[i] > d[best]))
+                    best = i;
+            if (best < 0)
+                break;
+            w = snprintf(out + l, n - l, "%s %s %.0f%%", c ? "," : ":",
+                         now[best].name[0] ? now[best].name : "?", 100.0 * d[best] / tot);
+            if (w > 0 && l + (size_t)w < n)
+                l += (size_t)w;
+            else {
+                l = n - 1;
+                break;
+            }
+            d[best] = 0.0;
+        }
+    }
+#else
+    (void)with_names;
+#endif
+    if (l < n)
+        snprintf(out + l, n - l, ")");
+}
+
 typedef struct {
     unsigned frames, hist[BUCKETS + 1];
     double total_ms, worst_ms;
+    Budget b;
 } Span;
 
 static Span s_event, s_minute;
@@ -54,6 +238,7 @@ typedef struct {
     double ms, lowest_fps, t0_event, t0_up;
     float from[3], to[3];
     int have_from, have_to;
+    Budget b;
 } Slow;
 static Slow s_slow;
 static double s_slow_fps = -1;
@@ -73,19 +258,23 @@ static void pos_words(char *out, size_t n, int have, const float p[3])
 static void slow_end(void)
 {
     if (s_slow.secs >= SLOW_MIN_S && s_slow.ms > 0) {
-        char from[64], to[64];
+        char from[64], to[64], bud[200], tail[220];
         pos_words(from, sizeof from, s_slow.have_from, s_slow.from);
         pos_words(to, sizeof to, s_slow.have_to, s_slow.to);
+        budget_say(&s_slow.b, 1, bud, sizeof bud);
+        tail[0] = 0;
+        if (bud[0])
+            snprintf(tail, sizeof tail, "; %s", bud);
         log_msg(LOG_WARN, "PERF", "slow for %d s in %s: %.1f FPS average, lowest second %.0f FPS; from %.0f s "
-                "into the event (+%.1f)%s to %.0f s%s", s_slow.secs, s_event_name,
+                "into the event (+%.1f)%s to %.0f s%s%s", s_slow.secs, s_event_name,
                 s_slow.frames * 1000.0 / s_slow.ms, s_slow.lowest_fps, s_slow.t0_event / 1000.0,
-                s_slow.t0_up, from, (s_slow.t0_event + s_slow.ms) / 1000.0, to);
+                s_slow.t0_up, from, (s_slow.t0_event + s_slow.ms) / 1000.0, to, tail);
     }
     memset(&s_slow, 0, sizeof s_slow);
 }
 
 /* one second of an event's frames: frames over ms */
-static void slow_second(unsigned frames, double ms, double t_event)
+static void slow_second(unsigned frames, double ms, double t_event, double gpu_ms, double cpu_ms)
 {
     double fps = frames * 1000.0 / ms;
     if (s_slow_fps < 0) {
@@ -102,10 +291,15 @@ static void slow_second(unsigned frames, double ms, double t_event)
         s_slow.t0_up = log_uptime() - ms / 1000.0;
         s_slow.lowest_fps = fps;
         s_slow.have_from = ssx3_PlayerPos(s_slow.from);
+        budget_begin(&s_slow.b);
     }
     s_slow.secs++;
     s_slow.frames += frames;
     s_slow.ms += ms;
+    s_slow.b.frames += frames;
+    s_slow.b.ms += ms;
+    s_slow.b.gpu_ms += gpu_ms;
+    s_slow.b.cpu_ms += cpu_ms;
     if (fps < s_slow.lowest_fps)
         s_slow.lowest_fps = fps;
     s_slow.have_to = ssx3_PlayerPos(s_slow.to);
@@ -148,11 +342,16 @@ static double span_p99(const Span *s)
 
 static void span_say(int level, const char *what, const Span *s)
 {
+    char bud[200], tail[220];
     if (!s->frames || s->total_ms <= 0)
         return;
-    log_msg(level, "PERF", "%s: %.1f FPS average, 1%% low %.1f FPS, worst frame %.0f ms (%u frames, %.0f s)",
+    budget_say(&s->b, 1, bud, sizeof bud);
+    tail[0] = 0;
+    if (bud[0])
+        snprintf(tail, sizeof tail, "; %s", bud);
+    log_msg(level, "PERF", "%s: %.1f FPS average, 1%% low %.1f FPS, worst frame %.0f ms (%u frames, %.0f s)%s",
             what, s->frames * 1000.0 / s->total_ms, 1000.0 / span_p99(s), s->worst_ms, s->frames,
-            s->total_ms / 1000.0);
+            s->total_ms / 1000.0, tail);
 }
 
 static volatile float s_fps_last;       /* frames in the last whole second */
@@ -185,7 +384,8 @@ void ssx3_PerfFlip(void)
 {
     static double last, minute_t, hitch_t;
     static unsigned sec_frames;
-    static double sec_t0;
+    static double sec_t0, sec_cpu0, sec_gpu;
+    static int begun;
     static unsigned hitches_unsaid;
     double t = now_ms(), dt = last ? t - last : 0;
     last = t;
@@ -205,6 +405,7 @@ void ssx3_PerfFlip(void)
             memset(&s_event, 0, sizeof s_event);
             snprintf(s_event_name, sizeof s_event_name, "%s", s_req_name);
             s_event_t0 = t;
+            budget_begin(&s_event.b);
         }
         return;                         /* the frame across the change does not count */
     }
@@ -222,16 +423,29 @@ void ssx3_PerfFlip(void)
             t0 = t;
         }
     }
+    if (!begun) {
+        begun = 1;
+        budget_begin(&s_minute.b);
+    }
     span_add(&s_minute, dt);
+    budget_tick(&s_minute.b, dt);
     if (s_event_name[0] && t - s_event_t0 < SETTLE_MS)
         return;
     if (s_event_name[0]) {
         span_add(&s_event, dt);
-        if (!sec_frames)
+        budget_tick(&s_event.b, dt);
+        if (!sec_frames) {
             sec_t0 = t - dt;
+            sec_cpu0 = proc_cpu_ms();
+            sec_gpu = 0.0;
+        }
+        if (g_vkr_wait_ms > 0.0)
+            sec_gpu += g_vkr_wait_ms;
         sec_frames++;
         if (t - sec_t0 >= 1000.0) {
-            slow_second(sec_frames, t - sec_t0, t - s_event_t0);
+            double c1 = proc_cpu_ms();
+            slow_second(sec_frames, t - sec_t0, t - s_event_t0, sec_gpu,
+                        c1 > sec_cpu0 ? c1 - sec_cpu0 : 0.0);
             sec_frames = 0;
         }
     }
@@ -283,6 +497,7 @@ void ssx3_PerfFlip(void)
     if (t - minute_t >= 60000.0) {
         span_say(LOG_DEBUG, "last minute", &s_minute);
         memset(&s_minute, 0, sizeof s_minute);
+        budget_begin(&s_minute.b);
         minute_t = t;
     }
 }
