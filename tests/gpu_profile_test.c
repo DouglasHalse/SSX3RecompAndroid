@@ -5,18 +5,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <unistd.h>
+#include "test_tmp.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
-static char root[256];
+static char root[512];
 
 static void rm(const char *rel)
 {
     char p[512];
     snprintf(p, sizeof p, "%s/%s", root, rel);
-    unlink(p);
+    test_unlink(p);
 }
 
 static void put(const char *rel, const char *text)
@@ -38,18 +38,20 @@ int main(void)
 {
     GpuProfile g;
 
-    snprintf(root, sizeof root, "%s/gpu_profile_test.XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
-    if (!mkdtemp(root)) { perror("mkdtemp"); return 2; }
+    if (!test_tmpdir(root, sizeof root, "gpu_profile_test")) { perror("tmpdir"); return 2; }
     gpu_profile_set_conf_dir(root);
-    unsetenv("RECOMP_GPU");
+    test_unsetenv("RECOMP_GPU");
 
     /* Adreno generations, from the name alone. */
-    CHECK(classify("Adreno (TM) 540").use_sw == 1);
+    CHECK(classify("Adreno (TM) 540").use_sw == 0);
     CHECK(!strcmp(classify("Adreno (TM) 540").family, "adreno-5xx"));
-    CHECK(classify("Adreno (TM) 505").use_sw == 1);
-    CHECK(classify("Adreno (TM) 530").use_sw == 1);
+    CHECK(classify("Adreno (TM) 540").frag_spv == 1);
+    CHECK(classify("Adreno (TM) 540").vsh_spv == 1);
+    CHECK(classify("Adreno (TM) 505").use_sw == 0);
+    CHECK(classify("Adreno (TM) 530").use_sw == 0);
     CHECK(classify("Adreno (TM) 610").use_sw == 0);
     CHECK(!strcmp(classify("Adreno (TM) 610").family, "adreno-6xx"));
+    CHECK(classify("Adreno (TM) 610").frag_spv == 0);
     CHECK(classify("Adreno (TM) 650").use_sw == 0);
     CHECK(!strcmp(classify("Adreno (TM) 740").family, "adreno-7xx"));
     CHECK(!strcmp(classify("Adreno (TM) 830").family, "adreno-8xx"));
@@ -80,13 +82,13 @@ int main(void)
     CHECK(gpu_profile_default_height(1, 0) == 0);
 
     /* RECOMP_GPU beats both the table and the record. */
-    setenv("RECOMP_GPU", "vk", 1);
+    test_setenv("RECOMP_GPU", "vk");
     CHECK(classify("Adreno (TM) 540").use_sw == 0);
-    setenv("RECOMP_GPU", "auto", 1);
-    CHECK(classify("Adreno (TM) 540").use_sw == 1);
-    setenv("RECOMP_GPU", "sw", 1);
+    test_setenv("RECOMP_GPU", "auto");
+    CHECK(classify("Adreno (TM) 540").use_sw == 0);
+    test_setenv("RECOMP_GPU", "sw");
     CHECK(classify("Adreno (TM) 640").use_sw == 1);
-    unsetenv("RECOMP_GPU");
+    test_unsetenv("RECOMP_GPU");
 
     /* A recorded failure turns a GPU into software, and its reason is reported. */
     gpu_profile_persist_software("pipeline compile did not finish");
