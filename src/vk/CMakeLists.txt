@@ -7,8 +7,14 @@ if(NOT PROJECT_NAME)
     set(CMAKE_C_STANDARD_REQUIRED ON)
 endif()
 
-find_package(Vulkan REQUIRED)
+# glslc comes from PATH (the Vulkan SDK); the Vulkan headers and the loader
+# wrapper (volk) are vendored so the Android build gets Vulkan 1.4 headers
+# (the NDK ships 1.3.275) and no direct libvulkan import remains.
 find_program(GLSLC glslc REQUIRED)
+set(VKR_VOLK "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/volk")
+if(NOT EXISTS "${VKR_VOLK}/volk.c")
+    message(FATAL_ERROR "no volk at ${VKR_VOLK}; see third_party/volk/PIN.txt")
+endif()
 
 set(VKR_GEN "${CMAKE_CURRENT_BINARY_DIR}/vkr_gen")
 file(MAKE_DIRECTORY "${VKR_GEN}")
@@ -75,10 +81,20 @@ vkr_shader(frag present)
 vkr_shader(vert overlay)
 vkr_shader(frag overlay)
 
-add_library(vkr STATIC vkr.c vkr_compat.c vkr_pipekeys.c frag_spv.c vsh_spv.c ${VKR_HEADERS})
+add_library(vkr STATIC vkr.c vkr_compat.c vkr_pipekeys.c frag_spv.c vsh_spv.c
+            "${VKR_VOLK}/volk.c" ${VKR_HEADERS})
 # vkr_backend.c is added by the game build (needs the toolkit headers).
-target_include_directories(vkr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${VKR_GEN}")
-target_link_libraries(vkr PUBLIC Vulkan::Vulkan)
+target_include_directories(vkr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+                            PUBLIC "${VKR_VOLK}" "${VKR_VOLK}/include"
+                            PRIVATE "${VKR_GEN}")
+if(ANDROID)
+    target_compile_definitions(vkr PUBLIC VK_USE_PLATFORM_ANDROID_KHR)
+elseif(WIN32)
+    target_compile_definitions(vkr PUBLIC VK_USE_PLATFORM_WIN32_KHR)
+endif()
+if(UNIX AND NOT APPLE)
+    target_link_libraries(vkr PUBLIC ${CMAKE_DL_LIBS})
+endif()
 
 add_executable(vkr_selftest vkr_selftest.c)
 target_link_libraries(vkr_selftest PRIVATE vkr)
