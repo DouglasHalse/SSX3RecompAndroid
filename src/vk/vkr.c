@@ -19,7 +19,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <vulkan/vulkan.h>
 
 #include "xbox_vert_spv.h"
 #include "xbox_frag_spv.h"
@@ -37,11 +36,9 @@
 #include "overlay_frag_spv.h"
 #ifdef __ANDROID__
 #include <android/native_window.h>
-#include <vulkan/vulkan_android.h>
 #endif
 #ifdef _WIN32
 #include <windows.h>
-#include <vulkan/vulkan_win32.h>
 #define strtok_r strtok_s
 #else
 #include <time.h>
@@ -50,13 +47,14 @@
 
 /* Fetched from the device: loaders before Vulkan 1.4 (Ubuntu 24.04's 1.3.275)
  * do not export vkCmdPushDescriptorSet, and a 1.3 driver has only the KHR one.
- * The NDK's 1.3 stub exports neither and spells the layout flag with the KHR
- * name, so on Android the pointer is KHR-typed and the flag aliased. */
-#if defined(__ANDROID__) && !defined(VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT)
-#define VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT \
-        VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR
+ * Android runs the KHR extension entry point (stock Adreno 6xx drivers are
+ * Vulkan 1.1). */
+#ifdef __ANDROID__
 #define SSX3_VK_PUSH_DESC_EXT 1
 static PFN_vkCmdPushDescriptorSetKHR vkr_push_desc;
+/* src/android/vk_driver.c resolves the custom driver's vkGetInstanceProcAddr;
+ * weak so a build without it falls back to the system loader. */
+extern void *ssx3_vk_custom_proc(void) __attribute__((weak));
 #else
 static PFN_vkCmdPushDescriptorSet vkr_push_desc;
 #endif
@@ -2252,17 +2250,32 @@ VkrContext *vkr_create(void)
     c->bc7 = -1;
     c->tex_mips = -1;
     c->cur_off = -1;
+#ifdef __ANDROID__
+    {
+        void *proc = ssx3_vk_custom_proc ? ssx3_vk_custom_proc() : NULL;
+        if (proc)
+            volkInitializeCustom((PFN_vkGetInstanceProcAddr)proc);
+        else if (volkInitialize() != VK_SUCCESS)
+            goto fail;
+    }
+#else
+    if (volkInitialize() != VK_SUCCESS)
+        goto fail;
+#endif
+    if (!vkCreateInstance) {
+        fprintf(stderr, "[VKR] no vkCreateInstance from the loader\n");
+        goto fail;
+    }
     app.pApplicationName = "ssx3";
     app.apiVersion = VK_API_VERSION_1_3;
 #ifdef __ANDROID__
     {
         /* A 1.1 loader refuses the instance for asking 1.3, so ask for what it
          * has; the physical device below decides which render path runs. */
-        PFN_vkEnumerateInstanceVersion pv = (PFN_vkEnumerateInstanceVersion)
-            vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceVersion");
         uint32_t have = VK_API_VERSION_1_0;
 
-        if (pv && pv(&have) == VK_SUCCESS && have < app.apiVersion)
+        if (vkEnumerateInstanceVersion && vkEnumerateInstanceVersion(&have) == VK_SUCCESS
+                && have < app.apiVersion)
             app.apiVersion = have;
     }
 #else
@@ -2286,6 +2299,7 @@ VkrContext *vkr_create(void)
 #else
     if (vkCreateInstance(&ii, NULL, &c->inst) != VK_SUCCESS) goto fail;
 #endif
+    volkLoadInstance(c->inst);
     if (vkEnumeratePhysicalDevices(c->inst, &n, devs) < 0 || !n) goto fail;
     /* Prefer a real GPU over llvmpipe. */
     c->phys = devs[0];
@@ -2576,6 +2590,7 @@ VkrContext *vkr_create(void)
         di.pQueueCreateInfos = &qi;
     }
     if (vkCreateDevice(c->phys, &di, NULL, &c->dev) != VK_SUCCESS) goto fail;
+    volkLoadDevice(c->dev);
     if (c->push_desc) {
 #ifdef SSX3_VK_PUSH_DESC_EXT
         vkr_push_desc = (PFN_vkCmdPushDescriptorSetKHR)
