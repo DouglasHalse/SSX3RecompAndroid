@@ -19,16 +19,24 @@
 #include <vulkan/vulkan.h>
 #include <adrenotools/driver.h>
 
-/* One throw-away instance through the driver: does it see a physical device? */
+/* One throw-away instance through the driver: does Turnip itself see a
+ * physical device? libadrenotools falls back to the vendor driver inside the
+ * same call when the custom one cannot be loaded (Android 10 has no C11
+ * call_once for the bundled .so), so the returned handle alone proves
+ * nothing -- the device name must say Turnip. */
 static int probe_device(PFN_vkGetInstanceProcAddr g)
 {
     PFN_vkCreateInstance ci;
     PFN_vkEnumeratePhysicalDevices ep;
+    PFN_vkGetPhysicalDeviceProperties gp;
     PFN_vkDestroyInstance di;
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
     VkInstanceCreateInfo ii = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    VkPhysicalDeviceProperties props;
+    VkPhysicalDevice dev = VK_NULL_HANDLE;
     VkInstance inst = VK_NULL_HANDLE;
     uint32_t n = 0;
+    int turnip = 0;
 
     if (!g) return 0;
     ci = (PFN_vkCreateInstance)g(NULL, "vkCreateInstance");
@@ -38,10 +46,18 @@ static int probe_device(PFN_vkGetInstanceProcAddr g)
     ii.pApplicationInfo = &app;
     if (ci(&ii, NULL, &inst) != VK_SUCCESS) return 0;
     ep = (PFN_vkEnumeratePhysicalDevices)g(inst, "vkEnumeratePhysicalDevices");
+    gp = (PFN_vkGetPhysicalDeviceProperties)g(inst, "vkGetPhysicalDeviceProperties");
     di = (PFN_vkDestroyInstance)g(inst, "vkDestroyInstance");
     if (ep) ep(inst, &n, NULL);
+    if (n > 0 && ep && gp) {
+        n = 1;
+        if (ep(inst, &n, &dev) == VK_SUCCESS && n > 0) {
+            gp(dev, &props);
+            turnip = strncmp(props.deviceName, "Turnip", 6) == 0;
+        }
+    }
     if (di) di(inst, NULL);
-    return n > 0;
+    return turnip;
 }
 
 /* NULL: use the phone's libvulkan.so (volk's own loader, src/vk/vkr.c).
