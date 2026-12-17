@@ -15,6 +15,9 @@ BT=${BT:-C:/Android/android-14}                     # build-tools 34
 PLATFORM=${PLATFORM:-C:/Android/sdk/platforms/android-34/android.jar}
 ABI=${ABI:-arm64-v8a}
 SDL_LIB=${SDL_LIB:-C:/Android/sdl-prefix-16k/lib/libSDL2.so}   # 16 KB pages: docs/android/PAGES.md
+ASSETS=${ASSETS:-$ROOT/android/assets}
+# The four libadrenotools hook libs (see the find in the driver card).
+HOOK_DIR=${HOOK_DIR:-build-android/adrenotools/src/hook}
 OUT=${OUT:-build/android}
 APK_NAME=${APK_NAME:-}
 PKG=com.douglashalse.ssx3
@@ -96,10 +99,14 @@ grep -n 'android:version' "$OUT/AndroidManifest.xml" | head -2
 echo "== resources"
 "$BT/aapt2.exe" compile --dir android/res -o "$OUT/res/resources.zip"
 
+# aapt2 is a native binary: git-bash's /c/... paths are not understood by it.
+ASSETS_WIN=$(cd "$ASSETS" && pwd -W 2>/dev/null || echo "$ASSETS")
+
 echo "== manifest + resources -> base.apk"
 "$BT/aapt2.exe" link -o "$OUT/base.apk" \
     -I "$PLATFORM" \
     --manifest "$OUT/AndroidManifest.xml" \
+    -A "$ASSETS_WIN" \
     --java "$OUT/gen" \
     --min-sdk-version 29 --target-sdk-version 34 \
     "$OUT/res/resources.zip"
@@ -123,17 +130,25 @@ echo "== package"
 cp "$NATIVE"  "$OUT/lib/$ABI/libmain.so"
 cp "$IMPORT"  "$OUT/lib/$ABI/libssx3import.so"
 cp "$SDL_LIB" "$OUT/lib/$ABI/libSDL2.so"
+for h in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
+    [ -f "$HOOK_DIR/$h" ] || { echo "missing $HOOK_DIR/$h (set HOOK_DIR; the driver card's find prints the dir)" >&2; exit 1; }
+    cp "$HOOK_DIR/$h" "$OUT/lib/$ABI/$h"
+done
 STRIP=${STRIP:-C:/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe}
 [ -x "$STRIP" ] && "$STRIP" --strip-unneeded "$OUT/lib/$ABI/libmain.so" \
                           "$OUT/lib/$ABI/libssx3import.so" \
-                          "$OUT/lib/$ABI/libSDL2.so"
+                          "$OUT/lib/$ABI/libSDL2.so" \
+                          "$OUT/lib/$ABI/libmain_hook.so" \
+                          "$OUT/lib/$ABI/libfile_redirect_hook.so" \
+                          "$OUT/lib/$ABI/libgsl_alloc_hook.so" \
+                          "$OUT/lib/$ABI/libhook_impl.so"
 
 # A 16 KB-page device refuses to load a library whose PT_LOAD alignment is
 # 4 KB ("has invalid ELF alignment"), and that failure looks like a missing
 # file. The check is here because SDL2 is built outside this repository.
 READELF=${READELF:-C:/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe}
 if [ -x "$READELF" ]; then
-    for so in libmain.so libssx3import.so libSDL2.so; do
+    for so in libmain.so libssx3import.so libSDL2.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
         align=$("$READELF" -l "$OUT/lib/$ABI/$so" | awk '/^  LOAD/{print $NF}' | sort -u | tr '\n' ' ')
         case "$align" in
             *0x4000*) ;;
@@ -144,16 +159,14 @@ if [ -x "$READELF" ]; then
         esac
     done
 fi
-python - "$OUT/base.apk" "$OUT/dex/classes.dex" \
-    "$OUT/lib/$ABI/libmain.so" "$OUT/lib/$ABI/libssx3import.so" \
-    "$OUT/lib/$ABI/libSDL2.so" "$ABI" <<'PY'
-import sys, zipfile
-apk, dex, libmain, libimport, libsdl, abi = sys.argv[1:7]
+python - "$OUT/base.apk" "$OUT/dex/classes.dex" "$OUT/lib/$ABI" "$ABI" <<'PY'
+import os, sys, zipfile
+apk, dex, libdir, abi = sys.argv[1:5]
 with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED) as z:
     z.write(dex, "classes.dex")
-    z.write(libmain, "lib/%s/libmain.so" % abi)
-    z.write(libimport, "lib/%s/libssx3import.so" % abi)
-    z.write(libsdl, "lib/%s/libSDL2.so" % abi)
+    for f in sorted(os.listdir(libdir)):
+        if f.endswith(".so"):
+            z.write(os.path.join(libdir, f), "lib/%s/%s" % (abi, f))
 PY
 
 echo "== align + sign"
