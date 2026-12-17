@@ -25,14 +25,22 @@ Everything here is decided in `src/gpu_profile.c` from the values
 | Device reports | Renderer | Why |
 | --- | --- | --- |
 | Adreno 1xx–5xx (`Adreno (TM) 540`, `505`, `530`, …) | Vulkan, generated shaders (`frag_spv` + `vsh_spv`) | Its shader compiler's cost is superlinear in unrolled code: the combiner interpreter is an unrolled 8-stage shader and on an Adreno 540 four stages take **37.7 s per pipeline** and eight stages never finish. The generated per-state combiner and vertex-program modules are straight-line code the same driver compiles in milliseconds (OnePlus 5: 2–4 ms typical, 0.4–1.9 s for one cold pipeline), so this generation runs the Vulkan path: 480p Snow Jam 20–25 FPS in the first minute, GPU 17.7 ms — there the guest CPU is the frame limit (35 ms/frame). |
-| Adreno 6xx (`610`–`690`) | Vulkan | Compiles the combiner in milliseconds; this is the generation the Vulkan path was tuned on. On Vulkan 1.3 drivers it takes the render pass path (see below). |
-| Adreno 7xx / 8xx | Vulkan | Current generation, full feature set. Render pass path on Vulkan 1.3 drivers, like every Adreno. |
-| Mali-G / Immortalis | Vulkan | Compiles the shader set. Vulkan 1.1 parts take the render pass path (`VK_KHR_dynamic_rendering` is absent), which is the same path Adreno 6xx uses. |
-| Xclipse (RDNA-based) | Vulkan | Verified on an S24: dynamic rendering path, 60 fps. |
+| Adreno 6xx (`610`–`690`) | Vulkan, generated shaders (`frag_spv` + `vsh_spv`) | Mid-range; Panel auto is capped at 720p (tier 1). This is the generation the Vulkan path was tuned on; the interpreter also compiles here (`RECOMP_VKR_FRAG_SPV=0`, `RECOMP_VSH_SPV=0`). On Vulkan 1.3 drivers it takes the render pass path (see below). |
+| Adreno 7xx / 8xx | Vulkan, generated shaders (`frag_spv` + `vsh_spv`) | Current generation, full feature set. Render pass path on Vulkan 1.3 drivers, like every Adreno. |
+| Mali-G / Immortalis | Vulkan, generated shaders (`frag_spv` + `vsh_spv`) | The interpreter builds here and the generated modules have not been run on a Mali device yet (`RECOMP_VKR_FRAG_SPV=0`, `RECOMP_VSH_SPV=0` put the interpreter back). Vulkan 1.1 parts take the render pass path (`VK_KHR_dynamic_rendering` is absent), which is the same path Adreno 6xx uses. |
+| Xclipse (RDNA-based) | Vulkan, generated shaders (`frag_spv` + `vsh_spv`) | Verified on an S24: dynamic rendering path, 60 fps; the generated shaders cut the 1080p race's GPU time from 9.7–10.3 ms to 6.7–7.5 ms (59.7 FPS, 1% low 41.2). |
 | PowerVR | Vulkan, generated shaders (`frag_spv` + `vsh_spv`) | A GE8320 (Galaxy Tab A7 Lite, driver 1.386.1368) never returned from the interpreter's pipeline and the stall guard fell back to software (0.5 FPS in a race); the generated modules compile in 50-300 ms on the same driver and the render pass path draws the race correctly at about 2 FPS (CPU-bound: ~1.1 s of CPU per race frame on Cortex-A53 cores). |
 | `SwiftShader`, `llvmpipe`, `lavapipe` | **software** | A software Vulkan device is slower than the port's own rasteriser on the same CPU. |
 
 Anything not matched is tried as a normal GPU.
+
+Every Vulkan family draws with the generated combiner and vertex shaders
+(`frag_spv.c`, `vsh_spv.c`) by default: one SPIR-V module per combiner state
+and one per guest vertex program. `RECOMP_VKR_FRAG_SPV=0` and
+`RECOMP_VSH_SPV=0` put the interpreter back (a specialization-constant
+module per state). On an Xclipse 940 the generated shaders cut the 1080p
+race's GPU time from 9.7–10.3 ms to 6.7–7.5 ms; on Adreno 5xx and PowerVR
+the interpreter's pipeline never compiles.
 
 Adreno devices (vendor `0x5143`) take the render pass path even on a Vulkan 1.3
 driver: the cached render passes cost less than a `vkCmdBeginRendering` per

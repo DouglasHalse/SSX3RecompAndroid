@@ -51,16 +51,24 @@ int main(void)
     CHECK(classify("Adreno (TM) 530").use_sw == 0);
     CHECK(classify("Adreno (TM) 610").use_sw == 0);
     CHECK(!strcmp(classify("Adreno (TM) 610").family, "adreno-6xx"));
-    CHECK(classify("Adreno (TM) 610").frag_spv == 0);
+    CHECK(classify("Adreno (TM) 610").frag_spv == 1);
+    CHECK(classify("Adreno (TM) 610").vsh_spv == 1);
     CHECK(classify("Adreno (TM) 650").use_sw == 0);
     CHECK(!strcmp(classify("Adreno (TM) 740").family, "adreno-7xx"));
+    CHECK(classify("Adreno (TM) 740").frag_spv == 1);
     CHECK(!strcmp(classify("Adreno (TM) 830").family, "adreno-8xx"));
+    CHECK(classify("Adreno (TM) 830").vsh_spv == 1);
 
-    /* Other vendors keep the GPU. */
+    /* Other vendors keep the GPU, and every family draws with the generated
+     * shaders. */
     CHECK(classify("Mali-G72").use_sw == 0);
     CHECK(!strcmp(classify("Mali-G72").family, "mali"));
+    CHECK(classify("Mali-G72").frag_spv == 1);
+    CHECK(classify("Mali-G72").vsh_spv == 1);
     CHECK(classify("Xclipse 940").use_sw == 0);
     CHECK(!strcmp(classify("Xclipse 940").family, "xclipse"));
+    CHECK(classify("Xclipse 940").frag_spv == 1);
+    CHECK(classify("Xclipse 940").vsh_spv == 1);
     CHECK(!strcmp(classify("PowerVR Rogue GE8320").family, "powervr"));
     CHECK(classify("PowerVR Rogue GE8320").frag_spv == 1);
     CHECK(classify("PowerVR Rogue GE8320").vsh_spv == 1);
@@ -73,6 +81,8 @@ int main(void)
     /* Unknown devices are tried as a normal GPU. */
     CHECK(classify("Some New GPU").use_sw == 0);
     CHECK(!strcmp(classify("Some New GPU").family, "unknown"));
+    CHECK(classify("Some New GPU").frag_spv == 1);
+    CHECK(classify("Some New GPU").vsh_spv == 1);
 
     /* First-run render height: the panel's height, capped by GPU tier. */
     CHECK(gpu_profile_default_height(2, 1440) == 1440);

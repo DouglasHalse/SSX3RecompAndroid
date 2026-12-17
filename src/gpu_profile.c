@@ -166,8 +166,13 @@ GpuProfile gpu_profile_classify(const char *device_name, unsigned vendor_id,
     g.reason = "no rule matches this device, so it is tried as a normal GPU";
     g.use_sw = 0;
     g.tier = 1;
-    g.frag_spv = 0;
-    g.vsh_spv = 0;
+    /* Every GPU family draws with the generated combiner and vertex shaders
+     * (frag_spv.c, vsh_spv.c): on an Xclipse 940 they cut the 1080p race's
+     * GPU time from 9.7-10.3 to 6.7-7.5 ms, and Adreno 5xx / PowerVR
+     * compilers cannot build the interpreter's pipeline at all. The env vars
+     * RECOMP_VKR_FRAG_SPV=0 and RECOMP_VSH_SPV=0 put the interpreter back. */
+    g.frag_spv = 1;
+    g.vsh_spv = 1;
 
     model = name_has(device_name, "Adreno") ? model_number(device_name) : 0;
     gen = model / 100;
@@ -179,13 +184,11 @@ GpuProfile gpu_profile_classify(const char *device_name, unsigned vendor_id,
         g.family = "adreno-5xx";
         g.tier = 0;
         g.use_sw = 0;
-        g.frag_spv = 1;
-        g.vsh_spv = 1;
         g.reason = "generated combiner and vertex shaders; its compiler cannot build the interpreter";
     } else if (model && gen == 6) {
         g.family = "adreno-6xx";
         g.tier = 1;
-        g.reason = "combiner shader compiles in milliseconds on this generation";
+        g.reason = "generated combiner and vertex shaders; the interpreter also compiles here";
     } else if (model && gen == 7) {
         g.family = "adreno-7xx";
         g.tier = 2;
@@ -208,8 +211,6 @@ GpuProfile gpu_profile_classify(const char *device_name, unsigned vendor_id,
          * 50-300 ms there, as on Adreno 5xx. */
         g.family = "powervr";
         g.tier = 0;
-        g.frag_spv = 1;
-        g.vsh_spv = 1;
         g.reason = "generated combiner and vertex shaders; its compiler cannot build the interpreter";
     } else if (name_has(device_name, "SwiftShader") || name_has(device_name, "llvmpipe")
                || name_has(device_name, "lavapipe")) {
