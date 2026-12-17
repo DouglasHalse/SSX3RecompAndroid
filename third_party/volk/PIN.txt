@@ -1,0 +1,3 @@
+volk: tag 1.4.350 (zeux/volk), MIT; volk.h sha256 479bab725a424d54715fe9e54b1a69b344a9c36fb617c9aa2cc4289814d8acdf,
+volk.c sha256 698571dde0c43bc296ab5997ffebf5d8176a9d9e586894590069dbae5ace3c68
+Vulkan-Headers: tag vulkan-sdk-1.4.350.0 (KhronosGroup/Vulkan-Headers), Apache-2.0
