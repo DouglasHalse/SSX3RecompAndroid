@@ -68,9 +68,18 @@ static const char *build_stamp(void)
 #endif
 }
 
+/* The custom driver selected in recomp.cfg (RECOMP_VK_DRIVER="turnip");
+ * unset or "system" is the phone's own driver. */
+static const char *current_driver(void)
+{
+    const char *d = getenv("RECOMP_VK_DRIVER");
+
+    return (d && *d && strcmp(d, "system")) ? d : "";
+}
+
 static int persisted_software(void)
 {
-    char path[600], line[256], stamp[80] = "";
+    char path[600], line[256], stamp[80] = "", drv[40] = "";
     FILE *f;
     int sw = 0;
 
@@ -99,10 +108,17 @@ static int persisted_software(void)
             snprintf(s_persisted_why, sizeof s_persisted_why, "%s", v);
         else if (!strcmp(p, "version"))
             snprintf(stamp, sizeof stamp, "%s", v);
+        else if (!strcmp(p, "driver"))
+            snprintf(drv, sizeof drv, "%s", v);
         else if (!strcmp(p, "renderer") && !strcmp(v, "sw"))
             sw = 1;
     }
     fclose(f);
+    /* A record belongs to the driver that made it: the Turnip package and the
+     * phone's own driver are different code; one stalling says nothing about
+     * the other. Files without a driver line are the system driver's. */
+    if (sw && strcmp(drv, current_driver()))
+        return 0;
     if (sw && strcmp(stamp, build_stamp())) {
         fprintf(stderr, "[GPU] gpu.cfg was written by %s, this build is %s: "
                         "trying the GPU again\n",
@@ -132,7 +148,8 @@ void gpu_profile_persist_software(const char *why)
                "# pipeline. Delete this file to try Vulkan on this device again;\n"
                "renderer=sw\n"
                "version=%s\n"
-               "reason=%s\n", build_stamp(), clean);
+               "driver=%s\n"
+               "reason=%s\n", build_stamp(), current_driver(), clean);
     fclose(f);
 }
 
