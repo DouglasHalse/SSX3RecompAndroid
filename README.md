@@ -77,14 +77,15 @@ edges), Snow Jam from `RECOMP_AUTONAV=race`, one minute:
 
 | Device | GPU | Vulkan | Renderer | Race | GPU time | What was checked |
 |---|---|---|---|---|---|---|
-| Samsung Galaxy S24 (SM-S921B), Android 16, arm64 | Samsung Xclipse 940 (AMD RDNA 3 based) | 1.3 | dynamic rendering, generated combiner and vertex shaders | 1080p (2340x1080 in the race): 59.7 FPS average, 1% low 41.2 | 6.7-7.5 ms at 1080p | Boot, menus, races, save, load, in-game delete, audio at 48 kHz, on-screen controls |
-| Samsung Galaxy Tab A7 Lite (SM-T220), Android 14, arm64 | PowerVR Rogue GE8320, driver 1.386.1368 | 1.1 | render pass path, generated combiner and vertex shaders | 480p (804x480): about 2 FPS in the race (frames 300-900 ms), 13 FPS over the first minute including the menus | 9-20 ms | Boot, menus, Snow Jam race (Vulkan) |
-| OnePlus 5 (A5000), Android 10, arm64 | Adreno 540, driver 512.415.0 | 1.1 | render pass path, generated combiner and vertex shaders | 480p (853x480, Panel auto is capped at 480p on this tier): 38-47 FPS average, 1% low 9-27, five runs | 12-19 ms | Boot, menus, Snow Jam race (Vulkan); save/load, audio and the touch pad were not separately checked |
+| Samsung Galaxy S24 (SM-S921B), Android 16, arm64 | Samsung Xclipse 940 (AMD RDNA 3 based) | 1.3 | dynamic rendering, generated combiner and vertex shaders | 1080p (2340x1080 in the race): 59.5 FPS average, 1% low 38.1; 480p (1040x480): 59.6 FPS, 1% low 39.6 | 7.2-7.5 ms at 1080p, 3.9-4.0 ms at 480p | Boot, menus, races, save, load, in-game delete, audio at 48 kHz, on-screen controls |
+| Samsung Galaxy Tab A7 Lite (SM-T220), Android 14, arm64 | PowerVR Rogue GE8320, driver 1.386.1368 | 1.1 | render pass path, generated combiner and vertex shaders | 480p (804x480): about 2 FPS in the race (frames 300-900 ms), 13-15 FPS over the first minute including the menus | 9-20 ms | Boot, menus, Snow Jam race (Vulkan) |
+| OnePlus 5 (A5000), Android 10, arm64 | Adreno 540, driver 512.415.0 | 1.1 | render pass path, generated combiner and vertex shaders | 480p (853x480, Panel auto is capped at 480p on this tier): 38-48 FPS average, 1% low 9-27, six runs | 12-19 ms | Boot, menus, Snow Jam race (Vulkan); save/load, audio and the touch pad were not separately checked |
 | Android emulator, x86-64 | SwiftShader (software Vulkan) | 1.3 | software | - | - | Used to test logic and input; far too slow to play |
 
 The OnePlus 5 is CPU-bound: the guest threads keep ~2.1 cores busy (50 ms of CPU
 per 24 ms frame) and its numbers move with the phone's state — 38-47 FPS cool
-and charged, 22-29 FPS measured after an hour of back-to-back runs. Its software
+and charged, 22-29 FPS measured after an hour of back-to-back runs (44-50 ms of CPU
+per 21-24 ms frame). Its software
 rasteriser reaches 12 FPS at the same settings. The Tab A7 Lite is CPU-bound
 harder still (about 1.1 s of CPU per race frame on its Cortex-A53 cores; its
 software rasteriser managed 0.5 FPS in the race).
@@ -109,7 +110,7 @@ lacked.
 combiner state (`frag_spv.c`) and per guest vertex program (`vsh_spv.c`) by default on
 all Vulkan devices; the interpreter stays as the opt-out (`RECOMP_VKR_FRAG_SPV=0`,
 `RECOMP_VSH_SPV=0`). On the S24 they cut the GPU time of the 1080p race from 9.7-10.3 ms
-to 6.7-7.5 ms (59.7 FPS, 1% low 41.2 against 35.4). Adreno 1xx-5xx and PowerVR shader
+to 6.7-7.5 ms (FPS stays at the 60 cap either way). Adreno 1xx-5xx and PowerVR shader
 compilers cannot build the interpreter at all (on an Adreno 540 four stages take 37.7 s
 per pipeline and eight never finish; a PowerVR GE8320 never returned from one) while the
 generated straight-line modules compile in milliseconds there — measured on an Adreno
