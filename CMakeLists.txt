@@ -259,6 +259,9 @@ if(EMSCRIPTEN)
     target_compile_definitions(${PROJECT_NAME} PRIVATE SSX3_VULKAN=1)
 elseif(SSX3_VULKAN)
     add_subdirectory(src/vk ${CMAKE_BINARY_DIR}/vk)
+    # vkr_selftest compiles src/gpu_profile.c, which includes build_info.h.
+    target_include_directories(vkr_selftest PRIVATE ${CMAKE_BINARY_DIR})
+    add_dependencies(vkr_selftest ssx3_build_info)
     target_sources(${PROJECT_NAME} PRIVATE src/vk/vkr_backend.c src/vk/vkr_hdtex.c)
     target_include_directories(${PROJECT_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/vk ${XBOXRECOMP_DIR}/src/kernel)
