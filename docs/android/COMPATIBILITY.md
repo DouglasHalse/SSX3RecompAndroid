@@ -51,6 +51,16 @@ The Android launcher's automatic *Panel* render resolution is capped by the
 tier the table above gives the device: 720p on tier 1 (Adreno 6xx, Mali) and
 480p on tier 0; an explicit resolution is used as chosen.
 
+A custom driver can be selected in the launcher (**Advanced → GPU driver**):
+**System** (default, the phone's own libvulkan) or the bundled Mesa Turnip
+package (`android/assets/gpu_driver/turnip_v26.0.0_r8.zip`, K11MCH1
+AdrenoToolsDrivers v26.0.0 R8, Vulkan 1.4.335, MIT). Turnip has devices for
+Adreno 6xx–8xx only; on any other GPU, or an Adreno 5xx, the loader finds no
+Vulkan device and the port falls back to the system driver with a `[VKDRV]`
+log line (see `docs/android/GPU-DRIVER.md`). It is not a performance feature on
+this port — the guest CPU is the frame limit — it is for GPUs whose stock
+driver misbehaves.
+
 ## The stall guard
 
 `vkCreateGraphicsPipelines` cannot be cancelled. When a driver never returns
