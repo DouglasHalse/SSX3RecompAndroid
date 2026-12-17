@@ -757,15 +757,31 @@ void sub_0009C7A0(void)
  * (who opened it: 0x1F = "enter the lodge?"). */
 extern void sub_000C4C20_gen(void);
 
-static uint32_t s_station_id = 0xFFFFFFFFu;   /* the station whose gate the rider is at */
+/* Track/station table in the XBE image (docs/station-notes.md): 23 rows of
+ * 0x64 bytes, id 0..0x16; 0x17 is the phase-14 "no station" sentinel, not
+ * a row. Row +4 is the ASCII name, +0x58 the is_station flag. */
+#define TRACK_TABLE 0x002FE0D8u
+#define TRACK_SZ    0x64u
+#define TRACK_N     0x17u
+
+/* The game's current track/station id: sub_0004FD70() = [0x367F88]. */
+static uint32_t current_station(void)
+{
+    uint32_t id = MEM32(0x00367F88u);
+    if (id >= TRACK_N) return 0xFFFFFFFFu;
+    if (!MEM32(TRACK_TABLE + id * TRACK_SZ + 0x58u))
+        return 0xFFFFFFFFu;
+    return id;
+}
 
 static const char *station_name(uint32_t id)
 {
-    static char buf[32];
-    switch (id) {
-    case 0x17: return "Green Base Station";
+    static char buf[40];
+    if (id >= TRACK_N) {
+        snprintf(buf, sizeof buf, "no station (id 0x%X)", id);
+        return buf;
     }
-    snprintf(buf, sizeof buf, "station %u", id);
+    snprintf(buf, sizeof buf, "%.39s", (const char *)XBOX_PTR(TRACK_TABLE + id * TRACK_SZ + 4u));
     return buf;
 }
 
@@ -775,9 +791,9 @@ void sub_000C4C20(void)
     uint32_t type = MEM32(g_esp + 4);
     if (on < 0) on = getenv("RECOMP_STATION_TRACE") != NULL;
     if (type == 0x1F)
-        log_msg(LOG_INFO, "PLAY", "at the lodge of %s: enter? (prompt)", station_name(s_station_id));
+        log_msg(LOG_INFO, "PLAY", "at the lodge of %s: enter? (prompt)", station_name(current_station()));
     else if (type == 0x21)
-        log_msg(LOG_INFO, "PLAY", "at the transport of %s (prompt)", station_name(s_station_id));
+        log_msg(LOG_INFO, "PLAY", "at the transport of %s (prompt)", station_name(current_station()));
     else
         log_msg(LOG_DEBUG, "PLAY", "in-game screen type 0x%X opened", type);
     if (on) {
@@ -798,8 +814,9 @@ void sub_000C4C20(void)
  * Station gate objects (lodge / transport): sub_000D5A60 is their per-frame
  * method; +0x10 state (0 = rider at the gate -> prompt), +0x14 kind (0 =
  * lodge -> in-game screen 0x1F "enter the lodge?", 2 = screen 0x21),
- * +0x0C/+0x1C flags, +0x18 a station id. RECOMP_STATION_TRACE=1 logs each
- * object's fields whenever they change.
+ * +0x0C/+0x1C flags, +0x18 the ride's track id (0x17 sentinel at a gate
+ * prompt). RECOMP_STATION_TRACE=1 logs each object's fields whenever they
+ * change.
  */
 extern void sub_000D5A60_gen(void);
 
@@ -811,15 +828,13 @@ void sub_000D5A60(void)
     uint32_t o = g_ecx;
     uint32_t before = o >= 0x10000u ? MEM32(o + 0x10) : 0;
     if (on < 0) on = getenv("RECOMP_STATION_TRACE") != NULL;
-    if (o >= 0x10000u)
-        s_station_id = MEM32(o + 0x18);   /* its prompt opens from inside this call */
     sub_000D5A60_gen();
     if (o >= 0x10000u) {
         uint32_t after = MEM32(o + 0x10), kind = MEM32(o + 0x14);
         /* 0 rider at the gate, 1 prompt up, 2 answered, 3 said no */
         if (after != before && after == 3 && before == 2)
             log_msg(LOG_INFO, "PLAY", "said no to the %s of %s", kind == 0 ? "lodge" : "transport",
-                    station_name(MEM32(o + 0x18)));
+                    station_name(current_station()));
     }
     if (on && o >= 0x10000u) {
         int i;
