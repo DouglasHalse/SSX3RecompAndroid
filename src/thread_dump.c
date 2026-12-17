@@ -189,6 +189,29 @@ static void dump_tasks(void)
     closedir(d);
 }
 
+/* The game's disc-problem halt (docs/ea930-halt-notes.md): eagl's retry
+ * budget runs out, sub_000E9680 sets 0x3716C0, and sub_000EA930 draws the
+ * message and spins holding the renderer lock, so every later present
+ * blocks. Printed with each dump so a black-screen report says why. */
+static int guest_readable(uint32_t va)
+{
+    return (va >= 0x00010000u && va < 0x00400000u)
+        || (va >= 0x80000000u && va < 0x84000000u);
+}
+
+static void halt_dump(void)
+{
+    uint32_t flag = 0, retries = 0, cb = 0, drive = 0;
+
+    if (guest_readable(0x003716C0u)) flag = MEM8(0x003716C0u);
+    if (guest_readable(0x00334E68u)) retries = MEM32(0x00334E68u);
+    if (guest_readable(0x00334E54u)) cb = MEM32(0x00334E54u);
+    if (guest_readable(0x00334E70u)) drive = MEM32(0x00334E70u);
+    WD_PRINT("[HALT] 0x3716C0=%u eagl retries=0x334E68=%u cb=0x334E54=%08X drive=0x334E70=%08X%s\n",
+            (unsigned)flag, (unsigned)retries, (unsigned)cb, (unsigned)drive,
+            flag ? "  the game raised the disc-problem halt (eagl retries exhausted)" : "");
+}
+
 static void dump_all(const char *why)
 {
     long self = HOST_TID();
@@ -225,6 +248,7 @@ static void dump_all(const char *why)
     }
 #endif
     ssx3_StreamDump();
+    halt_dump();
     dump_tasks();
     WD_PRINT("[THREADS] ---- end ----\n");
     fflush(stderr);
@@ -501,6 +525,23 @@ void ssx3_StackOfThread(unsigned long tid, const char *why)
 
 static char s_mem_spec[512];  /* from the trigger file, if it had content */
 
+/* See the POSIX side: the disc-problem halt flag (docs/ea930-halt-notes.md). */
+static void halt_dump(void)
+{
+    uint32_t flag = 0, retries = 0, cb = 0, drive = 0;
+
+    __try {
+        flag = MEM8(0x003716C0u);
+        retries = MEM32(0x00334E68u);
+        cb = MEM32(0x00334E54u);
+        drive = MEM32(0x00334E70u);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    WD_PRINT("[HALT] 0x3716C0=%u eagl retries=0x334E68=%u cb=0x334E54=%08X drive=0x334E70=%08X%s\n",
+            (unsigned)flag, (unsigned)retries, (unsigned)cb, (unsigned)drive,
+            flag ? "  the game raised the disc-problem halt (eagl retries exhausted)" : "");
+}
+
 static unsigned long g_cpu_tid, g_cpu_ms;
 static long g_cpu_waiting;
 static char g_draw_info[200];
@@ -622,6 +663,7 @@ static void td_dump(const char *why)
         extern void ssx3_StrmTraceDump(void);
         ssx3_JobTraceDump();
         ssx3_StreamDump();
+        halt_dump();
         ssx3_StrmTraceDump();
     }
     WD_PRINT("[THREADS-END]\n");   /* tools/race_test.ps1 waits for this */
