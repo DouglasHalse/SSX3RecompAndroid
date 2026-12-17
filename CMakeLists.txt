@@ -126,6 +126,17 @@ elseif(ANDROID)
     add_library(${PROJECT_NAME} SHARED ${GAME_SOURCES} ${RECOMP_GEN_SOURCES}
                 src/android/sdl_main.c)
     set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "main")
+
+    # libadrenotools (BSD-2) and its four hook libraries: the custom GPU
+    # driver loader. The hooks must land beside libmain.so (nativeLibraryDir)
+    # and inherit the 16 KB page link option above; the hook binaries end up
+    # under build-android/adrenotools/src/hook/.
+    enable_language(CXX)
+    add_subdirectory(third_party/libadrenotools ${CMAKE_BINARY_DIR}/adrenotools)
+    target_include_directories(${PROJECT_NAME} PRIVATE third_party/libadrenotools/include)
+    target_link_libraries(${PROJECT_NAME} PRIVATE adrenotools)
+    add_dependencies(${PROJECT_NAME} main_hook file_redirect_hook gsl_alloc_hook hook_impl)
+    target_sources(${PROJECT_NAME} PRIVATE src/android/vk_driver.c)
     set_source_files_properties(src/main.c PROPERTIES COMPILE_DEFINITIONS "main=ssx3_main")
     set_source_files_properties(src/android/sdl_main.c PROPERTIES COMPILE_DEFINITIONS "")
 
