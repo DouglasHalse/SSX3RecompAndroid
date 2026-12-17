@@ -26,7 +26,13 @@ line by its `[TAG]` prefix from a table (`[KERNEL]`, `[CS]`, `[PATH]`,
 `[FILE]` -> TRACE; `[STATE]`, `[DRAWDIST]` and any other tag -> DEBUG;
 `[GATHER]`, `[NV2A-WARN]` -> WARN; failures -> ERROR; `[CRASH]` ->
 CRITICAL), indented continuation lines take the level of the line above,
-and drops what is below the level. The same message again is written once
+and drops what is below the level. The toolkit's own `xbox_log()` lines
+(`[HH:MM:SS.mmm] LEVEL [SUBSYS] msg`, written to stderr) are graded from
+their LEVEL field; `RECOMP_LOG_LEVEL` sets the toolkit level too
+(`XBOX_LOG_LEVEL` overrides, default WARN). On Android one reader grades
+the whole session (sdl_main.c's pipe reader -> `ssx3_log_pump_line()`).
+`scripts/check_log_tags.py` checks the raw `[TAG]` lines against `k_tags`.
+The same message again is written once
 with "(repeated N more times)". Switching on a `RECOMP_*_TRACE` /
 `*_STATS` / `*_DIAG` diagnostic without a level makes `debug` the default.
 
@@ -176,3 +182,5 @@ log; the launcher's "Open logs" selects it.
   nv2a_pb_exec.c now calls a hook when no backend is installed (nv2a_exec_set_sw_flip_hook)
   and main.c registers ssx3_PerfFlip on it. Checked on the S24: minute line at debug,
   event summary and slow-stretch WARN at info (autopilot race to the finish).
+
+- 2026-12-17: one graded path on Android and the toolkit log in it. `xbox_log()` writes to stderr (no `xbox_kernel.log`), its level follows `RECOMP_LOG_LEVEL` (`XBOX_LOG_LEVEL` overrides; default WARN), the init thunk-table inventory is DEBUG and `grade()` reads the toolkit line format. `sdl_main.c`'s pipe reader calls `ssx3_log_pump_line()` (grade, level filter, flight recorder, repeats) and `log_pump_start()` starts no second pipe on Android; `thread_dump.c` prints through stderr too. `scripts/check_log_tags.py`: 0 missing; `k_tags` gained `[ANDROID]`, `[SETTINGS]`, `[UNIMPL]`, `[CAM] modern race camera on`, `[FPS30]`, `[THREADS]`/`[THREAD]`/`[TASK]`. OnePlus 5: default run 126 logcat lines, 0 TRACE/DEBUG, toolkit WARN (`AvSendTVEncoderOption`, thunk summary) present; errors-only run: the `[SESSION]` header alone.

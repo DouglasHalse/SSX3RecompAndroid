@@ -30,7 +30,7 @@ extern int ssx3_main(int argc, char **argv);        /* src/main.c, -Dmain=ssx3_m
 extern void xbox_FramebufferWindowRunHere(void);    /* toolkit: fb_present_sdl.c */
 extern void ssx3_SettingsLoad(void);                /* src/settings.c */
 extern void ssx3_SettingsPageInstall(void);        /* src/settings_page.c */
-extern void ssx3_log_raw(const char *line);        /* src/log.c, the one file writer */
+extern void ssx3_log_pump_line(const char *line);   /* src/log.c: grade, filter, write */
 
 static int    s_argc;
 static char **s_argv;
@@ -52,7 +52,7 @@ static void *log_reader(void *unused)
         for (ssize_t i = 0; i < r; i++) {
             if (buf[i] == '\n' || n >= sizeof line - 1) {
                 line[n] = 0;
-                ssx3_log_raw(line);
+                ssx3_log_pump_line(line);
                 n = 0;
             } else if (buf[i] != '\r') {
                 line[n++] = buf[i];
