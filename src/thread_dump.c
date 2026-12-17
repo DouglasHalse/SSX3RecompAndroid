@@ -45,26 +45,11 @@
 
 #include "recomp/gen/recomp_types.h"
 extern void print_guest_stack(void);
-/* Bionic sends an app's stderr nowhere and log_pump_start() is Windows-only, so
- * every line this file prints has to reach the log itself or it is lost. */
-#if defined(__ANDROID__)
-#include <android/log.h>
-#include <stdarg.h>
-static void wd_print(const char *fmt, ...)
-{
-    char b[512];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(b, sizeof b, fmt, ap);
-    va_end(ap);
-    __android_log_print(ANDROID_LOG_INFO, "SSX3", "%s", b);
-}
-#define WD_PRINT(...) wd_print(__VA_ARGS__)
-#else
+/* stderr is the port's log pipe on every platform: on Android sdl_main.c's
+ * reader hands each line to log.c's pump (grade, level filter, stderr.log and
+ * logcat), so these lines follow RECOMP_LOG_LEVEL like the rest. */
 #include <stdio.h>
 #include <stdarg.h>
-/* The desktop builds (Windows, Linux) print to stderr; the Android branch above
- * is the one that goes through logcat. */
 static void wd_print(const char *fmt, ...)
 {
     va_list ap;
@@ -73,7 +58,6 @@ static void wd_print(const char *fmt, ...)
     va_end(ap);
 }
 #define WD_PRINT(...) wd_print(__VA_ARGS__)
-#endif
 
 
 #if defined(__EMSCRIPTEN__)

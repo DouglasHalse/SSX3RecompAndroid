@@ -25,7 +25,7 @@ mods/
   texture the game decodes as `<key>_<w>x<h>_f<format>.tga`, so you can find the key of the one you want to change.
   The enabled mods' packs come before the HD pack, in the same order as the files; `RECOMP_HDTEX=0` turns off only
   the HD pack.
-- The session log says which mods are on (`[SETTINGS] asset mods: ...`); `xbox_kernel.log` names each file a mod
-  replaced, once.
+- The session log says which mods are on (`[SETTINGS] asset mods: ...`) and names each file a mod
+  replaced, once (`INFO [PATH ] asset mod ... replaces ...` from the toolkit log).
 
 Mods ship only their own work: no files from the game.
