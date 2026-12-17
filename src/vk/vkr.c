@@ -833,6 +833,11 @@ static void report_write(const char *path, const char *vulkan, const char *devic
     if (vulkan) fprintf(f, "vulkan=%s\n", vulkan);
     if (device) fprintf(f, "device=%s\n", device);
     if (why) fprintf(f, "why=%s\n", why);
+    {
+        const char *d = getenv("RECOMP_VK_DRIVER");
+        if (d && *d && strcmp(d, "system"))
+            fprintf(f, "driver=%s\n", d);
+    }
     fclose(f);
 }
 
