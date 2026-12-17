@@ -3595,3 +3595,18 @@ void sub_00012B30(void)
             "%u track paths)", sec & 0xFF, var, (g_eax & 0xFF) ? "loaded" : "skipped", MEM8(0x00367F90u),
             MEM8(0x00367F92u), MEM32(0x00371CA0u), MEM32(0x00371CA8u));
 }
+
+/* The disc-problem halt flag (docs/ea930-halt-notes.md): sub_000E9680 is the
+ * eagl file layer's "retry budget exhausted" callback (settings block
+ * 0x00334E48, +0x0C) and the only writer of [0x003716C0]; the halt task
+ * sub_000EA930 then draws the disc message and spins holding the renderer
+ * lock. Logged the moment the file layer gives up so a black-screen report
+ * names the cause. Called only indirectly through the settings block. */
+extern void sub_000E9680_gen(void);
+
+void sub_000E9680(void)
+{
+    log_msg(LOG_ERROR, "DISC", "disc-problem halt flagged: eagl file retries exhausted (retry count %u)",
+            MEM32(0x00334E68u));
+    sub_000E9680_gen();
+}
