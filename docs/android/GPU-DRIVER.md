@@ -3,7 +3,8 @@
 **Advanced → GPU driver** in the launcher chooses the Vulkan driver:
 
 - **System** (default): the phone's own `libvulkan.so`.
-- **Turnip**: a bundled Mesa Turnip package (MIT, v26.0.0 R8, Vulkan 1.4.335).
+- **Turnip**: a bundled Mesa Turnip package (MIT, v26.0.0 R8, Vulkan 1.4.335),
+  for Adreno 6xx–8xx on **Android 11 (API 30) or newer** (see below).
 
 The choice is written into `recomp.cfg` as `RECOMP_VK_DRIVER=system|turnip`
 plus, when Turnip is chosen, `RECOMP_VK_HOOK_DIR` (the app's
@@ -12,9 +13,12 @@ plus, when Turnip is chosen, `RECOMP_VK_HOOK_DIR` (the app's
 `files/gpu_drivers/turnip/`; adrenotools and Android's linker refuse to
 dlopen from `/sdcard`) and `RECOMP_VK_DRIVER_LIB` (the `.so` name read from
 the package's `meta.json`). `src/android/vk_driver.c` opens the driver with
-`adrenotools_open_libvulkan()` and probes it with a throw-away instance: a
-driver that yields no Vulkan device for this GPU is refused and the port
-falls back to the system driver before the renderer starts. `src/vk` resolves
+`adrenotools_open_libvulkan()` and probes it with a throw-away instance: the
+probe looks at the answering physical device's name and only accepts a driver
+that reports itself as `Turnip …` (libadrenotools falls back to the vendor
+driver inside the same call when the custom `.so` cannot be loaded, so a
+working handle does not prove Turnip loaded). Anything else is refused and the
+port falls back to the system driver before the renderer starts. `src/vk` resolves
 every Vulkan entry point through volk (`third_party/volk`), initialised either
 from that custom loader or from the system one; `libmain.so` has no direct
 `libvulkan` import.
@@ -31,6 +35,13 @@ from that custom loader or from the system one; `libmain.so` has no direct
   `vulkan.ad07xx.so` (17,159,433 B). Built from Mesa main, MIT.
 - Supports Adreno 6xx, 7xx, 8xx (a610 and a644 are in Mesa's device table).
   NOT Adreno 5xx, NOT Mali / Xclipse / PowerVR.
+- **Needs Android 11 (API 30) or newer.** The packaged `vulkan.ad07xx.so`
+  imports bionic's C11 `call_once`, which bionic only exports from API 30
+  (`__INTRODUCED_IN(30)` in the NDK's `threads.h`); the package's `meta.json`
+  says `minApi: 27`, which is wrong. On Android 10 the `.so` cannot be loaded
+  at all (`dlopen failed: cannot locate symbol "call_once"`) and the port falls
+  back to the phone's driver, printing the same `no Vulkan device for this
+  GPU, using the system driver` line as an unsupported GPU.
 - The package is pinned by the file name and the sha256 above; updating it is
   a deliberate, re-tested commit.
 
@@ -49,7 +60,10 @@ from that custom loader or from the system one; `libmain.so` has no direct
 1. Install the APK, Options → ADVANCED → GPU driver → TURNIP, back, Play.
 2. `adb logcat -s SSX3 | grep -E "VKDRV|\[VKR\] (device|profile|path):"`
 
-   On an Adreno 6xx–8xx phone:
+   `[VKDRV]`, `[VKR] device:` and `[VKR] profile:` are INFO lines, visible at
+   the default log level (no `RECOMP_LOG_LEVEL=debug` needed).
+
+   On an Adreno 6xx–8xx phone (Android 11 or newer):
 
    ```
    [VKDRV] unpacked turnip: 17159433 bytes in /data/user/0/com.douglashalse.ssx3/files/gpu_drivers/turnip
@@ -58,7 +72,17 @@ from that custom loader or from the system one; `libmain.so` has no direct
    [VKR] profile: adreno-6xx, tier 1 (...)
    ```
 
-   On anything else (Xclipse, Adreno 5xx, Mali, PowerVR):
+   On an Android 11+ device Turnip has no support for (Xclipse, Adreno 5xx,
+   Mali, PowerVR) the probe sees no `Turnip …` device:
+
+   ```
+   [VKDRV] driver=turnip: no Vulkan device for this GPU, using the system driver
+   [VKR] device: <the phone's own GPU> ...
+   ```
+
+   On Android 10 (any GPU) the bundled `.so` cannot be loaded (no `call_once`);
+   libadrenotools falls back to the phone's driver inside the same call and the
+   device-name check refuses it — the same fallback line:
 
    ```
    [VKDRV] driver=turnip: no Vulkan device for this GPU, using the system driver

@@ -55,9 +55,11 @@ A custom driver can be selected in the launcher (**Advanced → GPU driver**):
 **System** (default, the phone's own libvulkan) or the bundled Mesa Turnip
 package (`android/assets/gpu_driver/turnip_v26.0.0_r8.zip`, K11MCH1
 AdrenoToolsDrivers v26.0.0 R8, Vulkan 1.4.335, MIT). Turnip has devices for
-Adreno 6xx–8xx only; on any other GPU, or an Adreno 5xx, the loader finds no
-Vulkan device and the port falls back to the system driver with a `[VKDRV]`
-log line (see `docs/android/GPU-DRIVER.md`). It is not a performance feature on
+Adreno 6xx–8xx only and needs Android 11 (API 30) or newer (the bundled `.so`
+imports bionic's `call_once`); on any other GPU, an Adreno 5xx, or Android 10,
+the loader finds no Turnip device or cannot load the driver, and the port falls
+back to the system driver with a `[VKDRV]` log line (see
+`docs/android/GPU-DRIVER.md`). It is not a performance feature on
 this port — the guest CPU is the frame limit — it is for GPUs whose stock
 driver misbehaves.
 
