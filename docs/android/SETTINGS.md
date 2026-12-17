@@ -50,9 +50,9 @@ The launcher's own Settings screen still writes `recomp.cfg`, and its
 *Render resolution* row now offers the same choice as three values: the
 panel's short side, 720p, or the original 480. The launcher also writes
 `RECOMP_VK_HOOK_DIR`, `RECOMP_VK_DRIVER_DIR` and `RECOMP_VK_DRIVER_LIB` when
-Turnip is chosen. *Turnip* is Mesa's Vulkan driver for Adreno 6xx–8xx (see
-`docs/android/GPU-DRIVER.md`) and takes effect on the next start; the row is in
-the launcher's Settings screen only.
+Turnip is chosen. *Turnip* is Mesa's Vulkan driver for Adreno 6xx–8xx on
+Android 11 or newer (see `docs/android/GPU-DRIVER.md`) and takes effect on the
+next start; the row is in the launcher's Settings screen only.
 
 Each row writes the variable in its own grammar: `RECOMP_HDTEX` takes a
 directory name (`hd-textures`, or `0` for off), `RECOMP_MBLUR` a strength

@@ -147,11 +147,12 @@ public final class Settings {
                 new String[] {"Auto", "Vulkan", "Software"},
                 new String[] {"auto", "vk", "sw"}, 0));
         /* A custom Vulkan driver: the phone's own, or the bundled Mesa Turnip
-         * (Adreno 6xx-8xx only: Turnip has no device for other GPUs, and
-         * adrenotools refuses /sdcard; see GpuDrivers.java). System is the
-         * default. Takes effect the next time the game starts. */
+         * (Adreno 6xx-8xx only, and Android 11+: the .so needs call_once,
+         * which bionic only exports from API 30; Turnip has no device for
+         * other GPUs, and adrenotools refuses /sdcard; see GpuDrivers.java).
+         * System is the default. Takes effect the next time the game starts. */
         ALL.add(new Opt(ADVANCED, "GPU driver",
-                "Vulkan driver: the phone's own, or the bundled Turnip (Adreno 6xx-8xx)",
+                "Vulkan driver: the phone's own, or the bundled Turnip (Adreno 6xx-8xx, Android 11+)",
                 "vk_driver", "RECOMP_VK_DRIVER",
                 new String[] {"System", "Turnip"}, new String[] {"system", "turnip"}, 0));
     }
