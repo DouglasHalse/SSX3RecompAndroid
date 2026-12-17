@@ -509,6 +509,16 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
     if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
         uintptr_t fault_addr = ep->ExceptionRecord->ExceptionInformation[1];
 
+        /* NV2A interrupt registers (write-1-to-clear model, RECOMP_SWM_EXACT):
+         * the toolkit maps the status-register pages read-only and decodes the
+         * write that faulted. Must come before the crash report below: the
+         * aperture's host range is not always 0xFD000000..0xFE000000. */
+        {
+            extern int xbox_Nv2aIntrFault(void *ctx, uintptr_t fault_addr);
+            if (xbox_Nv2aIntrFault(ep->ContextRecord, fault_addr))
+                return EXCEPTION_CONTINUE_EXECUTION;
+        }
+
         /*
          * GPU register probe at 0xFD000000 range.
          * Some games probe NV2A registers directly. On real hardware this

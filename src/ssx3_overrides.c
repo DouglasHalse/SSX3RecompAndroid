@@ -2618,17 +2618,21 @@ void ssx3_StreamDump(void)
 extern void sub_00234BE0_gen(void);
 
 /*
- * Rescue for a lost fence wake (default on; RECOMP_BLOCK_RESCUE=0 off).
- * BlockOnTime's far path sleeps on the event at dev+0x1DBC with no timeout
- * until the GPU's NO_OPERATION(5) software method sets it, and returns after
- * one wake. In ~1 run in 10 the wake never comes: the main thread waited
- * 417 s for time 0x1ECF while the fence stood at 0x1ED3 -- already past it --
- * with the executor idle, and the race never loaded ("43%" with draws
- * stopped). A watchdog thread checks every millisecond: a wait older than
- * 2 ms (was 200 ms: each rescue was a visible hitch, and input pressed
- * during it could be lost; D3D's own wake for a reached fence often took
- * 25-45 ms -- the executor's idle wake waits 30 ms on a 16 ms clock) whose
- * time the fence has reached (D3D's own test: cur - time >= cur -
+ * Rescue for a lost fence wake (default on only with RECOMP_SWM_EXACT=0;
+ * RECOMP_BLOCK_RESCUE=0 off). BlockOnTime's far path sleeps on the event at
+ * dev+0x1DBC with no timeout until the GPU's NO_OPERATION(5) software method
+ * sets it, and returns after one wake. With the write-1-to-clear interrupt
+ * model (RECOMP_SWM_EXACT, the default) the wake is delivered by D3D's own
+ * handler on the guest's ack, so this watchdog does not wake anything; it is
+ * kept for the diagnostics below ([BLOCK-STUCK], RECOMP_GUESTCPU_STATS,
+ * RECOMP_SLOW_STACKS). In the old mode, ~1 run in 10 the wake never came: the
+ * main thread waited 417 s for time 0x1ECF while the fence stood at 0x1ED3 --
+ * already past it -- with the executor idle, and the race never loaded ("43%"
+ * with draws stopped). A watchdog thread checks every millisecond: a wait
+ * older than 2 ms (was 200 ms: each rescue was a visible hitch, and input
+ * pressed during it could be lost; D3D's own wake for a reached fence often
+ * took 25-45 ms -- the executor's idle wake waits 30 ms on a 16 ms clock)
+ * whose time the fence has reached (D3D's own test: cur - time >= cur -
  * fence) gets the wake it was owed, set from the host, and is logged as
  * [BLOCK-RESCUE] with the state of the software-method chain so the cause
  * can still be found. A wait whose time is NOT reached after 2 s is logged
@@ -2637,6 +2641,7 @@ extern void sub_00234BE0_gen(void);
 extern void xbox_Nv2aSwmDiag(char *buf, size_t n);
 extern uint32_t xbox_TickCountMs(void);
 extern int  xbox_KeSetEventFromHost(uint32_t guest_va);
+extern int  xbox_Nv2aSwmExact(void);
 
 static DWORD WINAPI block_rescue_thread(LPVOID unused)
 {
@@ -2755,6 +2760,8 @@ static DWORD WINAPI block_rescue_thread(LPVOID unused)
         fence = MEM32(MEM32(dev + 0x30));
         cur = MEM32(dev + 0x2C);
         if (cur - t >= cur - fence) {
+            if (xbox_Nv2aSwmExact())
+                continue;               /* exact model: no host rescue */
             if (since == rescued_call)
                 continue;               /* already woken; let it run */
             rescued_call = since;
@@ -2840,7 +2847,8 @@ extern void xbox_Nv2aSwmHandled(void);
 void sub_0023BA20(void)
 {
     sub_0023BA20_gen();
-    xbox_Nv2aSwmHandled();
+    if (!xbox_Nv2aSwmExact())
+        xbox_Nv2aSwmHandled();      /* RECOMP_SWM_EXACT=0 only */
 }
 
 /*
@@ -2865,7 +2873,7 @@ void sub_0023B490(void)
         const char *e = getenv("RECOMP_VBLANK_FAST_ACK");
         on = !(e && e[0] == '0');
     }
-    if (on && regs >= 0xFD000000u && regs < 0xFE000000u)
+    if (on && !xbox_Nv2aSwmExact() && regs >= 0xFD000000u && regs < 0xFE000000u)
         ST32(regs + 0x100, MEM32(regs + 0x100) & ~0x01000000u);
     sub_0023B490_gen();
 }
