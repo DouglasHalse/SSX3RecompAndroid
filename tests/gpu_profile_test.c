@@ -111,6 +111,22 @@ int main(void)
     rm("gpu.cfg");
     CHECK(classify("Adreno (TM) 640").use_sw == 0);
 
+    /* A record made with one Vulkan driver does not send another driver to
+     * the software rasteriser: a Turnip stall never blocks the system driver. */
+    test_setenv("RECOMP_VK_DRIVER", "turnip");
+    gpu_profile_persist_software("turnip pipeline stalled");
+    CHECK(classify("Turnip Adreno (TM) 610").use_sw == 1);
+    test_setenv("RECOMP_VK_DRIVER", "system");
+    CHECK(classify("Adreno (TM) 610").use_sw == 0);
+    test_setenv("RECOMP_VK_DRIVER", "turnip");
+    rm("gpu.cfg");
+    test_unsetenv("RECOMP_VK_DRIVER");
+    /* Turnip names itself "Turnip Adreno (TM) 610": same family and tier. */
+    CHECK(!strcmp(classify("Turnip Adreno (TM) 610").family, "adreno-6xx"));
+    CHECK(classify("Turnip Adreno (TM) 610").tier == 1);
+    CHECK(classify("Turnip Adreno (TM) 610").frag_spv == 1);
+    CHECK(classify("Turnip Adreno (TM) 610").use_sw == 0);
+
     /* Without a config directory nothing is written and nothing crashes. */
     gpu_profile_set_conf_dir(NULL);
     gpu_profile_persist_software("nowhere to write");
