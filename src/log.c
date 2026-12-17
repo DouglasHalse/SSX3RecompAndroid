@@ -228,7 +228,8 @@ static const struct { const char *tag; int level; } k_tags[] = {
     {"[XA2]", LOG_ERROR},               /* the rest: failures */
     {"[APU] XAudio2 unavailable", LOG_WARN}, {"[APU] waveOut audio output initialized", LOG_INFO},
     {"[APU] waveOutOpen failed", LOG_ERROR},
-    {"[VKR] device:", LOG_INFO}, {"[VKR] MSAA", LOG_INFO}, {"[VKR] window", LOG_INFO},
+    {"[VKR] device:", LOG_INFO}, {"[VKDRV]", LOG_INFO}, {"[VKR] profile:", LOG_INFO},
+    {"[VKR] MSAA", LOG_INFO}, {"[VKR] window", LOG_INFO},
     {"[ICALL] Failed", LOG_ERROR}, {"[VKR] upload buffer full", LOG_ERROR},
     {"[VKR] pipeline creation failed", LOG_ERROR}, {"[VKR] init failed", LOG_CRITICAL},
     /* A driver that refuses one pipeline and accepts the next is the case worth
