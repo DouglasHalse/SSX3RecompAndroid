@@ -35,45 +35,46 @@ final class LogReport {
     /* GitHub refuses an issue body above 64 KB; a report that cannot be pasted
      * is not a report. */
     private static final int CAP = 60000;
+    /* The report is one paste; a run's problems get this many lines before
+     * the rest is only counted. */
+    private static final int FAILURES = 120;
 
     private LogReport() { }
 
     static String build(Context ctx, File root) {
+        String s = assemble(ctx, root, 220, 50, 35, 350, true);
+        if (s.length() > CAP)
+            s = assemble(ctx, root, 150, 40, 20, 120, false);
+        if (s.length() > CAP)
+            s = s.substring(0, CAP) + "\n… report truncated at 60 KB …\n";
+        return s;
+    }
+
+    /* Trim the least useful end first: traces, then the system log, then the
+     * tail of the run. The failures list and the game-data summary are small
+     * and stay in both passes. */
+    private static String assemble(Context ctx, File root, int runTail,
+                                   int crashHead, int crashTail, int logLines,
+                                   boolean withTraces) {
         StringBuilder b = new StringBuilder(16384);
         File crash = newest(root, "crash.txt");
 
         section(b, "build", buildLine(ctx));
         section(b, "device", deviceLine(ctx));
+        section(b, "game data", gameData(root));
         section(b, "renderer", fileText(new File(root, "vkr_report.txt"), 0, 20));
         section(b, "audio", audioStats(root));
-        section(b, "settings", fileText(new File(root, "recomp.cfg"), 0, 80));
+        section(b, "settings", settings(root));
+        section(b, "toolkit log", fileText(new File(root, "xbox_kernel.log"), 8, 24));
+        section(b, "failures", failures(root));
         if (crash != null)
             section(b, "last crash (" + stamp(crash.lastModified()) + ")",
-                    fileText(crash, 50, 35));
-        section(b, "last run", fileText(new File(root, "stderr.log"), 18, 220));
-        section(b, "system log", logcat(350));
-        section(b, "traces", traces(root));
-
-        /* Trim the least useful end first: traces, then the system log, then the
-         * tail of the run. Every section above stays readable either way. */
-        String s = b.toString();
-        if (s.length() > CAP) {
-            b.setLength(0);
-            section(b, "build", buildLine(ctx));
-            section(b, "device", deviceLine(ctx));
-            section(b, "renderer", fileText(new File(root, "vkr_report.txt"), 0, 20));
-            section(b, "audio", audioStats(root));
-            section(b, "settings", fileText(new File(root, "recomp.cfg"), 0, 80));
-            if (crash != null)
-                section(b, "last crash (" + stamp(crash.lastModified()) + ")",
-                        fileText(crash, 40, 20));
-            section(b, "last run", fileText(new File(root, "stderr.log"), 18, 150));
-            section(b, "system log", logcat(120));
-            s = b.toString();
-            if (s.length() > CAP)
-                s = s.substring(0, CAP) + "\n… report truncated at 60 KB …\n";
-        }
-        return s;
+                    fileText(crash, crashHead, crashTail));
+        section(b, "last run", fileText(new File(root, "stderr.log"), 18, runTail));
+        section(b, "system log", logcat(logLines));
+        if (withTraces)
+            section(b, "traces", traces(root));
+        return b.toString();
     }
 
     /* ---- sections ---- */
@@ -178,6 +179,148 @@ final class LogReport {
                 + fileText(f, 1, 12);
     }
 
+    /* recomp.cfg is the launcher's; env.cfg sits beside it and is read after
+     * it, so an override there decides what a run actually got. */
+    private static String settings(File root) {
+        StringBuilder b = new StringBuilder();
+        String rc = fileText(new File(root, "recomp.cfg"), 0, 80);
+        if (!rc.trim().isEmpty())
+            b.append(rc.trim()).append('\n');
+        String ec = fileText(new File(root, "env.cfg"), 0, 80);
+        if (!ec.trim().isEmpty())
+            b.append("-- env.cfg --\n").append(ec.trim()).append('\n');
+        return b.toString();
+    }
+
+    /* Whether the game data is all there: an interrupted import shows as a
+     * missing default.xbe, a short data tree or a missing scdat.big. */
+    private static String gameData(File root) {
+        File game = new File(root, "game");
+        if (!game.isDirectory())
+            return "";
+        StringBuilder b = new StringBuilder();
+        File xbe = new File(game, "default.xbe");
+        b.append("default.xbe: ");
+        if (xbe.isFile())
+            b.append(xbe.length()).append(" bytes\n");
+        else
+            b.append("MISSING\n");
+
+        File data = new File(game, "data");
+        b.append("data: ");
+        if (data.isDirectory()) {
+            long files = 0, bytes = 0, seen = 0;
+            boolean capped = false;
+            ArrayDeque<File> todo = new ArrayDeque<File>();
+            todo.addLast(data);
+            while (!todo.isEmpty()) {
+                File d = todo.removeFirst();
+                File[] kids = d.listFiles();
+                if (kids == null)
+                    continue;
+                for (File k : kids) {
+                    if (++seen > 50000) {
+                        capped = true;
+                        break;
+                    }
+                    if (k.isDirectory()) {
+                        todo.addLast(k);
+                    } else if (k.isFile()) {
+                        files++;
+                        bytes += k.length();
+                    }
+                }
+                if (capped)
+                    break;
+            }
+            b.append(files).append(" files, ").append(bytes).append(" bytes")
+                    .append(capped ? " (walk stopped at 50000 entries)" : "").append('\n');
+        } else {
+            b.append("MISSING\n");
+        }
+        File scdat = new File(new File(data, "scripts"), "scdat.big");
+        b.append("scdat.big: ");
+        if (scdat.isFile())
+            b.append(scdat.length()).append(" bytes\n");
+        else
+            b.append("MISSING\n");
+        try {
+            StatFs st = new StatFs(game.getAbsolutePath());
+            b.append("volume free: ").append(st.getAvailableBytes() / (1024 * 1024)).append(" MB\n");
+        } catch (Throwable ignored) {
+        }
+        return b.toString();
+    }
+
+    /* Every WARN/ERROR/CRIT line of the whole run, not just what survives the
+     * head/tail cut of `last run`, plus the crash/halt/unresolved-call markers. */
+    private static String failures(File root) {
+        StringBuilder b = new StringBuilder();
+        int[] counts = new int[2];          /* kept, total */
+        collectFailures(new File(root, "stderr.log"), b, counts);
+        collectFailures(new File(root, "xbox_kernel.log"), b, counts);
+        if (counts[1] == 0)
+            return "";
+        if (counts[1] > counts[0])
+            b.append("… ").append(counts[1] - counts[0]).append(" more …\n");
+        return b.toString();
+    }
+
+    private static void collectFailures(File f, StringBuilder b, int[] counts) {
+        if (f == null || !f.isFile() || f.length() == 0)
+            return;
+        BufferedReader r = null;
+        try {
+            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"), 8192);
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (!isFailureLine(line))
+                    continue;
+                counts[1]++;
+                if (counts[0] < FAILURES) {
+                    b.append(line).append('\n');
+                    counts[0]++;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (r != null) try { r.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private static boolean isFailureLine(String l) {
+        if (l.contains("[CRASH]") || l.contains("[HALT]") || l.contains("[DISC]")
+                || l.contains("[ICALL] Failed") || l.contains("[ABI]"))
+            return true;
+        for (int i = 0; i + 27 <= l.length(); i++) {
+            /* HH:MM:SS.mmm +   s.ss LEVEL [CAT] … (may follow a line written
+             * without a trailing newline) */
+            if (l.charAt(i + 2) == ':' && l.charAt(i + 5) == ':' && l.charAt(i + 8) == '.'
+                    && l.charAt(i + 12) == ' ' && l.charAt(i + 13) == '+') {
+                String lv = levelAt(l, i + 21);
+                if (lv.equals("WARN") || lv.equals("ERROR") || lv.equals("CRIT")
+                        || lv.equals("CRITICAL"))
+                    return true;
+            }
+            /* [HH:MM:SS.mmm] WARN /ERROR [SUBSYS] … (toolkit xbox_log) */
+            if (l.charAt(i) == '[' && l.charAt(i + 3) == ':' && l.charAt(i + 6) == ':'
+                    && l.charAt(i + 9) == '.' && l.charAt(i + 13) == ']'
+                    && l.charAt(i + 14) == ' ') {
+                String lv = levelAt(l, i + 15);
+                if (lv.equals("WARN") || lv.equals("ERROR"))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static String levelAt(String l, int from) {
+        int i = from;
+        while (i < l.length() && l.charAt(i) != ' ' && l.charAt(i) != '[')
+            i++;
+        return l.substring(from, i);
+    }
+
     /* boot.trace and layout.trace are small and specific: the boot stage timings
      * and the widget layout the game ended up with. */
     private static String traces(File root) {
@@ -187,6 +330,21 @@ final class LogReport {
         String st = fileText(new File(root, "game_state.txt"), 0, 6);
         if (!st.trim().isEmpty())
             b.append("\n-- game_state.txt --\n").append(st);
+        File sig = new File(root, "signals.log");
+        if (sig.isFile()) {
+            long lines = 0;
+            BufferedReader r = null;
+            try {
+                r = new BufferedReader(new InputStreamReader(new FileInputStream(sig), "UTF-8"), 8192);
+                while (r.readLine() != null)
+                    lines++;
+            } catch (Exception ignored) {
+            } finally {
+                if (r != null) try { r.close(); } catch (IOException ignored) { }
+            }
+            b.append("\n-- signals.log --\n").append(lines).append(" lines, ")
+                    .append(sig.length()).append(" bytes (appended across runs)\n");
+        }
         return b.toString();
     }
 
