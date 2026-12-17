@@ -146,6 +146,14 @@ public final class Settings {
                 "gpu", "RECOMP_GPU",
                 new String[] {"Auto", "Vulkan", "Software"},
                 new String[] {"auto", "vk", "sw"}, 0));
+        /* A custom Vulkan driver: the phone's own, or the bundled Mesa Turnip
+         * (Adreno 6xx-8xx only: Turnip has no device for other GPUs, and
+         * adrenotools refuses /sdcard; see GpuDrivers.java). System is the
+         * default. Takes effect the next time the game starts. */
+        ALL.add(new Opt(ADVANCED, "GPU driver",
+                "Vulkan driver: the phone's own, or the bundled Turnip (Adreno 6xx-8xx)",
+                "vk_driver", "RECOMP_VK_DRIVER",
+                new String[] {"System", "Turnip"}, new String[] {"system", "turnip"}, 0));
     }
 
     private static final String PREFS = "settings";
@@ -244,6 +252,20 @@ public final class Settings {
             for (Opt o : ALL)
                 if (o.env != null && !o.env.equals("RECOMP_RES"))
                     out.write(o.env + "=" + value(ctx, o) + "\n");
+            /* Where the custom Vulkan driver lives when one is chosen: the
+             * hook libs are read from nativeLibraryDir, the driver itself
+             * (named by the package's meta.json) from the app's internal
+             * files -- adrenotools refuses to dlopen from /sdcard. */
+            out.write("RECOMP_VK_HOOK_DIR=" + ctx.getApplicationInfo().nativeLibraryDir + "\n");
+            String drv = "system";
+            for (Opt o : ALL)
+                if (o.env != null && o.env.equals("RECOMP_VK_DRIVER"))
+                    drv = value(ctx, o);
+            if (!drv.equals("system")) {
+                File ddir = new File(ctx.getFilesDir(), "gpu_drivers/" + drv);
+                out.write("RECOMP_VK_DRIVER_DIR=" + ddir.getAbsolutePath() + "/\n");
+                out.write("RECOMP_VK_DRIVER_LIB=" + GpuDrivers.libraryName(ddir) + "\n");
+            }
         } finally {
             out.close();
         }
