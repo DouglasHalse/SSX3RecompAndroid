@@ -467,6 +467,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void play() {
+        GpuDrivers.ensureBundled(this, GpuDrivers.TURNIP);
         writeSettings();
         startActivity(new Intent(this, GameActivity.class));
     }
