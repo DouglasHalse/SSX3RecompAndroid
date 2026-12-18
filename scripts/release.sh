@@ -67,12 +67,22 @@ COMMIT=$(git rev-parse --short HEAD)
 TOOLKIT_DIR=${TOOLKIT_DIR:-$(sed -n 's/^XBOXRECOMP_DIR:[A-Z]*=//p' build-android/CMakeCache.txt 2>/dev/null | head -1)}
 TOOLKIT_DIR=${TOOLKIT_DIR:-$ROOT/third_party/xboxrecomp}
 TOOLKIT_COMMIT=$( (cd "$TOOLKIT_DIR" && git rev-parse --short HEAD) 2>/dev/null || echo unknown )
-# A commit count dips whenever history is squashed or a build is tried on a
-# branch ahead of main, and Android refuses an update whose code is lower than
-# what the device runs. The date only moves forward. x100 leaves a band under
-# each day's code for test builds (00 the release, 01.. the tests), so a test
-# never sits above the release that follows it. docs/RELEASING.md.
-VERSION_CODE=${VERSION_CODE:-$(date +%y%m%d)00}
+# Android refuses an update whose code is lower than what the device runs,
+# and the date is not enough to keep the codes rising: 0.2.2-0.2.7 went out
+# with codes bumped by hand past the calendar (26121400..26122100), 0.2.8 then
+# took the day's 26121800 and nobody on 0.2.6 or 0.2.7 could install it (#88).
+# The code is the date's band or the highest code any published release
+# carries + 100, whichever is higher; the x100 band leaves 01..99 to test
+# builds. docs/RELEASING.md.
+if [ -z "${VERSION_CODE:-}" ]; then
+    VERSION_CODE=$(date +%y%m%d)00
+    TOP_CODE=$( { gh api "repos/$REPO/releases?per_page=100" --jq '.[].body' 2>/dev/null || true; } \
+        | sed -n 's/.*version code \([0-9][0-9]*\).*/\1/p' | sort -n | tail -1)
+    case "${TOP_CODE:-}" in
+        ''|*[!0-9]*) ;;
+        *) [ "$((TOP_CODE + 100))" -le "$VERSION_CODE" ] || VERSION_CODE=$((TOP_CODE + 100)) ;;
+    esac
+fi
 
 # The changelog reads from the previous release: this repo since its tag, the
 # toolkit since the commit that release was built with. The tag annotation
