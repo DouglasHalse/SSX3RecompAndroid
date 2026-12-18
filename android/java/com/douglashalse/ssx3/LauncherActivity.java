@@ -72,8 +72,14 @@ public class LauncherActivity extends Activity {
     private String sizeText = "0 MB";   // game data size, measured when it changes
 
     private final Handler handler = new Handler();
-    private Thread worker;
+    /* One import per process: the worker and its outcome live in statics, so an
+     * Activity recreated while it runs (a return to the app, a configuration
+     * change) neither starts a second extraction nor shows Play for the old
+     * tree; the new instance follows the same worker from pollProgress(). */
+    private static volatile boolean sImporting;
+    private static volatile String sImportError;   // null once an import succeeded
     private File gameDir;
+    private File stagingDir;                        // game.importing, swapped in when complete
 
     /* ---- native side (xiso.c) ---- */
     private native String nativeProbe(long fd);       /* "PAL disc: ..." or the reason it is not */
@@ -101,8 +107,20 @@ public class LauncherActivity extends Activity {
             return insets;
         });
         hideSystemBars();
-        gameDir = new File(new File(getExternalFilesDir(null), "ssx3"), "game");
+        File base = new File(getExternalFilesDir(null), "ssx3");
+        gameDir = new File(base, "game");
+        stagingDir = new File(base, "game.importing");
+        /* An import that died with the process left its half-written staging
+         * tree behind; it is an incomplete copy of the image and nothing else. */
+        if (!sImporting && stagingDir.exists())
+            deleteTree(stagingDir);
         refresh();
+        if (sImporting) {
+            busy = true;
+            setStatus("Importing the disc");
+            setDetail("Reading the image in place. This needs about 2.5 GB on the device.");
+            pollProgress();
+        }
         /* A path to import straight away, for testing the extractor without
          * the picker:
          *   adb shell am start -n com.douglashalse.ssx3/.LauncherActivity
@@ -199,42 +217,98 @@ public class LauncherActivity extends Activity {
     }
 
     private void startExtract(final long fd) {
+        if (sImporting)
+            return;
+        sImporting = true;
+        sImportError = null;
+        statusIsError = false;
         busy = true;
         progress = 0;
-        statusIsError = false;
         setStatus("Importing the disc");
         setDetail("Reading the image in place. This needs about 2.5 GB on the device.");
 
+        /* Into game.importing, never into game/: an extraction that dies
+         * halfway (app killed, image unreadable, storage full) must not leave
+         * a half-written game/ that the launcher then offers to play — the
+         * game boots on it and stops at the disc-problem screen. The old tree
+         * stays until the new one is complete. */
+        final File stage = stagingDir, dest = gameDir;
+        deleteTree(stage);
         /* 8 MB of stack, not the ART default: what the reader recurses to
          * depends on the image, and an 8 MB stack makes a pathological table
          * a slow failure instead of a crash. */
-        worker = new Thread(null, () -> {
-            final int rc = nativeExtract(fd, gameDir.getAbsolutePath());
-            runOnUiThread(() -> {
-                busy = false;
-                progress = -1;
-                if (rc == 0) {
-                    refresh();
-                } else {
-                    statusIsError = true;
-                    setStatus("Import failed");
-                    setDetail(nativeError());
-                    refresh();
-                }
-            });
-        }, "xiso-extract", 8L * 1024 * 1024);
-        worker.start();
+        new Thread(null, () -> {
+            int rc = nativeExtract(fd, stage.getAbsolutePath());
+            String err;
+            if (rc == 0) {
+                err = promote(stage, dest);
+            } else {
+                err = nativeError();
+                deleteTree(stage);
+            }
+            sImportError = err;
+            sImporting = false;
+        }, "xiso-extract", 8L * 1024 * 1024).start();
         pollProgress();
     }
 
     private void pollProgress() {
+        if (!sImporting) {
+            busy = false;
+            progress = -1;
+            if (sImportError != null) {
+                statusIsError = true;
+                setStatus("Import failed");
+                setDetail(sImportError);
+            }
+            refresh();
+            return;
+        }
         long total = nativeTotal(), done = nativeDone();
         if (total > 0) {
             progress = (int) Math.min(1000, done * 1000 / total);
             setDetail((done / (1024 * 1024)) + " / " + (total / (1024 * 1024)) + " MB");
         }
-        if (worker != null && worker.isAlive())
-            handler.postDelayed(this::pollProgress, 250);
+        handler.postDelayed(this::pollProgress, 250);
+    }
+
+    /** Swap the finished staging tree in for game/. Saves left inside the old
+     *  tree (UDATA/TDATA, builds before the save dir moved) are carried over.
+     *  Returns null, or why the swap failed; the old tree is put back then. */
+    private static String promote(File stage, File dest) {
+        File old = new File(dest.getParentFile(), "game.old");
+        deleteTree(old);
+        boolean had = dest.exists();
+        if (had && !dest.renameTo(old)) {
+            deleteTree(stage);
+            return "could not move the old game data aside";
+        }
+        if (!stage.renameTo(dest)) {
+            if (had)
+                old.renameTo(dest);
+            deleteTree(stage);
+            return "could not move the imported files into place";
+        }
+        boolean kept = true;
+        for (String keep : new String[]{"UDATA", "TDATA"}) {
+            File from = new File(old, keep), to = new File(dest, keep);
+            if (from.isDirectory() && !to.exists() && !from.renameTo(to))
+                kept = false;
+        }
+        if (kept)
+            deleteTree(old);
+        return null;
+    }
+
+    private static void deleteTree(File f) {
+        if (f == null || !f.exists())
+            return;
+        File[] kids = f.listFiles();
+        if (kids != null)
+            for (File k : kids)
+                deleteTree(k);
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
     }
 
     private void setStatus(String s) {
