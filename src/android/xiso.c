@@ -8,6 +8,7 @@
 #include <string.h>
 #include <strings.h>   /* strcasecmp */
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -444,6 +445,10 @@ static int extract_entry(xiso_ctx *c, const char *path, const char *name,
         off += n;
         left -= n;
         c->done += n;
+        /* Per chunk, not per file: the UI polls nativeDone(), and a 465 MB
+         * music archive was minutes of "x MB" standing still. */
+        if (c->progress)
+            c->progress(c->user, path, c->done, c->total);
     }
     free(buf);
     close(out);
@@ -495,6 +500,22 @@ int xiso_extract(int fd, const char *dest_dir, xiso_progress_fn progress,
         char why[512];
         snprintf(why, sizeof why, "%s (%s)", dest_dir, strerror(errno));
         return fail(&c, "cannot create the game folder", why);
+    }
+    {
+        /* A phone that runs out midway leaves a half-written tree; refuse
+         * before the first byte. Best effort: a filesystem that will not
+         * answer the question is left to the write path to report. */
+        struct statvfs sv;
+        if (statvfs(dest_dir, &sv) == 0 && sv.f_frsize) {
+            unsigned long long have = (unsigned long long)sv.f_bavail * sv.f_frsize;
+            unsigned long long need = c.total + (64ull << 20);
+            if (have < need) {
+                char why[128];
+                snprintf(why, sizeof why, "need %llu MB, %llu MB free",
+                         need >> 20, have >> 20);
+                return fail(&c, "not enough space", why);
+            }
+        }
     }
     xs.dest = dest_dir;
     xs.depth = 0;

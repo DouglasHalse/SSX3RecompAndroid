@@ -6,10 +6,20 @@
 
 #include "xiso.h"
 
+static int progress_bad;           /* went backwards or past the total */
+static int progress_calls;
+static unsigned long long progress_last, progress_total;
+
 static void on_progress(void *user, const char *path, unsigned long long done,
                         unsigned long long total)
 {
     (void)user;
+    if (done < progress_last || (total && done > total))
+        progress_bad = 1;
+    if (total)
+        progress_total = total;
+    progress_last = done;
+    progress_calls++;
     if (total)
         fprintf(stderr, "  %5.1f%%  %s\n", 100.0 * (double)done / (double)total, path);
     else
@@ -51,7 +61,12 @@ int main(int argc, char **argv)
             printf("FAIL %s\n", msg);
             return 1;
         }
-        printf("OK\n");
+        if (progress_bad || progress_calls < 2 || progress_last != progress_total) {
+            printf("FAIL progress: calls=%d bad=%d last=%llu total=%llu\n",
+                   progress_calls, progress_bad, progress_last, progress_total);
+            return 1;
+        }
+        printf("OK (%d progress calls)\n", progress_calls);
         return 0;
     }
     fprintf(stderr, "unknown command %s\n", argv[1]);
