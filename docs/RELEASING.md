@@ -16,24 +16,28 @@ update. Not an Actions artifact — downloading one needs a GitHub login.
 
 Android refuses an APK whose `versionCode` is below the installed one, and it
 refuses it even after `pm uninstall -k`, because the kept data remembers its
-code. So test builds need a band under the next release:
+code. `release.sh` picks the code as `max(today's yymmdd00, the highest code
+any published release carries + 100)`: the clock is only a floor, so the codes
+cannot fall below a release already out — even one cut ahead of the date. The
+x100 band leaves room for test builds:
 
 ```
-release, any day          yymmdd00      26121100
-test 1, same day          yymmdd01      26121101
-test 2, same day          yymmdd02      26121102
-next day's release        yymmdd00      26121200   (above every test so far)
+release                  26121100   (the band's 00)
+test 1, same band        26121101
+test 2, same band        26121102
+next release             26121200   (above every test so far)
 ```
 
-`release.sh` emits the `00` form by default. A test build passes its own code:
+A test build passes its own code — the band after the latest release, not
+the day's:
 
 ```bash
 NATIVE=build-android/libmain.so IMPORT=build-android/libssx3import.so \
-  VERSION_CODE=$(date +%y%m%d)01 VERSION_NAME=0.2.2-test1-audio \
+  VERSION_CODE=26121201 VERSION_NAME=0.2.2-test1-audio \
   ./android/build_apk.sh
 ```
 
-Two rules that cost real time when broken:
+Rules that cost real time when broken:
 
 - **Never tag a test build `android-v*`.** `release.sh` takes the changelog base
   from the newest such tag, so a test tag silently becomes the reference point
@@ -44,9 +48,11 @@ Two rules that cost real time when broken:
   an asset later (`gh release upload … --clobber`) keeps the tag where it was,
   so move it with `git tag -f <tag> <commit> && git push -f <remote> <tag>` when
   the build has moved on.
-- **Never hand-pick a code above the date band** (a `270000` series did once).
-  The device then refuses every date-coded release that follows, and the only
-  way back is a wipe.
+- **Never hand-pick a code above the latest release's band.** 0.2.2–0.2.7 were
+  bumped by hand past the calendar, so 0.2.8's date code (26121800) came out
+  below 0.2.7's (26122100) and Android refused the update (#88). `release.sh`
+  now derives the floor from the published releases, so the release path
+  recovers by itself; a device already carrying the higher code cannot go back.
 
 ## Publishing the test build
 
