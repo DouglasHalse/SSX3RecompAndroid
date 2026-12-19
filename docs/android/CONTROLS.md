@@ -32,6 +32,21 @@ Two traps worth knowing before scripting a run:
   runs in this repo used for A, and it lands every time), so the radius the hit
   test uses is more generous than the one it draws.
 
+The layout follows the window, so the same formulas on a 1920x1080 window
+(OnePlus 5) put D-pad up at 511, 759, left at 406, 864 and A at 1409, 969.
+
+## D-pad
+
+The four arrows are one zone: a finger that lands on the pad takes the
+direction from where it touched (corners give a diagonal) and sliding past 4.2%
+of the window height switches direction, so one thumb can reach down+left.
+The finger keeps its directions until it lifts, and they are independent of
+every other control: holding a direction while pressing, dragging or releasing
+A/B/X/Y/HAND/L/R/START/BACK or the sticks leaves the direction on (issue #47).
+A second finger on the D-pad holds its own direction as well; two fingers can
+hold two arrows at once, and lifting one leaves the other's on. Controls held
+draw in the bright fill.
+
 ## Which part of the front end reads what
 
 Measured by pressing each control on screens that report a visible cursor:
