@@ -5,6 +5,10 @@
  * draw hook, pad filter, key hook. */
 void ssx3_SettingsPageInstall(void);
 
+/* 1 when the page was installed (RECOMP_UI_PAGE). The Options list's entry
+ * row belongs to the page only then; without it the list stays the game's. */
+int ssx3_SettingsPageOn(void);
+
 /* Which row of the game's Options list is selected, or -1 when that list is
  * not the screen on show (implemented in ssx3_overrides.c, where the screen
  * state is visible). */
