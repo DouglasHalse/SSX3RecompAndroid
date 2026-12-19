@@ -307,13 +307,13 @@ then one wide **PLAY** tile (which becomes **IMPORT** until your disc is in) and
 two smaller ones — options, and the logs and build report. Import, the update
 check and the storage behaviour are unchanged; only the screen is.
 
-**Options** is a section rail (Display, Graphics, Game, Advanced) with every
+**Options** is a section rail (Display, Graphics, Game, Controls, Advanced) with every
 value on screen: a switch for on/off, segments for a short list, a slider for a
-long one. Aspect (fill or 4:3), modern camera, FPS counter, anti-aliasing,
-anisotropic filtering, draw distance, shadows, HD textures, HUD edges, CRT
-filter, motion blur, intro and fast boot, debug menu, money cheat, and log
-level, written to `recomp.cfg` next to `game/` as they change. There is no
-resolution row: the game renders at the display's short side. See
+long one. Aspect (fill or 4:3), modern camera, frame rate (60 / 30), FPS counter,
+render resolution, dynamic resolution, anti-aliasing, anisotropic filtering, draw
+distance, shadows, HD textures, HUD edges, CRT filter, motion blur, skip intro and
+fast boot, debug menu, money cheat, on-screen controls, log level, renderer and GPU
+driver, written to `recomp.cfg` next to `game/` as they change. See
 [`docs/android/SETTINGS.md`](docs/android/SETTINGS.md).
 
 ![The Android launcher](docs/screenshots/54-launcher-android-home.png)
@@ -353,6 +353,7 @@ passed as an argument, `ssx3_recomp.exe RECOMP_MSAA=8`):
 | `RECOMP_HDTEX` | `hd-textures` | the HD texture pack (Bl4ckH4nd's, see below) and its `ssx3_map.txt`; `0` = off |
 | `RECOMP_HDTEX_PRELOAD` | `1` | the HD pack is read into memory in the background at start (~170 MB), so a texture seen for the first time does not wait for the disk; `0` = read each file at first use |
 | `RECOMP_FPS30` | `0` | `1` = keep the game's own 30 FPS stretches (split screen, Metro-City's tunnel); by default they render at 60 |
+| `RECOMP_FPS_CAP` | `60` | `30` = render every second update (in-game 30 FPS; the logic still runs at 60, so game speed is unchanged); use with `RECOMP_FPS=60`. Android: the *Frame rate* option; Windows: pass it as an argument (`ssx3_recomp.exe RECOMP_FPS_CAP=30`) |
 | `RECOMP_FPS_OVERLAY` | `0` | `1` = start with the FPS counter on (F3 toggles it): game FPS, frames shown, slowest frame; Windows |
 | `RECOMP_FPS` | `60` | frame rate: `120`, `144`, `165`, `240`, `0` = unlimited -- images rendered between the game's 60 frames (the game's speed is unchanged; one frame of extra latency; needs a resolution above 480; turns motion blur off); see docs/HIGH-FPS.md. Windows |
 | `RECOMP_MBLUR` | off | motion blur strength (the launcher uses `0.5`): camera blur and speed streaks, riders kept sharp |

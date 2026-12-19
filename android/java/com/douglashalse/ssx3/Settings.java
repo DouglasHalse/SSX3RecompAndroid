@@ -76,6 +76,10 @@ public final class Settings {
                 new String[] {"Fill screen", "4:3 (original)"}, new String[] {"auto", "0"}, 0));
         ALL.add(toggle("Display", "Modern camera", "Smoother chase camera, roll and shake",
                 "cam", "RECOMP_CAM", false));
+        ALL.add(new Opt("Display", "Frame rate",
+                "30 shows every second frame: half the rendering work, same game speed",
+                "fps_cap", "RECOMP_FPS_CAP",
+                new String[] {"60", "30"}, new String[] {"60", "30"}, 0));
         ALL.add(toggle("Display", "FPS counter", "Show the frame rate in the corner",
                 "fps", "RECOMP_FPS_OVERLAY", false));
         /* The render target the GPU draws and the frame the presenter copies,

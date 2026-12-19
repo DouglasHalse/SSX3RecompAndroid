@@ -51,6 +51,8 @@ static const char *const v_hdtex[]  = {"0", "hd-textures"};
 static const char *const n_hdtex[]  = {"ORIGINAL", "HD PACK"};
 static const char *const v_fast[]   = {"0", "4"};
 static const char *const n_fast[]   = {"OFF", "ON"};
+static const char *const v_cap[]    = {"60", "30"};
+static const char *const n_cap[]    = {"60 FPS", "30 FPS"};
 static const char *const v_log[]    = {"error", "warn", "info", "debug", "trace"};
 static const char *const n_log[]    = {"ERRORS", "WARNINGS", "NORMAL", "DETAILED", "EVERYTHING"};
 static const char *const v_touch[]  = {"auto", "1", "0"};
@@ -81,6 +83,8 @@ const Ssx3Setting ssx3_settings[] = {
      v_onoff, n_onoff, N(v_onoff), 0, 0, 0},
     {"RECOMP_HUD_EDGES", "HUD AT SCREEN EDGES", "Puts the widescreen HUD at the edges instead of the middle.",
      v_onoff, n_onoff, N(v_onoff), 1, 1, SSX3_LIVE},
+    {"RECOMP_FPS_CAP", "FRAME RATE", "30 shows every second frame: half the rendering work, same game speed.",
+     v_cap, n_cap, N(v_cap), 0, 0, SSX3_AND_ONLY},
     {"RECOMP_FPS_OVERLAY", "FRAME COUNTER", "Frames per second, top left.",
      v_onoff, n_onoff, N(v_onoff), 0, 0, SSX3_LIVE},
     {"RECOMP_TOUCH_PAD", "ON-SCREEN CONTROLS", "Auto hides the pad once a controller is used; a touch brings it back.",

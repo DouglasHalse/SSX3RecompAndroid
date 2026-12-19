@@ -42,8 +42,15 @@ distance 2x, shadows 8x, widescreen.
    configuration, including the one that holds 60 FPS, so no setting above cools
    the phone — it converts spare GPU time into FPS, not into a cooler phone.
    Cutting heat needs less work per second, not less work per frame:
-   - a 30 FPS mode (pace the guest's flips, not just the present), which halves
-     the CPU and GPU work over a session;
+   - a 30 FPS mode, which halves the rendered frames (the GPU and present work;
+     the game logic still runs at 60 updates/s, so speed is unchanged) --
+     `RECOMP_FPS_CAP=30` sets the game's own 30 Hz render flag on every in-game
+     update; the Android launcher and options screen offer it as *Frame rate*
+     (Windows builds read the variable). Snow Jam, `RECOMP_AUTONAV=race`, 1080p,
+     `[FRAMES]` log: S24 29.9-30.1 fps, p50 33.3 ms, p99 37-43 ms against
+     59.8-60.3 fps, p50 16.6 ms, p99 19-24 ms at 60; OnePlus 5 29.9-30.1 fps,
+     p50 33.2 ms, p99 35-43 ms against 35-52 fps, p50 18-21 ms, p99 25-104 ms
+     at 60;
    - removing the per-frame readback: present the Vulkan image through a
      swapchain, or read back the previous frame while the next one renders, so
      the CPU never waits for the GPU (`vkr_frame_pixels` -> `vkWaitForFences`).

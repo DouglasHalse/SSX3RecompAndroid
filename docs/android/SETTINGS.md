@@ -36,6 +36,7 @@ one-off).
 | CRT filter | Off / On | `RECOMP_CRT` |
 | Motion blur | Off / On | `RECOMP_MBLUR` |
 | HUD at screen edges | Off / On | `RECOMP_HUD_EDGES` |
+| Frame rate | 60 / 30 | `RECOMP_FPS_CAP` |
 | Frame counter | Off / On | `RECOMP_FPS_OVERLAY` |
 | On-screen controls | Auto / On / Off | `RECOMP_TOUCH_PAD` |
 | Audio | Stereo / 5.1 | `RECOMP_AUDIO_CHANNELS` |

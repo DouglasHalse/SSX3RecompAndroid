@@ -11,6 +11,7 @@
  */
 #include "log.h"
 #include "settings.h"
+#include "settings_page.h"
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -886,8 +887,11 @@ void sub_000E1B90(void)
  * 0x3992D0 (sub_00148CB0(6)) reads above 0.9 -- which happens in stretches of
  * a course, e.g. Metro-City's glowing tunnel. A choice made for the console's
  * GPU (xemu shows the same drop). Cleared after the update, so the game
- * renders every update; RECOMP_FPS30=1 keeps the game's own choice. Each
- * change of the game's choice is logged as [FPS30].
+ * renders every update; RECOMP_FPS30=1 keeps the game's own choice.
+ * RECOMP_FPS_CAP=30 sets the flag on every in-game update, whatever the game
+ * wants: in-game renders at 30 FPS, game speed unchanged (the logic still
+ * runs at 60 updates/s). Each change of the game's choice is logged as
+ * [FPS30].
  */
 extern void sub_000CC8F0_gen(void);
 extern void ssx3_CamPreUpdate(void);
@@ -895,12 +899,13 @@ extern void ssx3_CamPostUpdate(uint32_t state);
 
 void sub_000CC8F0(void)
 {
-    static int keep = -1, last = -1;
+    static int keep = -1, last = -1, cap30 = 0;
     uint32_t self = g_ecx, app;
     int want;
     if (keep < 0) {
-        const char *e = getenv("RECOMP_FPS30");
+        const char *e = getenv("RECOMP_FPS30"), *c = getenv("RECOMP_FPS_CAP");
         keep = e && *e && *e != '0';
+        cap30 = c && atoi(c) == 30;
     }
     ssx3_CamPreUpdate();                  /* the modern race camera: camera_mode.c */
     {
@@ -919,11 +924,14 @@ void sub_000CC8F0(void)
             players = MEM32(MEM32(self + 0x84) + 0x10);
         fprintf(stderr, "[FPS30] t=%lu game wants %s (players %u)%s\n",
                 GetTickCount(), want ? "30 Hz" : "60 Hz", players,
-                want && !keep ? " -- overridden, rendering at 60" : "");
+                cap30 ? " -- capped at 30 (RECOMP_FPS_CAP)"
+                      : want && !keep ? " -- overridden, rendering at 60" : "");
         fflush(stderr);
         last = want;
     }
-    if (!keep)
+    if (cap30)
+        ST8(app + 0x38, 1);
+    else if (!keep)
         ST8(app + 0x38, 0);
 }
 
@@ -1733,11 +1741,42 @@ static void row_probe(void)
 
 /* ---- the options list, as the settings rows need it --------------------- */
 
-static uint32_t g_opt_list;
+static uint32_t g_opt_list;          /* the Options screen's list widget */
+static uint32_t s_opt_screen;        /* the screen object it was found on */
+static int s_opt_state;              /* that screen's last state seen here */
+static int s_opt_relabelled;         /* this visit's row already says VIDEO */
+static int s_opt_attempts;           /* relabel tries this visit */
+
+/* The Options screen's list (vtable 002F8958, eight rows) and its container
+ * among the screen's children (the parent at +0x5C). The screen's state
+ * changes bring other screens too, so the pointer is kept across them (it
+ * used to be cleared on any other screen's call, which left the selection
+ * reading -1 and the entry row's A press unrecognised) and checked here. */
+static int opt_list_ok(uint32_t scr)
+{
+    uint32_t head, n;
+    int k;
+
+    if (!g_opt_list || MEM32(g_opt_list) != 0x002F8958u || MEM8(g_opt_list + 0x96) != 8)
+        return 0;
+    head = MEM32(scr + 0x24 + 0xC);
+    for (n = head, k = 0; n >= 0x10000u && k < 24; k++) {
+        if (MEM32(g_opt_list + 0x5C) == n)
+            return 1;
+        n = MEM32(n + 8);
+        if (n == head)
+            break;
+    }
+    return 0;
+}
 
 int ssx3_OptionsRowSelected(void)
 {
-    if (!g_opt_list)
+    /* The screen object's own state, not the last-active screen id: the id
+     * stays 24 through the Options close and the next screen's opening. */
+    if (!g_opt_list || MEM32(g_opt_list) != 0x002F8958u || MEM8(g_opt_list + 0x96) != 8
+        || !s_opt_screen || (int32_t)MEM32(s_opt_screen + 0xC) != 24
+        || ((MEM16(s_opt_screen + 0x1C) >> 8) & 0x3F) != 5)
         return -1;
     return (int)MEM8(g_opt_list + 0x95);
 }
@@ -1747,7 +1786,7 @@ int ssx3_OptionsRowSelected(void)
  * game draws the new text with its own font, bar and navigation. */
 int ssx3_RelabelRow(const char *from, const char *to)
 {
-    size_t n = strlen(from), j;
+    size_t n = strlen(from), tn = strlen(to), j;
     uint32_t va;
     int hits = 0;
 
@@ -1763,7 +1802,9 @@ int ssx3_RelabelRow(const char *from, const char *to)
         if (j != n)
             continue;
         for (j = 0; j < n; j++) {
-            char c = to[j] ? to[j] : ' ';
+            /* A label shorter than the old one is space-padded: reading to[j]
+             * past its NUL picked up whatever literal follows it ("VIDEO R"). */
+            char c = j < tn ? to[j] : ' ';
             p[j * 2] = c;
             p[j * 2 + 1] = 0;
         }
@@ -1776,32 +1817,61 @@ void sub_00202460(void)
 {
     uint32_t scr = g_ecx;
     if (scr && (int32_t)MEM32(scr + 0xC) == 24) {
-        if (!g_opt_list) {
-            static uint32_t known;
-            if (known && MEM32(known) == 0x002F8958u) {
-                g_opt_list = known;
-            } else {
-                uint32_t va;
-                for (va = 0x81000000u; va + 0xC0u < 0x81300000u; va += 4) {
-                    const unsigned char *p = (const unsigned char *)XBOX_PTR(va);
-                    if (*(const uint32_t *)p != 0x002F8958u)
-                        continue;
-                    if (p[0x96] == 8 && p[0x97] == 8) {
-                        g_opt_list = known = va;
-                        break;
+        int state = (MEM16(scr + 0x1C) >> 8) & 0x3F;
+
+        /* The row is the settings page's entry. With the page off the list
+         * keeps the game's own Credits row: it used to be relabelled in every
+         * build, leaving VIDEO over the credits reel. */
+        s_opt_screen = scr;
+        if (state != s_opt_state) {
+            /* A new visit rebuilds the rows with the game's own strings, so
+             * the relabel starts over at the opening. */
+            if (state == 4) {
+                s_opt_relabelled = 0;
+                g_opt_list = 0;
+            }
+            if (state == 4 || state == 5)
+                s_opt_attempts = 0;
+            s_opt_state = state;
+        }
+        if (ssx3_SettingsPageOn() && !s_opt_relabelled && s_opt_attempts < 16) {
+            if (!opt_list_ok(scr)) {
+                static uint32_t known;
+                g_opt_list = 0;
+                if (known && MEM32(known) == 0x002F8958u && MEM8(known + 0x96) == 8)
+                    g_opt_list = known;
+                if (g_opt_list && !opt_list_ok(scr))
+                    g_opt_list = 0;
+                if (!g_opt_list) {
+                    uint32_t va;
+                    for (va = 0x81000000u; va + 0xC0u < 0x81300000u; va += 4) {
+                        const unsigned char *p = (const unsigned char *)XBOX_PTR(va);
+                        if (*(const uint32_t *)p != 0x002F8958u)
+                            continue;
+                        if (p[0x96] != 8 || p[0x97] != 8)
+                            continue;
+                        g_opt_list = va;
+                        if (opt_list_ok(scr)) {      /* the screen's own list */
+                            known = va;
+                            break;
+                        }
+                        g_opt_list = 0;
                     }
                 }
             }
             if (g_opt_list) {
-                int hits = ssx3_RelabelRow("Credits", "VIDEO");
-                fprintf(stderr, "[PAGE] options list %08X, entry relabel %d\n", g_opt_list, hits);
-                fflush(stderr);
+                /* The label strings are filled in while the screen opens: a
+                 * miss is retried, a bounded number of times per visit. */
+                s_opt_attempts++;
+                if (ssx3_RelabelRow("Credits", "VIDEO") > 0) {
+                    s_opt_relabelled = 1;
+                    fprintf(stderr, "[PAGE] options list %08X, entry relabel 1\n", g_opt_list);
+                    fflush(stderr);
+                }
             }
         }
         ram_scan();
         row_probe();
-    } else {
-        g_opt_list = 0;
     }
     {
         /* RECOMP_UI_TRACE=2: every screen state change, with the screen's

@@ -47,6 +47,7 @@
 
 static int s_open, s_sel, s_scroll;
 static int s_prev_buttons;
+static int s_release_wait;           /* closed; the closing press is still held */
 
 static void fill(uint32_t *px, int w, int h, int x0, int y0, int x1, int y1, uint32_t c)
 {
@@ -77,7 +78,7 @@ static int cat_of(const char *key)
 {
     if (!strcmp(key, "RECOMP_RES") || !strcmp(key, "RECOMP_WIDESCREEN")
         || !strcmp(key, "RECOMP_MSAA") || !strcmp(key, "RECOMP_ANISO")
-        || !strcmp(key, "RECOMP_DYN_RES"))
+        || !strcmp(key, "RECOMP_DYN_RES") || !strcmp(key, "RECOMP_FPS_CAP"))
         return 0;
     if (!strcmp(key, "RECOMP_DRAW_DIST") || !strcmp(key, "RECOMP_SHADOWS")
         || !strcmp(key, "RECOMP_HDTEX"))
@@ -247,6 +248,20 @@ static void change(int d)
 
 /* ---- input -------------------------------------------------------------- */
 
+/* RECOMP_KEYBOARD: the toolkit merges the window's keys into pad 0 too, and
+ * the SDL presenter records a key before the ui hook is asked, so the arrow
+ * keys arrive at buttons() as the d-pad as well. Acting on them here too
+ * would move two rows per press; let the pad path do them. */
+static int keyboard_pad(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_KEYBOARD");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
 static int key(int vk, int down)
 {
     if (!down)
@@ -254,19 +269,21 @@ static int key(int vk, int down)
     if (!s_open)
         return 0;
     switch (vk) {
-    case 0x26: move(-1); return 1;
-    case 0x28: move(1);  return 1;
-    case 0x25: change(-1); return 1;
-    case 0x27: change(1);  return 1;
+    case 0x26: if (!keyboard_pad()) move(-1); return 1;
+    case 0x28: if (!keyboard_pad()) move(1);  return 1;
+    case 0x25: if (!keyboard_pad()) change(-1); return 1;
+    case 0x27: if (!keyboard_pad()) change(1);  return 1;
     case 0x0D: change(1);  return 1;
-    case 0x1B: s_open = 0; return 1;
+    case 0x1B: s_open = 0; s_release_wait = 1; return 1;
     default: return 0;
     }
 }
 
 /* The pad state the title polls (XINPUT_GAMEPAD bits). We see every poll, so
  * edges are tracked here; returning 0 makes the caller zero the buttons and
- * the title never sees the press. */
+ * the title never sees the press. A face button held on the keyboard comes
+ * with its pressure byte only (255, no wButtons bit); the title reads that
+ * as the press too, so those edges count the same. */
 #define B_UP    0x0001
 #define B_DOWN  0x0002
 #define B_LEFT  0x0004
@@ -274,14 +291,36 @@ static int key(int vk, int down)
 #define B_A     0x1000
 #define B_B     0x2000
 
+static unsigned char s_prev_analog[4];
+
 static int buttons(unsigned short *b, unsigned char *analog)
 {
-    int pressed;
+    static const unsigned short face[4] = { B_A, B_B, 0x4000, 0x8000 };
+    int pressed, i;
 
     if (!b)
         return 1;
     pressed = *b & ~s_prev_buttons;
     s_prev_buttons = *b;
+    if (analog) {
+        for (i = 0; i < 4; i++) {
+            if (analog[i] >= 128 && s_prev_analog[i] < 128)
+                pressed |= face[i];
+            s_prev_analog[i] = analog[i];
+        }
+    }
+    /* Closed on a press that is still held: let the title have the pad only
+     * once it is released (it was zeroed while the page was up, so the held
+     * button would otherwise read there as a fresh press). */
+    if (!s_open && s_release_wait) {
+        if (*b || (analog && (analog[0] >= 128 || analog[1] >= 128
+                              || analog[2] >= 128 || analog[3] >= 128))) {
+            if (analog)
+                memset(analog, 0, 8);
+            return 0;
+        }
+        s_release_wait = 0;
+    }
 
     if (!s_open) {
         int sel = ssx3_OptionsRowSelected();
@@ -303,7 +342,7 @@ static int buttons(unsigned short *b, unsigned char *analog)
     if (pressed & B_LEFT) change(-1);
     if (pressed & B_RIGHT) change(1);
     if (pressed & B_A) change(1);
-    if (pressed & B_B) s_open = 0;
+    if (pressed & B_B) { s_open = 0; s_release_wait = 1; }
     if (analog)
         memset(analog, 0, 8);
     return 0;        /* the page owns the pad while it is up */
@@ -311,17 +350,36 @@ static int buttons(unsigned short *b, unsigned char *analog)
 
 static int blocks(void)
 {
-    return 0;    /* the pad filter above does the swallowing */
+    /* 1 while the page is up: the Vulkan presenter only builds the port's
+     * overlay image when this asks for it (vk_step_overlays' want_ui), and
+     * the SDL-renderer path keeps the on-screen pad hidden behind it. */
+    return s_open;
+}
+
+static int s_on;
+
+int ssx3_SettingsPageOn(void)
+{
+    return s_on;
 }
 
 void ssx3_SettingsPageInstall(void)
 {
+    const char *e = getenv("RECOMP_UI_PAGE");
+
     build_lines();
     /* Scaffolding, not the goal: drawing our own page over the game's list is
      * still a second menu. Kept behind RECOMP_UI_PAGE=1 while the real work --
      * rows the game draws itself -- lands. */
-    if (!getenv("RECOMP_UI_PAGE"))
+    if (!e || atoi(e) <= 0)
         return;
+#ifdef _WIN32
+    /* Only the SDL presenter and input backend call the ui hooks; the Win32
+     * ones never do, so the page could not open there and the relabelled
+     * entry row would sit over the credits reel. */
+    return;
+#endif
+    s_on = 1;
     xbox_ui_draw = draw;
     xbox_ui_key = key;
     xbox_ui_blocks_input = blocks;
