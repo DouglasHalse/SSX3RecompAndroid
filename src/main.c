@@ -1407,6 +1407,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *     enumerates it, reads the XID descriptor and polls reports; input
      *     comes from a host pad, RECOMP_KEYBOARD or the RECOMP_PAD_* probes. */
     if (!getenv("RECOMP_USB"))           _putenv_s("RECOMP_USB", "1");
+    /*   RECOMP_OHCI_TDCHECK: the USB controller's walker refuses a transfer
+     *     descriptor whose fields are not the matched set a driver builds
+     *     (length byte == span; SETUP 8/0) -- on arm64 the driver's plain
+     *     stores reach the controller thread out of order, and a half-built
+     *     TD handed the completion handler a negative byte count (issue
+     *     #74). 2 = the OHCI rules + the matched set; 1 the rules only,
+     *     3 = 2 logged without refusing, 0 off. */
+    if (!getenv("RECOMP_OHCI_TDCHECK"))  _putenv_s("RECOMP_OHCI_TDCHECK", "2");
 #ifdef _WIN32
     /*   RECOMP_WIN_PLACEHOLDER: under Wine / Proton (Steam Deck) reserve the
      *   whole guest window before mapping it (toolkit, opt-in), or the race
